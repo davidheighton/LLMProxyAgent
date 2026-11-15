@@ -11,7 +11,8 @@ public sealed class StrategicReviewAutonomousActionObjectiveProvider(
     StrategicReviewService strategicReviewService,
     ModelConfiguration modelConfiguration,
     ILogger<StrategicReviewAutonomousActionObjectiveProvider>? logger = null,
-    TimeProvider? timeProvider = null) : IAutonomousActionObjectiveProvider
+    TimeProvider? timeProvider = null,
+    bool backgroundReviews = false) : IAutonomousActionObjectiveProvider
 {
     private static readonly TimeSpan ReviewInterval = TimeSpan.FromMinutes(20);
     private static readonly TimeSpan MinimumReviewInterval = TimeSpan.FromMinutes(15);
@@ -128,71 +129,39 @@ public sealed class StrategicReviewAutonomousActionObjectiveProvider(
                         : significantChange
                             ? "A significant synchronized game-state change requires strategic review."
                             : "The scheduled strategic review interval has elapsed.");
-                StrategicReviewRecord? review = null;
-                try
+                if (backgroundReviews && objectives.Count > 0)
                 {
-                    review = await strategicReviewService.ReviewWithModelAsync(
-                        agentId,
-                        snapshot,
-                        modelConfiguration,
-                        reviewReason,
-                        integratedGameClient,
-                        cancellationToken).ConfigureAwait(false);
-                }
-                catch (StrategicAssessmentValidationException exception)
-                {
-                    logger?.LogWarning(
-                        exception,
-                        "Strategic review returned an invalid assessment for agent {AgentId}; keeping the active objective or selecting from the pending learning curriculum.",
-                        agentId);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception exception)
-                {
-                    logger?.LogError(
-                        exception,
-                        "Strategic review failed for agent {AgentId}; delaying the next review attempt.",
-                        agentId);
-                    throw;
-                }
-                finally
-                {
-                    if (!cancellationToken.IsCancellationRequested)
+                    // A review on a large model takes one to two minutes. Keep acting on the current objective and
+                    // let the review replace it when it finishes, instead of idling the session meanwhile.
+                    if (state.TryBeginBackgroundReview())
                     {
                         state.ClearRequestedReason();
-                        state.RecordReview(snapshot, _timeProvider.GetUtcNow());
-                    }
-                }
-
-                if (review is not null)
-                {
-                    state.SetPlannedScripts(review.Assessment.PlannedScripts);
-                    objectives = await GetActiveObjectivesAsync(agentId, cancellationToken).ConfigureAwait(false);
-
-                    if (objectives.Count == 0 &&
-                        review.Assessment.ObjectiveDecision == ObjectiveDecision.Complete)
-                    {
-                        StrategicReviewRecord transitionReview = await strategicReviewService.ReviewWithModelAsync(
+                        state.RecordReview(snapshot, reviewNow);
+                        _ = Task.Run(() => RunBackgroundReviewAsync(
                             agentId,
                             snapshot,
-                            modelConfiguration,
-                            "The previous learning objective is complete; select or create the next learning objective.",
                             integratedGameClient,
-                            cancellationToken).ConfigureAwait(false);
-                        state.SetPlannedScripts(transitionReview.Assessment.PlannedScripts);
-                        state.RecordReview(snapshot, _timeProvider.GetUtcNow());
-                        objectives = await GetActiveObjectivesAsync(agentId, cancellationToken).ConfigureAwait(false);
-                        if (objectives.Count == 0 &&
-                            transitionReview.Assessment.ObjectiveDecision == ObjectiveDecision.Complete)
-                        {
-                            throw new InvalidDataException(
-                                "Strategic review completed an objective without selecting or creating its successor.");
-                        }
+                            state,
+                            reviewReason));
                     }
                 }
+                else
+                {
+                    await RunReviewAsync(
+                        agentId,
+                        snapshot,
+                        integratedGameClient,
+                        state,
+                        reviewReason,
+                        cancellationToken).ConfigureAwait(false);
+                }
+                objectives = await GetActiveObjectivesAsync(agentId, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (objectives.Count == 0 && state.BackgroundReviewInFlight)
+            {
+                // The background review is choosing the successor; creating one here as well could leave two active.
+                return null;
             }
 
             if (objectives.Count == 0)
@@ -212,6 +181,108 @@ public sealed class StrategicReviewAutonomousActionObjectiveProvider(
         finally
         {
             state.Gate.Release();
+        }
+    }
+
+    private async Task RunBackgroundReviewAsync(
+        string agentId,
+        GameSnapshot snapshot,
+        IntegratedGameClientSnapshot? integratedGameClient,
+        ReviewState state,
+        string reviewReason)
+    {
+        try
+        {
+            await RunReviewAsync(
+                agentId,
+                snapshot,
+                integratedGameClient,
+                state,
+                reviewReason,
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            logger?.LogWarning(exception, "Background strategic review failed for agent {AgentId}.", agentId);
+        }
+        finally
+        {
+            state.EndBackgroundReview();
+        }
+    }
+
+    private async Task RunReviewAsync(
+        string agentId,
+        GameSnapshot snapshot,
+        IntegratedGameClientSnapshot? integratedGameClient,
+        ReviewState state,
+        string reviewReason,
+        CancellationToken cancellationToken)
+    {
+        StrategicReviewRecord? review = null;
+        try
+        {
+            review = await strategicReviewService.ReviewWithModelAsync(
+                agentId,
+                snapshot,
+                modelConfiguration,
+                reviewReason,
+                integratedGameClient,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (StrategicAssessmentValidationException exception)
+        {
+            logger?.LogWarning(
+                exception,
+                "Strategic review returned an invalid assessment for agent {AgentId}; keeping the active objective or selecting from the pending learning curriculum.",
+                agentId);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger?.LogError(
+                exception,
+                "Strategic review failed for agent {AgentId}; delaying the next review attempt.",
+                agentId);
+            throw;
+        }
+        finally
+        {
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                state.ClearRequestedReason();
+                state.RecordReview(snapshot, _timeProvider.GetUtcNow());
+            }
+        }
+
+        if (review is not null)
+        {
+            state.SetPlannedScripts(review.Assessment.PlannedScripts);
+            var reviewedObjectives = await GetActiveObjectivesAsync(agentId, cancellationToken).ConfigureAwait(false);
+
+            if (reviewedObjectives.Count == 0 &&
+                review.Assessment.ObjectiveDecision == ObjectiveDecision.Complete)
+            {
+                StrategicReviewRecord transitionReview = await strategicReviewService.ReviewWithModelAsync(
+                    agentId,
+                    snapshot,
+                    modelConfiguration,
+                    "The previous learning objective is complete; select or create the next learning objective.",
+                    integratedGameClient,
+                    cancellationToken).ConfigureAwait(false);
+                state.SetPlannedScripts(transitionReview.Assessment.PlannedScripts);
+                state.RecordReview(snapshot, _timeProvider.GetUtcNow());
+                reviewedObjectives = await GetActiveObjectivesAsync(agentId, cancellationToken).ConfigureAwait(false);
+                if (reviewedObjectives.Count == 0 &&
+                    transitionReview.Assessment.ObjectiveDecision == ObjectiveDecision.Complete)
+                {
+                    throw new InvalidDataException(
+                        "Strategic review completed an objective without selecting or creating its successor.");
+                }
+            }
         }
     }
 
@@ -418,6 +489,15 @@ public sealed class StrategicReviewAutonomousActionObjectiveProvider(
                 _requestedReason = null;
             }
         }
+
+        private int _backgroundReviewInFlight;
+
+        public bool BackgroundReviewInFlight => Volatile.Read(ref _backgroundReviewInFlight) == 1;
+
+        public bool TryBeginBackgroundReview() =>
+            Interlocked.CompareExchange(ref _backgroundReviewInFlight, 1, 0) == 0;
+
+        public void EndBackgroundReview() => Volatile.Write(ref _backgroundReviewInFlight, 0);
 
         public void RecordReview(GameSnapshot snapshot, DateTimeOffset reviewedAt)
         {

@@ -25,6 +25,23 @@ public sealed class TradeWarsTelnetTelemetryDecoder(
     private static readonly Regex FighterEncounterPrompt = new(
         @"^\s*Option\?\s*\(A,D,I,R,P?,?S,\?\)\s*:\s*\??\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    // Asked when a warp target has no known route or is marked avoided; mombot answers N.
+    private static readonly Regex WarpConfirmationPrompt = new(
+        @"Do you really want to warp there\?\s*\(Y/N\)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    // Combat with an alien (for example a Ferrengi that attacked on arrival): "(F)lee, (A)ttack, (S)urrender, (I)nfo".
+    private static readonly Regex CombatActionPrompt = new(
+        @"Choose your action, Captain\s*:\s*\(F\)lee",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    // The sector fighter-deployment quantity, reached by pressing F at the Command prompt.
+    private static readonly Regex FighterDeployQuantityPrompt = new(
+        @"How many fighters do you want defending this sector",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    // The TWGS game-selection menu, for example "[ Exiled TW2002 ]:[A][B][C][D][#]:"; seen again after the game drops
+    // an idle player back to the server menu.
+    private static readonly Regex GameSelectionPrompt = new(
+        @"^\s*\[[^\]]+\]\s*:\s*(?:\[[A-Za-z0-9#]\]\s*){2,}:\s*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex AutopilotConfirmationPrompt = new(
         @"Engage\s+the\s+Autopilot\s*\?\s*\(Y/N/Single\s+step/Express\)\s*\[Y\]\s*\??",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -96,7 +113,11 @@ public sealed class TradeWarsTelnetTelemetryDecoder(
         "AutopilotConfirmation",
         "NavPointSelection",
         "PortTradeOffer",
-        "PortTradeQuantity"
+        "PortTradeQuantity",
+        "WarpConfirmation",
+        "GameSelection",
+        "CombatAction",
+        "FighterDeployQuantity"
     ];
 
     private readonly StringBuilder _line = new();
@@ -377,6 +398,26 @@ public sealed class TradeWarsTelnetTelemetryDecoder(
 
     private static bool TryGetPrompt(string text, out string surface)
     {
+        if (FighterDeployQuantityPrompt.IsMatch(text))
+        {
+            surface = "FighterDeployQuantity";
+            return true;
+        }
+        if (CombatActionPrompt.IsMatch(text))
+        {
+            surface = "CombatAction";
+            return true;
+        }
+        if (WarpConfirmationPrompt.IsMatch(text))
+        {
+            surface = "WarpConfirmation";
+            return true;
+        }
+        if (GameSelectionPrompt.IsMatch(text))
+        {
+            surface = "GameSelection";
+            return true;
+        }
         if (AutopilotConfirmationPrompt.IsMatch(text))
         {
             surface = "AutopilotConfirmation";

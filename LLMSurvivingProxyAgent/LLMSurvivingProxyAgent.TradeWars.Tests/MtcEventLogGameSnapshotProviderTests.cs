@@ -59,7 +59,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -93,7 +93,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -127,7 +127,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -165,7 +165,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -217,7 +217,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -254,7 +254,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -280,7 +280,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -312,7 +312,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -340,7 +340,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -368,7 +368,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -394,7 +394,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -420,7 +420,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -448,7 +448,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -474,7 +474,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -514,7 +514,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -551,7 +551,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -575,7 +575,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -601,7 +601,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -630,7 +630,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -673,7 +673,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -699,7 +699,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -727,7 +727,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -743,7 +743,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -761,7 +761,7 @@ public sealed class EventLogGameSnapshotProviderTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 

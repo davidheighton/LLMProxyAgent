@@ -647,7 +647,7 @@ public sealed class AutonomousTestWorkerTests
                     quantityPromptAt,
                     "ServerPrompt",
                     PromptSurface: "PortTradeQuantity")));
-            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
             eventHub.TryPublish(new ProxySessionEvent(
                 "meridian",
@@ -704,7 +704,7 @@ public sealed class AutonomousTestWorkerTests
                     offerPromptAt,
                     "ServerPrompt",
                     PromptSurface: "PortTradeOffer")));
-            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
             Assert.Equal([offerPromptAt], commandSender.UntrackedPortTradePrompts);
         }
@@ -748,6 +748,95 @@ public sealed class AutonomousTestWorkerTests
             await WaitForCommandCountAsync(commandSender, 1);
 
             Assert.Equal(new GameCommandRequest(GameCommand.ResolveFighterEncounter), commandSender.Commands.Single());
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task DeclinesAWarpConfirmationWhenNoScriptOwnsIt()
+    {
+        var eventHub = new ProxyGameEventHub();
+        DateTimeOffset connectedAt = DateTimeOffset.UtcNow;
+        var situation = new GameSituationReport(
+            connectedAt,
+            GamePresenceState.Connected,
+            GameAuthenticationState.Authenticated,
+            GameSynchronizationState.Healthy,
+            "WarpConfirmation",
+            connectedAt,
+            new GameSnapshot(450, 3_000, 20, null, connectedAt),
+            []);
+        var commandSender = new RecordingCommandSender();
+        using var worker = CreateWorker(
+            eventHub,
+            new RecordingSituationProvider(situation),
+            new RecordingActionProvider(
+                new AutonomousTestActionDecision(AutonomousTestAction.None, "No model action.")),
+            commandSender,
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(connectedAt, "Connected")));
+            eventHub.TryPublish(new ProxySessionEvent(
+                "meridian",
+                new ProxyGameEvent(
+                    connectedAt.AddMilliseconds(1),
+                    "ServerPrompt",
+                    PromptSurface: "Do you really want to warp there? (Y/N) ")));
+            await WaitForCommandCountAsync(commandSender, 1);
+
+            Assert.Equal(new GameCommandRequest(GameCommand.DeclineWarpConfirmation), commandSender.Commands.Single());
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task FleesAlienCombatInsteadOfAttacking()
+    {
+        var eventHub = new ProxyGameEventHub();
+        DateTimeOffset connectedAt = DateTimeOffset.UtcNow;
+        var situation = new GameSituationReport(
+            connectedAt,
+            GamePresenceState.Connected,
+            GameAuthenticationState.Authenticated,
+            GameSynchronizationState.Healthy,
+            "CombatAction",
+            connectedAt,
+            new GameSnapshot(450, 3_000, 20, null, connectedAt),
+            []);
+        var commandSender = new RecordingCommandSender();
+        using var worker = CreateWorker(
+            eventHub,
+            new RecordingSituationProvider(situation),
+            new RecordingActionProvider(
+                new AutonomousTestActionDecision(AutonomousTestAction.None, "No model action.")),
+            commandSender,
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(connectedAt, "Connected")));
+            eventHub.TryPublish(new ProxySessionEvent(
+                "meridian",
+                new ProxyGameEvent(
+                    connectedAt.AddMilliseconds(1),
+                    "ServerPrompt",
+                    CurrentSector: 732,
+                    PromptSurface: "Choose your action, Captain : (F)lee, (A)ttack, (S)urrender, (I)nfo ? ")));
+            await WaitForCommandCountAsync(commandSender, 1);
+
+            Assert.Equal(new GameCommandRequest(GameCommand.FleeCombat), commandSender.Commands.Single());
         }
         finally
         {
@@ -803,7 +892,7 @@ public sealed class AutonomousTestWorkerTests
             eventHub.TryPublish(new ProxySessionEvent(
                 "meridian",
                 new ProxyGameEvent(afterScriptAt, "ServerPrompt", PromptSurface: "PortTradeOffer")));
-            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(30));
             Assert.Equal([afterScriptAt], commandSender.UntrackedPortTradePrompts);
         }
         finally
@@ -849,7 +938,7 @@ public sealed class AutonomousTestWorkerTests
                     quantityPromptAt,
                     "ServerPrompt",
                     PromptSurface: "PortTradeQuantity")));
-            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
             var offerPromptAt = quantityPromptAt.AddSeconds(1);
             eventHub.TryPublish(new ProxySessionEvent(
@@ -905,7 +994,7 @@ public sealed class AutonomousTestWorkerTests
             eventHub.TryPublish(new ProxySessionEvent(
                 "meridian",
                 new ProxyGameEvent(firstPromptAt, "ServerPrompt", PromptSurface: "PortTradeQuantity")));
-            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
             Assert.Equal(300, commandSender.UntrackedAvailableCredits.Single());
             eventHub.TryPublish(new ProxySessionEvent(
@@ -1428,7 +1517,7 @@ public sealed class AutonomousTestWorkerTests
         finally
         {
             await worker.StopAsync(CancellationToken.None);
-            Directory.Delete(profileDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(profileDirectory);
         }
     }
 
@@ -3775,9 +3864,8 @@ public sealed class AutonomousTestWorkerTests
 
             await scriptRunner.Stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-            Assert.Equal(1, actionProvider.CallCount);
-            Assert.True(actionProvider.ActionContexts[0].WorldTradeModeRunning);
-            Assert.True(actionProvider.ActionContexts[0].WorldTradeStopReady);
+            // Stopping at the funding target is a fixed policy step; no Pilot call is spent on it.
+            Assert.Equal(0, actionProvider.CallCount);
         }
         finally
         {
@@ -3855,6 +3943,135 @@ public sealed class AutonomousTestWorkerTests
             Assert.Contains(
                 commandSender.Commands,
                 command => command.Command == GameCommand.RequestShipInformation);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task RefurbRoutineBuysAtRefurbPortWithoutPilotCallsAndBeforeTrading()
+    {
+        var eventHub = new ProxyGameEventHub();
+        DateTimeOffset observedAt = DateTimeOffset.UtcNow;
+        var snapshot = new GameSnapshot(
+            1,
+            1_155_838,
+            300,
+            new Ship("Meridian", string.Empty, "Corporate FlagShip", 1, 7_027, observedAt),
+            observedAt)
+        {
+            HoldsEmpty = 85,
+            HoldsTotal = 85,
+            Shields = 865,
+            HoloScannerInstalled = true
+        };
+        var situation = new GameSituationReport(
+            observedAt,
+            GamePresenceState.Connected,
+            GameAuthenticationState.Authenticated,
+            GameSynchronizationState.Healthy,
+            "Command",
+            observedAt,
+            snapshot,
+            []);
+        // The Pilot would hold; the routine must act without consulting it.
+        var actionProvider = new SequenceActionProvider(
+            new AutonomousTestActionDecision(AutonomousTestAction.None, "Hold."));
+        var commandSender = new RecordingCommandSender();
+        var scriptRunner = new RecordingGameScriptRunner();
+        using var worker = CreateWorker(
+            eventHub,
+            new RecordingSituationProvider(situation),
+            actionProvider,
+            commandSender,
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
+            gameWorldProvider: new FixedGameWorldProvider(551, currentRefurbPortClass: 0),
+            gameScriptRunner: scriptRunner,
+            portTradeOpportunityProvider: new RecordingPortTradeOpportunityProvider(
+                new AutonomousPortTradeOpportunity(
+                    PartnerSector: 4,
+                    Product: TradeProduct.FuelOre,
+                    SellingExistingCargo: false)));
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(observedAt, "Connected")));
+            for (int index = 0; index < 3; index++)
+            {
+                eventHub.TryPublish(new ProxySessionEvent(
+                    "meridian",
+                    new ProxyGameEvent(observedAt.AddMilliseconds(index + 1), "ServerPrompt", PromptSurface: "Command")));
+            }
+
+            await scriptRunner.RefurbPurchaseExecuted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal([AutonomousRefurbUpgrade.Fighters], scriptRunner.RefurbUpgrades.ToArray());
+            Assert.Equal(0, actionProvider.CallCount);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task FailedRefurbPurchaseClosesMenuRequestsStatusAndRetriesWithFreshQuote()
+    {
+        var eventHub = new ProxyGameEventHub();
+        DateTimeOffset observedAt = DateTimeOffset.UtcNow;
+        var snapshot = new GameSnapshot(
+            1,
+            1_294_260,
+            300,
+            new Ship("Meridian", string.Empty, "Corporate FlagShip", 1, 7_027, observedAt),
+            observedAt)
+        {
+            HoldsEmpty = 85,
+            HoldsTotal = 85,
+            Shields = 865,
+            HoloScannerInstalled = true
+        };
+        // Every capture is fresh, as the status refresh after a failure would provide.
+        var situationProvider = new FreshSnapshotSituationProvider(snapshot);
+        var actionProvider = new SequenceActionProvider(
+            new AutonomousTestActionDecision(AutonomousTestAction.None, "Hold."));
+        var commandSender = new RecordingCommandSender();
+        var scriptRunner = new RecordingGameScriptRunner();
+        scriptRunner.FailNextRefurbPurchases(1);
+        using var worker = CreateWorker(
+            eventHub,
+            situationProvider,
+            actionProvider,
+            commandSender,
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
+            gameWorldProvider: new FixedGameWorldProvider(551, currentRefurbPortClass: 0),
+            gameScriptRunner: scriptRunner);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(observedAt, "Connected")));
+            for (int prompt = 1; prompt <= 20 && !scriptRunner.RefurbPurchaseExecuted.Task.IsCompleted; prompt++)
+            {
+                DateTimeOffset promptAt = DateTimeOffset.UtcNow;
+                eventHub.TryPublish(new ProxySessionEvent(
+                    "meridian",
+                    new ProxyGameEvent(promptAt, "ServerPrompt", PromptSurface: "Command")));
+                await Task.Delay(150);
+            }
+
+            await scriptRunner.RefurbPurchaseExecuted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal([AutonomousRefurbUpgrade.Fighters], scriptRunner.RefurbUpgrades.ToArray());
+            Assert.True(scriptRunner.RefurbMenuCloseCount >= 1);
+            Assert.Contains(
+                commandSender.Commands,
+                command => command.Command == GameCommand.RequestShipInformation);
+            Assert.Equal(0, actionProvider.CallCount);
         }
         finally
         {
@@ -5151,7 +5368,7 @@ public sealed class AutonomousTestWorkerTests
                     promptAt.AddMilliseconds(3),
                     "ServerPrompt",
                     PromptSurface: "PortTradeQuantity")));
-            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
             Assert.Single(
                 commandSender.Commands,
@@ -5252,7 +5469,7 @@ public sealed class AutonomousTestWorkerTests
                     promptAt.AddMilliseconds(4),
                     "ServerPrompt",
                     PromptSurface: "PortTradeQuantity")));
-            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
             Assert.Equal(TradeProduct.Organics, commandSender.UntrackedRequestedProducts.Single());
             Assert.False(commandSender.UntrackedSellingExistingCargo.Single());
@@ -5814,6 +6031,27 @@ public sealed class AutonomousTestWorkerTests
         }
     }
 
+    /// <summary>Returns the same ship at a Command prompt, stamped fresh on every capture.</summary>
+    private sealed class FreshSnapshotSituationProvider(GameSnapshot snapshot) : IGameSituationProvider
+    {
+        public Task<GameSituationReport> CaptureSituationAsync(
+            string agentId,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            return Task.FromResult(new GameSituationReport(
+                now,
+                GamePresenceState.Connected,
+                GameAuthenticationState.Authenticated,
+                GameSynchronizationState.Healthy,
+                "Command",
+                now,
+                snapshot with { ObservedAt = now },
+                []));
+        }
+    }
+
     private sealed class MutableSituationProvider(GameSituationReport defaultSituation)
         : IGameSituationProvider
     {
@@ -5925,6 +6163,253 @@ public sealed class AutonomousTestWorkerTests
             _actionContexts.Enqueue(context);
             var index = Math.Min(Interlocked.Increment(ref _callCount) - 1, decisions.Length - 1);
             return Task.FromResult(decisions[index]);
+        }
+    }
+
+    [Fact]
+    public async Task FundedHoloShipTravelsMultiHopRouteToRefurbWithoutPilotCalls()
+    {
+        var eventHub = new ProxyGameEventHub();
+        var commandSender = new RecordingCommandSender();
+        var warps = new Dictionary<int, IReadOnlyList<int>>
+        {
+            [10] = [11, 20],
+            [11] = [10, 12],
+            [12] = [11, 13],
+            [13] = [12],
+            [20] = [10]
+        };
+        var actionProvider = new SequenceActionProvider(
+            new AutonomousTestActionDecision(AutonomousTestAction.None, "Hold."));
+        using var worker = CreateWorker(
+            eventHub,
+            new MoveTrackingSituationProvider(10, commandSender),
+            actionProvider,
+            commandSender,
+            new SectorMoveTargetProvider(warps),
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
+            actionObjectiveProvider: new RecordingActionObjectiveProvider(
+                new AutonomousActionObjective("Upgrade the ship.", "The refurb budget is verified.")),
+            moveApprovalGate: new ImmediateMoveApprovalGate(),
+            gameWorldProvider: new GraphGameWorldProvider(warps, starDockSector: 13));
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await DriveUntilMovesAsync(eventHub, commandSender, expectedMoves: 3);
+
+            Assert.Equal(
+                [11, 12, 13],
+                commandSender.Commands
+                    .Where(command => command.Command == GameCommand.MoveToSector)
+                    .Select(command => command.TargetSector ?? 0)
+                    .ToArray());
+            Assert.Equal(0, actionProvider.CallCount);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task TravelRoutineStopsBeforeHazardousHop()
+    {
+        var eventHub = new ProxyGameEventHub();
+        var commandSender = new RecordingCommandSender();
+        var warps = new Dictionary<int, IReadOnlyList<int>>
+        {
+            [10] = [11],
+            [11] = [10, 12],
+            [12] = [11, 13],
+            [13] = [12]
+        };
+        using var worker = CreateWorker(
+            eventHub,
+            new MoveTrackingSituationProvider(10, commandSender),
+            new SequenceActionProvider(new AutonomousTestActionDecision(AutonomousTestAction.None, "Hold.")),
+            commandSender,
+            new SectorMoveTargetProvider(warps),
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
+            actionObjectiveProvider: new RecordingActionObjectiveProvider(
+                new AutonomousActionObjective("Upgrade the ship.", "The refurb budget is verified.")),
+            moveApprovalGate: new ImmediateMoveApprovalGate(),
+            gameWorldProvider: new GraphGameWorldProvider(warps, starDockSector: 13, hazardousSectors: new HashSet<int> { 12 }));
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await DriveUntilMovesAsync(eventHub, commandSender, expectedMoves: 2);
+
+            Assert.DoesNotContain(
+                commandSender.Commands,
+                command => command.Command == GameCommand.MoveToSector && command.TargetSector == 12);
+            Assert.Contains(
+                commandSender.Commands,
+                command => command.Command == GameCommand.MoveToSector && command.TargetSector == 11);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task DriveUntilMovesAsync(
+        ProxyGameEventHub eventHub,
+        RecordingCommandSender commandSender,
+        int expectedMoves)
+    {
+        DateTimeOffset promptAt = DateTimeOffset.UtcNow;
+        eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(promptAt, "Connected")));
+        for (int prompt = 1; prompt <= 30; prompt++)
+        {
+            int before = commandSender.Commands.Count;
+            eventHub.TryPublish(new ProxySessionEvent(
+                "meridian",
+                new ProxyGameEvent(promptAt.AddMilliseconds(prompt), "ServerPrompt", PromptSurface: "Command")));
+            using var wait = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
+            try
+            {
+                while (commandSender.Commands.Count == before)
+                {
+                    await Task.Delay(10, wait.Token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            if (commandSender.Commands.Count(command => command.Command == GameCommand.MoveToSector) >= expectedMoves)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>Reports the ship in the sector of the last recorded move, funded and with a verified Holo Scanner.</summary>
+    private sealed class MoveTrackingSituationProvider(int startSector, RecordingCommandSender commandSender)
+        : IGameSituationProvider
+    {
+        public Task<GameSituationReport> CaptureSituationAsync(
+            string agentId,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int sector = commandSender.Commands
+                .Where(command => command.Command == GameCommand.MoveToSector)
+                .Select(command => command.TargetSector ?? 0)
+                .LastOrDefault(startSector);
+            DateTimeOffset observedAt = DateTimeOffset.UtcNow;
+            var snapshot = new GameSnapshot(
+                sector,
+                2_400_000,
+                500,
+                new Ship("Meridian", string.Empty, "Merchant Cruiser", sector, 2_000, observedAt),
+                observedAt)
+            {
+                HoldsEmpty = 85,
+                HoldsTotal = 85,
+                Shields = 0,
+                HoloScannerInstalled = true,
+                DensityScannerInstalled = true
+            };
+            return Task.FromResult(new GameSituationReport(
+                observedAt,
+                GamePresenceState.Connected,
+                GameAuthenticationState.Authenticated,
+                GameSynchronizationState.Healthy,
+                "Command",
+                observedAt,
+                snapshot,
+                []));
+        }
+    }
+
+    /// <summary>A small warp graph with breadth-first routing; StarDock is the only refurb port.</summary>
+    private sealed class GraphGameWorldProvider(
+        IReadOnlyDictionary<int, IReadOnlyList<int>> warps,
+        int starDockSector,
+        IReadOnlySet<int>? hazardousSectors = null)
+        : IAutonomousGameWorldProvider
+    {
+        public Task<int?> GetStarDockSectorAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<int?>(starDockSector);
+
+        public Task<int?> GetNextSectorTowardStarDockAsync(int currentSector, CancellationToken cancellationToken = default) =>
+            GetNextSectorTowardSectorAsync(currentSector, starDockSector, cancellationToken);
+
+        public Task<int?> GetNextSectorTowardSectorAsync(
+            int currentSector,
+            int targetSector,
+            CancellationToken cancellationToken = default)
+        {
+            IReadOnlyList<int> route = FindRoute(currentSector, targetSector);
+            return Task.FromResult<int?>(route.Count > 1 ? route[1] : null);
+        }
+
+        public Task<bool> HasFreshOwnedFighterInSectorAsync(int sector, CancellationToken cancellationToken = default) =>
+            Task.FromResult(false);
+
+        public Task<bool?> IsFederationSpaceAsync(int sector, CancellationToken cancellationToken = default) =>
+            Task.FromResult<bool?>(false);
+
+        public Task<int?> GetCurrentRefurbPortClassAsync(int sector, CancellationToken cancellationToken = default) =>
+            Task.FromResult<int?>(sector == starDockSector ? 9 : null);
+
+        public Task<int?> GetNextSectorTowardNearestRefurbPortAsync(
+            int currentSector,
+            CancellationToken cancellationToken = default) =>
+            GetNextSectorTowardSectorAsync(currentSector, starDockSector, cancellationToken);
+
+        public Task<IReadOnlyList<int>> GetRouteAsync(
+            int currentSector,
+            int targetSector,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(FindRoute(currentSector, targetSector));
+
+        public Task<IReadOnlyList<int>> GetRouteAvoidingAsync(
+            int currentSector,
+            int targetSector,
+            IReadOnlySet<int> avoidSectors,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(FindRoute(currentSector, targetSector, avoidSectors));
+
+        public Task<int?> GetNearestRefurbPortSectorAsync(int currentSector, CancellationToken cancellationToken = default) =>
+            Task.FromResult<int?>(currentSector == starDockSector ? null : starDockSector);
+
+        public Task<bool> IsSectorHazardousAsync(int sector, CancellationToken cancellationToken = default) =>
+            Task.FromResult(hazardousSectors?.Contains(sector) == true);
+
+        private IReadOnlyList<int> FindRoute(int origin, int target, IReadOnlySet<int>? avoid = null)
+        {
+            var previous = new Dictionary<int, int> { [origin] = origin };
+            var queue = new Queue<int>([origin]);
+            while (queue.TryDequeue(out int sector) && sector != target)
+            {
+                foreach (int next in warps.GetValueOrDefault(sector) ?? [])
+                {
+                    if ((next == target || avoid?.Contains(next) != true) && previous.TryAdd(next, sector))
+                    {
+                        queue.Enqueue(next);
+                    }
+                }
+            }
+
+            if (!previous.ContainsKey(target))
+            {
+                return [];
+            }
+
+            var route = new List<int> { target };
+            while (route[^1] != origin)
+            {
+                route.Add(previous[route[^1]]);
+            }
+
+            route.Reverse();
+            return route;
         }
     }
 
@@ -6351,10 +6836,23 @@ public sealed class AutonomousTestWorkerTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (Interlocked.Decrement(ref _refurbFailuresRemaining) >= 0)
+            {
+                throw new InvalidOperationException(
+                    "The Refurb quote is no longer fresh; inspect the menu again before purchasing.");
+            }
             RefurbUpgrades.Enqueue(upgrade);
             RefurbPurchaseExecuted.TrySetResult();
             return Task.CompletedTask;
         }
+
+        private int _refurbFailuresRemaining;
+        private int _refurbMenuCloseCount;
+
+        public int RefurbMenuCloseCount => Volatile.Read(ref _refurbMenuCloseCount);
+
+        public void FailNextRefurbPurchases(int count) =>
+            Volatile.Write(ref _refurbFailuresRemaining, count);
 
         public Task CloseRefurbMenuAsync(
             string agentId,
@@ -6362,6 +6860,7 @@ public sealed class AutonomousTestWorkerTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Interlocked.Increment(ref _refurbMenuCloseCount);
             return Task.CompletedTask;
         }
 

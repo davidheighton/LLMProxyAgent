@@ -98,7 +98,8 @@ public sealed class OllamaReflexReasoningProvider(
                     messages,
                     Think: configuration.Model.StartsWith("qwen3", StringComparison.OrdinalIgnoreCase)
                         ? false
-                        : null),
+                        : null,
+                    Options: new OllamaContextOptions(OllamaContextWindow.For(configuration.Model))),
                 JsonOptions,
                 cancellationToken);
             responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -200,7 +201,8 @@ public sealed class OllamaReflexReasoningProvider(
         bool Stream,
         JsonElement Format,
         IReadOnlyList<OllamaMessage> Messages,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Think = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Think = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OllamaContextOptions? Options = null);
 
     private sealed record OllamaMessage(string Role, string Content);
     private sealed record OllamaChatResponse(OllamaMessage? Message);

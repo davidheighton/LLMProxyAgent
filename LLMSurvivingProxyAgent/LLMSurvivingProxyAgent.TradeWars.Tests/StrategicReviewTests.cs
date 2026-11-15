@@ -553,7 +553,7 @@ public sealed class StrategicReviewTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -730,7 +730,7 @@ public sealed class StrategicReviewTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -790,7 +790,7 @@ public sealed class StrategicReviewTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -855,7 +855,7 @@ public sealed class StrategicReviewTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -899,7 +899,7 @@ public sealed class StrategicReviewTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 

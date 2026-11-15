@@ -36,7 +36,7 @@ public sealed class ReactiveIntelligenceTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -70,7 +70,7 @@ public sealed class ReactiveIntelligenceTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -111,7 +111,7 @@ public sealed class ReactiveIntelligenceTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 

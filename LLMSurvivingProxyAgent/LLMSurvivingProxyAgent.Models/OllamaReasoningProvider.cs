@@ -178,7 +178,8 @@ public sealed class OllamaReasoningProvider(
                     configuration.Model,
                     false,
                     BuildAssessmentSchema(context),
-                    messages),
+                    messages,
+                    new OllamaContextOptions(OllamaContextWindow.For(configuration.Model))),
                 JsonOptions,
                 cancellationToken);
             responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -399,7 +400,8 @@ public sealed class OllamaReasoningProvider(
         string Model,
         bool Stream,
         JsonElement Format,
-        IReadOnlyList<OllamaMessage> Messages);
+        IReadOnlyList<OllamaMessage> Messages,
+        OllamaContextOptions Options);
 
     private sealed record OllamaMessage(string Role, string Content);
     private sealed record OllamaChatResponse(OllamaMessage? Message);

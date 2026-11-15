@@ -40,6 +40,9 @@ internal sealed class TradeWarsLoginPromptSequence(
 
     public void SetLoginName(string loginName) => _loginName = loginName;
 
+    /// <summary>Re-entering the game from the TWGS menu: the BBS name was already accepted on this connection.</summary>
+    public void MarkLoginNameAccepted() => _loginNameSent = true;
+
     public void SetTraderAlias(string traderAlias) => _traderAlias = traderAlias;
 
     public void SetExistingGamePassword(string password) => _password = password;
@@ -76,6 +79,13 @@ internal sealed class TradeWarsLoginPromptSequence(
                 _gameLetterSent = true;
                 return LoginPromptResult.InputSent;
             case "ServerRegistration" when _gameLetterSent:
+                return LoginPromptResult.Ignored;
+            // Newer TWGS servers end the banner with the game-selection menu; it is also where an idle player lands.
+            case "GameSelection" when _loginNameSent && !_gameLetterSent:
+                await sendAsync(Encoding.ASCII.GetBytes(gameLetter), cancellationToken).ConfigureAwait(false);
+                _gameLetterSent = true;
+                return LoginPromptResult.InputSent;
+            case "GameSelection" when _gameLetterSent:
                 return LoginPromptResult.Ignored;
             case "Pause" when _pauseResponses < MaximumPauseResponses:
                 _pauseResponses++;
@@ -193,6 +203,11 @@ internal sealed class TradeWarsLoginPromptSequence(
             case "MoveSector" when allowAuthenticatedCommandPrompt:
             case "StopInSector" when allowAuthenticatedCommandPrompt:
             case "AutopilotConfirmation" when allowAuthenticatedCommandPrompt:
+            // A ship that logged off mid-fight (or idle-kicked during one) re-enters straight into the encounter;
+            // these prompts only appear inside the game, so the login is complete and the worker answers them.
+            case "CombatAction" when allowAuthenticatedCommandPrompt:
+            case "FighterEncounter" when allowAuthenticatedCommandPrompt:
+            case "WarpConfirmation" when allowAuthenticatedCommandPrompt:
                 return LoginPromptResult.Authenticated;
             case "UnsupportedAccountSetup":
                 throw new InvalidDataException(

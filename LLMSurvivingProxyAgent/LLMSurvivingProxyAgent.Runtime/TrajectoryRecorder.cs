@@ -39,6 +39,95 @@ public sealed class TrajectoryRecorder(
     public TrajectoryStep? GetLastClosedStep(string agentId) =>
         _episodes.TryGetValue(agentId, out EpisodeState? state) ? state.LastClosedStep : null;
 
+    private const int LearnedOutcomeEpisodeLimit = 12;
+    private const int LearnedOutcomeMinimumSamples = 3;
+    private static readonly TimeSpan LearnedOutcomeCacheDuration = TimeSpan.FromMinutes(5);
+    private readonly ConcurrentDictionary<string, (DateTimeOffset ComputedAt, IReadOnlyList<LearnedActionOutcome> Outcomes)>
+        _learnedOutcomes = new(StringComparer.OrdinalIgnoreCase);
+
+    public async Task<IReadOnlyList<LearnedActionOutcome>> GetLearnedOutcomesAsync(
+        string agentId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(agentId))
+        {
+            return [];
+        }
+
+        DateTimeOffset now = _time.GetUtcNow();
+        if (_learnedOutcomes.TryGetValue(agentId, out var cached) &&
+            now - cached.ComputedAt < LearnedOutcomeCacheDuration)
+        {
+            return cached.Outcomes;
+        }
+
+        IReadOnlyList<LearnedActionOutcome> outcomes;
+        try
+        {
+            await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+            IReadOnlyList<TrajectoryEpisode> episodes = await store
+                .GetRecentEpisodesAsync(agentId, LearnedOutcomeEpisodeLimit, cancellationToken)
+                .ConfigureAwait(false);
+            var steps = new List<TrajectoryStep>();
+            foreach (TrajectoryEpisode episode in episodes)
+            {
+                steps.AddRange(await store.GetStepsAsync(episode.EpisodeId, cancellationToken).ConfigureAwait(false));
+            }
+
+            outcomes = SummarizeOutcomes(steps, _weights);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "Could not summarize learned outcomes for agent {AgentId}.", agentId);
+            outcomes = cached.Outcomes ?? [];
+        }
+
+        _learnedOutcomes[agentId] = (now, outcomes);
+        return outcomes;
+    }
+
+    /// <summary>
+    /// Groups recorded steps by action. Rewards are recomputed from the stored snapshots with the current weights;
+    /// only verified transitions count toward the averages, and actions with too few samples are left out.
+    /// </summary>
+    public static IReadOnlyList<LearnedActionOutcome> SummarizeOutcomes(
+        IEnumerable<TrajectoryStep> steps,
+        GameplayRewardWeights weights)
+    {
+        return steps
+            .Where(step => !string.Equals(step.Action, "None", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(step => step.Action, StringComparer.OrdinalIgnoreCase)
+            .Select(group =>
+            {
+                GameplayReward[] verified = group
+                    .Select(step => GameplayRewardCalculator.Compute(
+                        step.Before,
+                        step.After,
+                        step.Reward?.NewSector ?? false,
+                        weights))
+                    .Where(reward => reward.Verified)
+                    .ToArray();
+                long netWorth = verified.Sum(reward => reward.NetWorthDelta ?? 0);
+                int turns = verified.Sum(reward => reward.TurnsUsed ?? 0);
+                return new LearnedActionOutcome(
+                    group.Key,
+                    group.Count(),
+                    verified.Length,
+                    verified.Length == 0 ? 0 : Math.Round(verified.Average(reward => reward.Total), 3),
+                    turns == 0 ? 0 : Math.Round((double)netWorth / turns, 1),
+                    verified.Length == 0
+                        ? 0
+                        : Math.Round(verified.Count(reward => reward.NetWorthDelta > 0) / (double)verified.Length, 2));
+            })
+            .Where(outcome => outcome.VerifiedSamples >= LearnedOutcomeMinimumSamples)
+            .OrderByDescending(outcome => outcome.AverageReward)
+            .ToArray();
+    }
+
     public TrajectoryEpisode? GetActiveEpisode(string agentId) =>
         _episodes.TryGetValue(agentId, out EpisodeState? state) ? state.Episode : null;
 

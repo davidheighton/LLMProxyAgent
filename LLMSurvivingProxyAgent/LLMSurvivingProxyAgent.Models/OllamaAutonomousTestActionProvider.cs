@@ -32,7 +32,18 @@ public sealed class OllamaAutonomousTestActionProvider(
         Allowed actions are RequestShipInformation (read-only), MoveToAdjacentSector, TradeAtCurrentPort,
         DeployStarDockShopperPrerequisiteFighter, RunStarDockShopper, RespondToScriptInputPrompt,
         StartWorldTradeMode, StopWorldTradeMode,
-        InspectRefurbMenu, BuyCargoHolds, BuyFighters, BuyShields, and CloseRefurbMenu.
+        InspectRefurbMenu, BuyCargoHolds, BuyFighters, BuyShields, CloseRefurbMenu, and TravelToSector.
+        TravelToSector is a multi-step routine, not a single move: set targetSector to one sector from
+        travelDestinations and the worker follows the plotted route one verified adjacent hop at a time, without
+        asking you again, until it arrives or the route is interrupted (hostile fighters or mines, a fighter encounter,
+        low turns, or a lost route). Prefer it over repeated MoveToAdjacentSector choices whenever the active
+        objective needs a destination more than one hop away, such as StarDock or a refurb port. It is available only
+        while no travel routine is active (activeTravel is null).
+        learnedOutcomes summarizes what each action actually earned in your recent verified play: averageReward per
+        decision, netWorthPerTurn, and positiveRate (share of decisions that raised net worth). When two available
+        actions both fit the objective, prefer the one with the better record; treat few samples as weak evidence.
+        home, when present, is the agent's chosen home sector (the deepest sector of a one-gate bubble) where its
+        planets are built and colonized; the worker runs planet routines there itself.
         The structured action enum is filtered for the current context and is the authoritative set of available actions;
         never choose an action absent from that enum.
         For citedKnowledgeNodeId, use an exact ID from relevantKnowledge or an empty string; never invent citations.
@@ -284,7 +295,11 @@ public sealed class OllamaAutonomousTestActionProvider(
             actionContext.PreferredTradeProduct,
             actionContext.AdjacentSectorKnowledge,
             actionContext.RelevantKnowledge,
-            actionContext.ExplorationRequired
+            actionContext.ExplorationRequired,
+            actionContext.TravelDestinations,
+            actionContext.ActiveTravel,
+            actionContext.LearnedOutcomes,
+            actionContext.Home
         };
         var messages = new List<OllamaMessage>
         {
@@ -333,7 +348,9 @@ public sealed class OllamaAutonomousTestActionProvider(
                     CreateDecisionSchema(actionContext),
                     messages,
                     Think: enableQwenThinking ? !retryWithoutThinking : null,
-                    Options: new OllamaChatOptions(MaximumDecisionResponseTokens)),
+                    Options: new OllamaChatOptions(
+                        MaximumDecisionResponseTokens,
+                        OllamaContextWindow.For(configuration.Model))),
                 JsonOptions,
                 cancellationToken);
             responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -430,6 +447,26 @@ public sealed class OllamaAutonomousTestActionProvider(
                         !actionContext.AvailableAdjacentSectors.Contains(decision.TargetSector))
                     {
                         validationErrors.Add("target sector is not an available adjacent sector");
+                    }
+                }
+                else if (decision.Action == AutonomousTestAction.TravelToSector)
+                {
+                    if (!actionContext.GameActionsEnabled)
+                    {
+                        validationErrors.Add("game actions are disabled");
+                    }
+                    if (actionContext.ActiveObjective is null)
+                    {
+                        validationErrors.Add("there is no active objective");
+                    }
+                    if (actionContext.ActiveTravel is not null)
+                    {
+                        validationErrors.Add("a travel routine is already in progress");
+                    }
+                    if (!actionContext.TravelDestinations.Any(destination =>
+                            destination.Sector == decision.TargetSector))
+                    {
+                        validationErrors.Add("target sector is not an offered travel destination");
                     }
                 }
                 else if (decision.Action == AutonomousTestAction.TradeAtCurrentPort)
@@ -900,9 +937,15 @@ public sealed class OllamaAutonomousTestActionProvider(
             "buyCargoHolds",
             "buyFighters",
             "buyShields",
-            "closeRefurbMenu"
+            "closeRefurbMenu",
+            "travelToSector"
         }.Where(action => action switch
         {
+            "travelToSector" =>
+                actionContext.GameActionsEnabled &&
+                actionContext.ActiveObjective is not null &&
+                actionContext.ActiveTravel is null &&
+                actionContext.TravelDestinations.Any(destination => destination.Sector > 0),
             "requestShipInformation" => NeedsShipStatusRefresh(actionContext.Situation),
             "moveToAdjacentSector" =>
                 actionContext.GameActionsEnabled &&
@@ -947,9 +990,22 @@ public sealed class OllamaAutonomousTestActionProvider(
         string[] scriptInputActions = allowedActions
             .Where(action => string.Equals(action, "respondToScriptInputPrompt", StringComparison.Ordinal))
             .ToArray();
+        string[] travelActions = allowedActions
+            .Where(action => string.Equals(action, "travelToSector", StringComparison.Ordinal))
+            .ToArray();
+        int[] travelTargetSectors = actionContext.TravelDestinations
+            .Select(destination => destination.Sector)
+            .Where(sector => sector > 0)
+            .Distinct()
+            .ToArray();
+        if (travelActions.Length > 0)
+        {
+            allowedTargetSectors = allowedTargetSectors.Concat(travelTargetSectors).Distinct().ToArray();
+        }
         string[] nonMovementActions = allowedActions
             .Where(action =>
                 !string.Equals(action, "moveToAdjacentSector", StringComparison.Ordinal) &&
+                !string.Equals(action, "travelToSector", StringComparison.Ordinal) &&
                 !string.Equals(action, "respondToScriptInputPrompt", StringComparison.Ordinal))
             .ToArray();
         var commonProperties = new Dictionary<string, OllamaJsonPropertySchema>(StringComparer.Ordinal)
@@ -995,6 +1051,29 @@ public sealed class OllamaAutonomousTestActionProvider(
             schemaBranches.Add(new OllamaJsonSchemaBranch(
                 movementProperties,
                 movementRequired));
+        }
+
+        if (travelActions.Length > 0)
+        {
+            var travelProperties = new Dictionary<string, OllamaJsonPropertySchema>(StringComparer.Ordinal)
+            {
+                ["action"] = new(
+                    "string",
+                    JsonSerializer.SerializeToElement(travelActions)),
+                ["targetSector"] = new(
+                    "integer",
+                    JsonSerializer.SerializeToElement(travelTargetSectors))
+            };
+            foreach ((string propertyName, OllamaJsonPropertySchema propertySchema) in commonProperties)
+            {
+                travelProperties.Add(propertyName, propertySchema);
+            }
+
+            var travelRequired = new List<string> { "action", "targetSector" };
+            travelRequired.AddRange(commonRequired);
+            schemaBranches.Add(new OllamaJsonSchemaBranch(
+                travelProperties,
+                travelRequired));
         }
 
         if (nonMovementActions.Length > 0)
@@ -1111,7 +1190,8 @@ public sealed class OllamaAutonomousTestActionProvider(
         OllamaChatOptions? Options = null);
 
     private sealed record OllamaChatOptions(
-        [property: JsonPropertyName("num_predict")] int NumPredict);
+        [property: JsonPropertyName("num_predict")] int NumPredict,
+        [property: JsonPropertyName("num_ctx")] int NumCtx);
 
     private sealed record OllamaJsonSchema(
         string Type,

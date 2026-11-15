@@ -935,6 +935,73 @@ public sealed class AutonomousTestActionProviderTests
     }
 
     [Fact]
+    public async Task OllamaProviderOffersTravelRoutineOnlyToSuppliedDestinations()
+    {
+        var handler = new RecordingHttpHandler(JsonSerializer.Serialize(
+            new
+            {
+                message = new
+                {
+                    content = """{"action":"travelToSector","targetSector":551,"rationale":"StarDock is six hops away; travel there to refurb.","citedKnowledgeNodeId":""}"""
+                }
+            }));
+        using var client = new HttpClient(handler);
+        var provider = new OllamaAutonomousTestActionProvider(client);
+        var actionContext = new AutonomousTestActionContext(CreateTradeSituation(450), [829, 980])
+        {
+            GameActionsEnabled = true,
+            ActiveObjective = new AutonomousActionObjective(
+                "Upgrade the ship at StarDock.",
+                "The refurb budget is verified."),
+            TravelDestinations = [new AutonomousTravelDestination(551, "StarDock", 6)]
+        };
+
+        var result = await provider.DecideAsync(
+            new ModelConfiguration("Ollama", "qwen3:8b", new Uri("http://localhost:11434/")),
+            actionContext);
+
+        Assert.Equal(AutonomousTestAction.TravelToSector, result.Action);
+        Assert.Equal(551, result.TargetSector);
+        using var request = JsonDocument.Parse(handler.RequestBody);
+        JsonElement travelBranch = Assert.Single(
+            request.RootElement.GetProperty("format").GetProperty("oneOf").EnumerateArray(),
+            branch => branch.GetProperty("properties").GetProperty("action")
+                .GetProperty("enum").EnumerateArray()
+                .Any(value => value.GetString() == "travelToSector"));
+        Assert.Equal(
+            new[] { 551 },
+            travelBranch.GetProperty("properties").GetProperty("targetSector")
+                .GetProperty("enum").EnumerateArray().Select(value => value.GetInt32()));
+    }
+
+    [Fact]
+    public async Task OllamaProviderRejectsTravelToUnofferedDestination()
+    {
+        var handler = new RecordingHttpHandler(JsonSerializer.Serialize(
+            new
+            {
+                message = new
+                {
+                    content = """{"action":"travelToSector","targetSector":777,"rationale":"Go somewhere else.","citedKnowledgeNodeId":""}"""
+                }
+            }));
+        using var client = new HttpClient(handler);
+        var provider = new OllamaAutonomousTestActionProvider(client);
+        var actionContext = new AutonomousTestActionContext(CreateTradeSituation(450), [829, 980])
+        {
+            GameActionsEnabled = true,
+            ActiveObjective = new AutonomousActionObjective("Upgrade the ship.", "Funded."),
+            TravelDestinations = [new AutonomousTravelDestination(551, "StarDock", 6)]
+        };
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() => provider.DecideAsync(
+            new ModelConfiguration("Ollama", "qwen3:8b", new Uri("http://localhost:11434/")),
+            actionContext));
+
+        Assert.Contains("not an offered travel destination", exception.Message);
+    }
+
+    [Fact]
     public async Task OllamaProviderRejectsLegacyScannerActionsWithoutObservedPrompts()
     {
         var handler = new RecordingHttpHandler(JsonSerializer.Serialize(

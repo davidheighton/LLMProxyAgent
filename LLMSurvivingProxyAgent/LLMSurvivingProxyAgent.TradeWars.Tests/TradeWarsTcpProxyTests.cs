@@ -150,7 +150,7 @@ public sealed class TradeWarsTcpProxyTests
         }
         finally
         {
-            Directory.Delete(eventDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(eventDirectory);
         }
     }
 
@@ -242,7 +242,7 @@ public sealed class TradeWarsTcpProxyTests
         }
         finally
         {
-            Directory.Delete(eventDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(eventDirectory);
         }
     }
 
@@ -320,8 +320,8 @@ public sealed class TradeWarsTcpProxyTests
             await proxy.StopAsync(CancellationToken.None);
             gameDUpstreamListener.Stop();
             gameEUpstreamListener.Stop();
-            Directory.Delete(gameDEventDirectory, recursive: true);
-            Directory.Delete(gameEEventDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(gameDEventDirectory);
+            TestDirectoryCleanup.Delete(gameEEventDirectory);
         }
     }
 
@@ -392,7 +392,7 @@ public sealed class TradeWarsTcpProxyTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -452,7 +452,7 @@ public sealed class TradeWarsTcpProxyTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -562,7 +562,7 @@ public sealed class TradeWarsTcpProxyTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 

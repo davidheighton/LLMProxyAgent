@@ -36,7 +36,9 @@ internal sealed class MtcGameCommandSender(
     IAutonomousGameLoginInputSender,
     IAutonomousGameScriptRunner,
     IAutonomousGameCimRefresher,
-    IAutonomousPortTradePromptRecovery
+    IAutonomousPortTradePromptRecovery,
+    IAutonomousPlanetOperations,
+    IAutonomousCombatOperations
 {
     private const string WorldTradeScriptReference = WorldTradeScriptStartPolicy.ScriptReference;
     private const string DockShopperScriptReference = "ship-upgrades/ls-dock-shopper-v33.ts";
@@ -44,6 +46,7 @@ internal sealed class MtcGameCommandSender(
     private static readonly TimeSpan PortTradeCommandQuietPeriod = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan StarDockPromptTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan RefurbQuoteTimeout = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan RefurbQuoteRowSpread = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan QuickStatsTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan MovementPromptObservationWindow = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MovementPromptCompletionTimeout = TimeSpan.FromSeconds(15);
@@ -297,6 +300,85 @@ internal sealed class MtcGameCommandSender(
             }
 
             await ResolveFighterEncounterAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (request.Command == GameCommand.FleeCombat)
+        {
+            if (request.TargetSector is not null || request.Product is not null)
+            {
+                throw new ArgumentOutOfRangeException(nameof(request));
+            }
+
+            await AnswerLatestPromptAsync("CombatAction", "F", "flee combat", cancellationToken, appendEnter: false)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (request.Command == GameCommand.LeaveFighterDeploymentUnchanged)
+        {
+            if (request.TargetSector is not null || request.Product is not null)
+            {
+                throw new ArgumentOutOfRangeException(nameof(request));
+            }
+
+            // An empty answer leaves the sector's fighters as they are; a number would replace the deployed count.
+            await AnswerLatestPromptAsync(
+                    "FighterDeployQuantity",
+                    string.Empty,
+                    "leave fighter deployment unchanged",
+                    cancellationToken,
+                    appendEnter: true)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (request.Command == GameCommand.BackOutOfStalledMenu)
+        {
+            if (request.TargetSector is not null || request.Product is not null)
+            {
+                throw new ArgumentOutOfRangeException(nameof(request));
+            }
+
+            // A submenu nobody is answering: send Q only when the prompt itself offers a quit key.
+            MtcServerPrompt? stalled = GetRecentPromptObservations()
+                .OrderByDescending(prompt => prompt.Timestamp)
+                .FirstOrDefault();
+            if (stalled is not null && CombatWavePrompt.IsMatch(stalled.Text))
+            {
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Answering stalled fighter-count prompt '{stalled.Text.Trim()}' with 0.\n");
+                MtcRpcActionResult none = await submitCommand("0", true).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!none.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the fighter-count answer: {none.Message}");
+                }
+                return;
+            }
+            if (stalled is null || !QuitOptionOffered.IsMatch(stalled.Text) || IsCommandPromptText(stalled))
+            {
+                // Nothing to back out of (often the Command prompt itself); the caller reprocesses the prompt.
+                TWXProxy.Core.GlobalModules.DebugLog(
+                    $"[Watchdog] No quit key on stalled prompt '{(stalled?.Text ?? string.Empty).Trim()}'; nothing sent.\n");
+                return;
+            }
+
+            TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Backing out of stalled menu '{stalled.Text.Trim()}' with Q.\n");
+            MtcRpcActionResult quit = await submitCommand("Q", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (!quit.Success)
+            {
+                throw new InvalidOperationException($"MTC rejected the menu back-out: {quit.Message}");
+            }
+            return;
+        }
+
+        if (request.Command == GameCommand.DeclineWarpConfirmation)
+        {
+            if (request.TargetSector is not null || request.Product is not null)
+            {
+                throw new ArgumentOutOfRangeException(nameof(request));
+            }
+
+            await DeclineWarpConfirmationAsync(cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -706,6 +788,8 @@ internal sealed class MtcGameCommandSender(
             cancellationToken).ConfigureAwait(false);
     }
 
+    private static readonly Regex QuickStatsShipField = new(@"^\s*Ship\s+\d+\s+\w+\s*$", RegexOptions.Compiled);
+
     private async Task WaitForQuickStatsCompletionAsync(
         DateTimeOffset submittedAt,
         Func<IReadOnlyList<MtcServerPrompt>> getServerLines,
@@ -715,10 +799,12 @@ internal sealed class MtcGameCommandSender(
         while (DateTimeOffset.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            // The last quick-stats field is "Ship N Xxx". Longer stat lines (an Imperial with a Planet Scanner and
+            // Psychic Probe) wrap it onto a line of its own without the separator.
             if (getServerLines().Any(line =>
                     line.Timestamp >= submittedAt &&
-                    line.Text.Contains('\u00B3') &&
-                    line.Text.Contains("Ship ", StringComparison.Ordinal)))
+                    (line.Text.Contains('\u00B3') && line.Text.Contains("Ship ", StringComparison.Ordinal) ||
+                     QuickStatsShipField.IsMatch(line.Text))))
             {
                 return;
             }
@@ -1081,13 +1167,46 @@ internal sealed class MtcGameCommandSender(
                 "The fighter encounter was not answered because the latest live prompt is not a fresh fighter encounter.");
         }
 
-        bool tollOffered =
-            latestPrompt.Text.Contains(",P,", StringComparison.OrdinalIgnoreCase) &&
-            (getRecentServerLines?.Invoke() ?? [])
-                .Where(line => line.Timestamp >= latestPrompt.Timestamp.AddSeconds(-10))
-                .Any(line => line.Text.Contains("pay their toll", StringComparison.OrdinalIgnoreCase));
-        string choice = tollOffered ? "P" : "R";
-        TWXProxy.Core.GlobalModules.DebugLog($"[FighterEncounter] toll={tollOffered} choice={choice}.\n");
+        // The server lists P only when a toll can be paid. Retreating instead looped forever between two sectors
+        // that both held Ferrengi toll fighters, losing a fighter each time.
+        // The server lists P only when a toll can be paid, and prints "[Toll]" / "pay their toll" with the sector.
+        // Look at every recent prompt and line: the latest prompt observation can be the classified surface rather
+        // than the raw option list. Retreating instead looped forever between two Ferrengi toll sectors.
+        DateTimeOffset tollWindowStart = latestPrompt.Timestamp.AddSeconds(-60);
+        bool tollOffered = GetRecentPromptObservations()
+            .Concat(getRecentServerLines?.Invoke() ?? [])
+            .Where(line => line.Timestamp >= tollWindowStart)
+            .Any(line =>
+                line.Text.Contains(",P,S,", StringComparison.OrdinalIgnoreCase) ||
+                line.Text.Contains("[Toll]", StringComparison.OrdinalIgnoreCase) ||
+                line.Text.Contains("pay their toll", StringComparison.OrdinalIgnoreCase));
+        // Ferrengi or alien guard fighters (never a player's) are cleared when the odds are overwhelming: no toll, and
+        // the sector stays open. Anything else pays the toll or retreats as before.
+        int? alienGuards = null;
+        int? ourFighters = null;
+        foreach (MtcServerPrompt line in (getRecentServerLines?.Invoke() ?? [])
+                     .Where(line => line.Timestamp >= tollWindowStart)
+                     .Reverse())
+        {
+            if (ourFighters is null && CombatOddsLine.Match(line.Text) is { Success: true } odds)
+            {
+                ourFighters = ParseCombatNumber(odds.Groups["ours"].Value);
+            }
+            if (alienGuards is null && SectorAlienGuardLine.Match(line.Text) is { Success: true } guard)
+            {
+                alienGuards = ParseCombatNumber(guard.Groups["n"].Value);
+            }
+        }
+        bool attack = alienGuards is > 0 and { } guards &&
+                      ourFighters is { } ours &&
+                      ours >= guards * 3L + 2000 &&
+                      (latestPrompt.Text.Contains("A,", StringComparison.OrdinalIgnoreCase) ||
+                       !latestPrompt.Text.Contains('(', StringComparison.Ordinal));
+        string choice = attack ? "A" : tollOffered ? "P" : "R";
+        int attackWave = attack ? Math.Min(ourFighters!.Value - 1000, alienGuards!.Value * 3 + 50) : 0;
+        string seenPrompt = latestPrompt.Text.Length <= 60 ? latestPrompt.Text : latestPrompt.Text[..60];
+        TWXProxy.Core.GlobalModules.DebugLog(
+            $"[FighterEncounter] toll={tollOffered} alienGuards={alienGuards?.ToString() ?? "none"} ours={ourFighters?.ToString() ?? "?"} choice={choice} prompt='{seenPrompt}'.\n");
 
         DateTimeOffset submittedAt = DateTimeOffset.UtcNow;
         MtcRpcActionResult result = await submitCommand(choice, false)
@@ -1120,6 +1239,35 @@ internal sealed class MtcGameCommandSender(
             {
                 return;
             }
+            if (attack && attackWave > 0 && CombatWavePrompt.IsMatch(prompt.Text))
+            {
+                int wave = attackWave;
+                attackWave = 0;
+                TWXProxy.Core.GlobalModules.DebugLog($"[FighterEncounter] attacking the guard fighters with {wave}.\n");
+                MtcRpcActionResult sent = await submitCommand(wave.ToString(CultureInfo.InvariantCulture), true)
+                    .WaitAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                if (!sent.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the attack wave: {sent.Message}");
+                }
+                continue;
+            }
+            // Guards survived the wave: the option list comes back; pay or retreat this time.
+            if (attack && attackWave == 0 &&
+                TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(prompt.Text, out string againSurface) &&
+                string.Equals(againSurface, "FighterEncounter", StringComparison.OrdinalIgnoreCase))
+            {
+                attack = false;
+                MtcRpcActionResult fallback = await submitCommand(tollOffered ? "P" : "R", false)
+                    .WaitAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                if (!fallback.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the fighter-encounter response: {fallback.Message}");
+                }
+                continue;
+            }
             // The toll is confirmed with "Do you want to pay it?" (no "(Y/N)" suffix on this server).
             if ((prompt.Text.Contains("(Y/N)", StringComparison.OrdinalIgnoreCase) ||
                  prompt.Text.Contains("Do you want to pay it", StringComparison.OrdinalIgnoreCase)) &&
@@ -1138,6 +1286,84 @@ internal sealed class MtcGameCommandSender(
 
         throw new TimeoutException("MTC did not return to the Command prompt after answering the fighter encounter.");
     }
+
+    /// <summary>Sends one key to the latest prompt after verifying it is the expected surface.</summary>
+    private async Task AnswerLatestPromptAsync(
+        string expectedSurface,
+        string key,
+        string description,
+        CancellationToken cancellationToken,
+        bool appendEnter)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        MtcServerPrompt? latestPrompt = GetRecentPromptObservations()
+            .Where(prompt => prompt.Timestamp <= now)
+            .OrderByDescending(prompt => prompt.Timestamp)
+            .FirstOrDefault();
+        if (latestPrompt is null ||
+            !TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(latestPrompt.Text, out string surface) ||
+            !string.Equals(surface, expectedSurface, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Did not {description}: the latest live prompt is not {expectedSurface}.");
+        }
+
+        TWXProxy.Core.GlobalModules.DebugLog($"[{expectedSurface}] {description}.\n");
+        DateTimeOffset submittedAt = DateTimeOffset.UtcNow;
+        MtcRpcActionResult result = await submitCommand(key, appendEnter)
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (!result.Success)
+        {
+            throw new InvalidOperationException($"MTC rejected the {description} input: {result.Message}");
+        }
+
+        // Return only after the server answers, so a duplicate request (the same prompt is often reported twice)
+        // finds the new prompt and is refused instead of typing the key at the next prompt.
+        DateTimeOffset deadline = submittedAt + TimeSpan.FromSeconds(5);
+        while (DateTimeOffset.UtcNow < deadline &&
+               !GetRecentPromptObservations().Any(prompt => prompt.Timestamp > submittedAt))
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(50), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Answers N to "Do you really want to warp there? (Y/N)", which the server asks when a warp target has no known
+    /// route. Declining keeps the ship where it is; left unanswered, the game drops the idle player to the TWGS menu.
+    /// </summary>
+    private async Task DeclineWarpConfirmationAsync(CancellationToken cancellationToken)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        MtcServerPrompt? latestPrompt = GetRecentPromptObservations()
+            .Where(prompt => prompt.Timestamp <= now)
+            .OrderByDescending(prompt => prompt.Timestamp)
+            .FirstOrDefault();
+        if (latestPrompt is null ||
+            !TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(latestPrompt.Text, out string surface) ||
+            !string.Equals(surface, "WarpConfirmation", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "The warp confirmation was not declined because the latest live prompt is not that question.");
+        }
+
+        TWXProxy.Core.GlobalModules.DebugLog("[WarpConfirmation] declining the warp.\n");
+        MtcRpcActionResult result = await submitCommand("N", false)
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (!result.Success)
+        {
+            throw new InvalidOperationException($"MTC rejected declining the warp: {result.Message}");
+        }
+    }
+
+    /// <summary>
+    /// "How many holds of Equipment do you want to buy [" arrives before its default quantity when the server splits
+    /// the line across packets; it is not an answerable prompt yet. Parsing it failed the trade and cost a recovery.
+    /// </summary>
+    private static bool IsPartialPortTradeQuantityPrompt(string text) =>
+        text.TrimStart().StartsWith("How many holds of", StringComparison.OrdinalIgnoreCase) &&
+        !text.Contains(']', StringComparison.Ordinal);
 
     /// <summary>A pause only accepts "continue", so Enter is safe there and nowhere else.</summary>
     private void EnsureLatestPromptIsPause()
@@ -1296,6 +1522,13 @@ internal sealed class MtcGameCommandSender(
 
             if (string.Equals(promptSurface, "Command", StringComparison.OrdinalIgnoreCase))
             {
+                return;
+            }
+
+            // Guard fighters met on arrival: answer at once rather than leave the prompt for the stall watchdog.
+            if (string.Equals(promptSurface, "FighterEncounter", StringComparison.OrdinalIgnoreCase))
+            {
+                await ResolveFighterEncounterAsync(cancellationToken).ConfigureAwait(false);
                 return;
             }
 
@@ -1524,6 +1757,7 @@ internal sealed class MtcGameCommandSender(
                     !candidate.IsPresenceHeartbeat &&
                     candidate.Timestamp >= submittedAt &&
                     candidate.Timestamp > lastHandledPromptAt &&
+                    !IsPartialPortTradeQuantityPrompt(candidate.Text) &&
                     !IsAnsweredPortTradePromptEcho(
                         candidate.Text,
                         answeredQuantityPrompts,
@@ -1539,10 +1773,15 @@ internal sealed class MtcGameCommandSender(
             MtcServerPrompt? prompt = pendingPrompts.FirstOrDefault();
             if (prompt is null)
             {
-                if (sawQuantityPrompt &&
-                    commandPromptObservedAt is { } commandPromptAt &&
+                if (commandPromptObservedAt is { } commandPromptAt &&
                     DateTimeOffset.UtcNow - commandPromptAt >= PortTradeCommandQuietPeriod)
                 {
+                    // Without a quantity prompt the port had nothing to trade ("You don't have anything they want");
+                    // the server is back at Command, so the trade is over instead of waiting out the 2-minute timeout.
+                    if (!sawQuantityPrompt)
+                    {
+                        TWXProxy.Core.GlobalModules.DebugLog("[PortTrade] Port offered no trade; back at Command.\n");
+                    }
                     return;
                 }
 
@@ -1565,7 +1804,10 @@ internal sealed class MtcGameCommandSender(
             if (TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(prompt.Text, out string surface) &&
                 string.Equals(surface, "Command", StringComparison.OrdinalIgnoreCase))
             {
-                if (sawQuantityPrompt && commandPromptObservedAt is null)
+                // Before any quantity prompt, only a blank Command prompt counts: the echo of the docking key
+                // ("Command ... ? : P") is not the end of the trade.
+                if (commandPromptObservedAt is null &&
+                    (sawQuantityPrompt || prompt.Text.TrimEnd().EndsWith(':')))
                 {
                     commandPromptObservedAt = prompt.Timestamp;
                 }
@@ -1724,6 +1966,12 @@ internal sealed class MtcGameCommandSender(
                 selectedTradeForQuote = false;
                 selectedTradeProduct = null;
                 selectedQuantity = null;
+                continue;
+            }
+
+            if (IsPartialPortTradeQuantityPrompt(prompt.Text))
+            {
+                // The rest of the prompt (default quantity) is still arriving; wait for the complete line.
                 continue;
             }
 
@@ -2128,7 +2376,8 @@ internal sealed class MtcGameCommandSender(
 
         DateTimeOffset submittedAt = DateTimeOffset.UtcNow;
         await SubmitRefurbInputAsync(
-            portClass == 0 ? "pty" : "ps  gygqs  p",
+            // Class 0: Port, Trade. The item prompt follows directly; an extra "y" only redisplayed the menu.
+            portClass == 0 ? "pt" : "ps  gygqs  p",
             cancellationToken).ConfigureAwait(false);
         DateTimeOffset deadline = submittedAt + RefurbQuoteTimeout;
         while (DateTimeOffset.UtcNow < deadline)
@@ -2172,7 +2421,9 @@ internal sealed class MtcGameCommandSender(
             DateTimeOffset.UtcNow - quote.ObservedAt > RefurbQuoteTimeout ||
             !TryParseRefurbQuote(
                 getRecentServerLines(),
-                quote.ObservedAt.AddTicks(-1),
+                // ObservedAt is the newest quote row; the menu can redisplay, so earlier rows of the same
+                // quote arrive slightly before it. The values must still match the quote exactly.
+                quote.ObservedAt - RefurbQuoteRowSpread,
                 quote.Sector,
                 quote.PortClass,
                 out AutonomousRefurbQuote? currentQuote) ||
@@ -2198,11 +2449,12 @@ internal sealed class MtcGameCommandSender(
                 $"The verified credit reserve and live quote do not permit a {upgrade} purchase.");
         }
 
+        // The terminal input path sends bytes verbatim; '*' is only Enter inside TWX scripts, so use a real CR.
         string input = upgrade switch
         {
-            AutonomousRefurbUpgrade.CargoHolds => $"A{quantity}*Y",
-            AutonomousRefurbUpgrade.Fighters => $"B{quantity}*",
-            AutonomousRefurbUpgrade.Shields => $"C{quantity}*",
+            AutonomousRefurbUpgrade.CargoHolds => $"A{quantity}\rY",
+            AutonomousRefurbUpgrade.Fighters => $"B{quantity}\r",
+            AutonomousRefurbUpgrade.Shields => $"C{quantity}\r",
             _ => throw new ArgumentOutOfRangeException(nameof(upgrade))
         };
         DateTimeOffset submittedAt = DateTimeOffset.UtcNow;
@@ -2225,8 +2477,10 @@ internal sealed class MtcGameCommandSender(
             return;
         }
 
+        // A leading Enter backs out of a pending quantity prompt (blank = the default 0), where a bare 'Q' is
+        // silently ignored and leaves the game parked; at the item menu it just redisplays the prompt.
         await SubmitRefurbInputAsync(
-            portClass == 0 ? "Q" : "QQQ",
+            portClass == 0 ? "\rQ" : "\rQQQ",
             cancellationToken).ConfigureAwait(false);
         DateTimeOffset deadline = DateTimeOffset.UtcNow + StarDockPromptTimeout;
         while (DateTimeOffset.UtcNow < deadline)
@@ -2454,5 +2708,1299 @@ internal sealed class MtcGameCommandSender(
             throw new InvalidOperationException(
                 $"Agent '{currentAgentId}' is not attached to the active MTC session.");
         }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Planet operations: a small dialog engine answers only prompts it recognizes and stops (sending nothing) at any
+    // other, so an unexpected server question is reported instead of guessed at.
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private static readonly TimeSpan PlanetDialogTimeout = TimeSpan.FromSeconds(25);
+
+    /// <summary>A step response meaning "seen; send nothing and keep waiting".</summary>
+    private const string PlanetDialogSkip = "\u0000skip";
+
+    private sealed record PlanetDialogStep(
+        Regex Prompt,
+        Func<Match, int, string?> Respond,
+        bool AppendEnter = false,
+        int MaxUses = 1,
+        bool FromServerLine = false);
+
+    private sealed class PlanetDialogResult(IReadOnlyList<MtcServerPrompt> lines, MtcServerPrompt finalPrompt)
+    {
+        public IReadOnlyList<MtcServerPrompt> Lines { get; } = lines;
+        public MtcServerPrompt FinalPrompt { get; } = finalPrompt;
+    }
+
+    /// <summary>A prompt waiting for input ends with ?, :, ], or ); an echoed answer or a partial line does not.</summary>
+    private static bool IsAwaitingInput(string text)
+    {
+        string trimmed = text.TrimEnd();
+        return trimmed.Length > 0 && trimmed[^1] is '?' or ':' or ']' or ')';
+    }
+
+    private async Task<PlanetDialogResult> RunPlanetDialogAsync(
+        string description,
+        string initialKeys,
+        bool initialEnter,
+        IReadOnlyList<PlanetDialogStep> steps,
+        Func<MtcServerPrompt, bool> isFinished,
+        CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _commandsApproved) == 0)
+        {
+            throw new UnauthorizedAccessException($"{description} requires MTC action approval.");
+        }
+
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        MtcRpcActionResult first = await submitCommand(initialKeys, initialEnter)
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (!first.Success)
+        {
+            throw new InvalidOperationException($"MTC rejected the {description} input: {first.Message}");
+        }
+
+        var uses = new int[steps.Count];
+        DateTimeOffset lastHandled = startedAt;
+        DateTimeOffset deadline = startedAt + PlanetDialogTimeout;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Some questions arrive as plain lines followed by an input box ("What do you want to name this
+            // planet? (Class M, Earth Type)" then "[-----]"); steps marked FromServerLine answer those too.
+            MtcServerPrompt? prompt = GetRecentPromptObservations()
+                .Where(candidate =>
+                    !candidate.IsPresenceHeartbeat &&
+                    candidate.Timestamp > lastHandled &&
+                    IsAwaitingInput(candidate.Text))
+                .Concat((getRecentServerLines?.Invoke() ?? [])
+                    .Where(line =>
+                        line.Timestamp > lastHandled &&
+                        steps.Where((step, index) => step.FromServerLine && uses[index] < step.MaxUses)
+                            .Any(step => step.Prompt.IsMatch(line.Text))))
+                .OrderBy(candidate => candidate.Timestamp)
+                .FirstOrDefault();
+            if (prompt is null)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            lastHandled = prompt.Timestamp;
+            if (isFinished(prompt))
+            {
+                // Server lines can reach the event list a moment after the prompt that ends the dialog.
+                await Task.Delay(TimeSpan.FromMilliseconds(400), cancellationToken).ConfigureAwait(false);
+                IReadOnlyList<MtcServerPrompt> lines = (getRecentServerLines?.Invoke() ?? [])
+                    .Where(line => line.Timestamp >= startedAt)
+                    .ToArray();
+                return new PlanetDialogResult(lines, prompt);
+            }
+
+            bool answered = false;
+            for (int index = 0; index < steps.Count && !answered; index++)
+            {
+                PlanetDialogStep step = steps[index];
+                Match match = step.Prompt.Match(prompt.Text);
+                if (!match.Success || uses[index] >= step.MaxUses)
+                {
+                    continue;
+                }
+
+                string? response = step.Respond(match, uses[index]);
+                if (response is null)
+                {
+                    continue;
+                }
+                if (response == PlanetDialogSkip)
+                {
+                    uses[index]++;
+                    answered = true;
+                    break;
+                }
+
+                uses[index]++;
+                TWXProxy.Core.GlobalModules.DebugLog(
+                    $"[Planet] {description}: '{Shorten(prompt.Text)}' -> '{response}'{(step.AppendEnter ? " + Enter" : string.Empty)}.\n");
+                MtcRpcActionResult reply = await submitCommand(response, step.AppendEnter)
+                    .WaitAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                if (!reply.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected a {description} reply: {reply.Message}");
+                }
+
+                answered = true;
+            }
+
+            if (!answered)
+            {
+                // Never leave the session parked in a submenu: when the prompt offers a quit key, back out first.
+                bool backedOut = false;
+                if (QuitOptionOffered.IsMatch(prompt.Text))
+                {
+                    MtcRpcActionResult quit = await submitCommand("Q", false)
+                        .WaitAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                    backedOut = quit.Success;
+                }
+                TWXProxy.Core.GlobalModules.DebugLog(
+                    $"[Planet] {description}: unrecognized prompt '{Shorten(prompt.Text)}'; {(backedOut ? "backed out with Q" : "nothing sent")}.\n");
+                throw new InvalidDataException(
+                    $"{description} stopped at an unrecognized prompt: '{Shorten(prompt.Text)}'. No response was sent.");
+            }
+        }
+
+        throw new TimeoutException($"{description} did not finish within {PlanetDialogTimeout.TotalSeconds:N0} seconds.");
+
+        static string Shorten(string text) => text.Length <= 120 ? text.Trim() : text.Trim()[..120];
+    }
+
+    private static bool IsCommandPromptText(MtcServerPrompt prompt) =>
+        TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(prompt.Text, out string surface) &&
+        string.Equals(surface, "Command", StringComparison.OrdinalIgnoreCase);
+
+    private static readonly Regex PlanetCommandPrompt =
+        new(@"Planet command \(\?=help\) \[[A-Z]\]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private void EnsureAtCommandPromptFor(string description)
+    {
+        if (!isAtCommandPrompt())
+        {
+            throw new InvalidOperationException($"{description} requires a verified Command prompt.");
+        }
+    }
+
+    // Quick stats ("GTorp 10", "AtmDt 5") or the I display ("Genesis Torps  : 10", "Atomic Detn.   : 5").
+    private static readonly Regex QuickStatsGenesisCount =
+        new(@"(?:GTorp|Genesis Torps\s*:)\s+(?<n>[\d,]+)", RegexOptions.Compiled);
+    private static readonly Regex QuickStatsDetonatorCount =
+        new(@"(?:AtmDt|Atomic Detn\.\s*:)\s+(?<n>[\d,]+)", RegexOptions.Compiled);
+    private static readonly Regex QuickStatsColonistCount = new(@"(?:^|\W)Col\s+(?<n>[\d,]+)", RegexOptions.Compiled);
+
+    public async Task<IReadOnlyList<string>> ProbeStarDockAreaAsync(
+        string agentId,
+        char areaKey,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        if (!char.IsAsciiLetter(areaKey))
+        {
+            throw new ArgumentOutOfRangeException(nameof(areaKey));
+        }
+
+        EnsureAtCommandPromptFor("A StarDock area probe");
+        bool areaOpened = false;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            $"StarDock area {areaKey} probe",
+            "P",
+            false,
+            [
+                new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "S"),
+                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase),
+                    (_, use) =>
+                    {
+                        if (use == 0)
+                        {
+                            areaOpened = true;
+                            return areaKey.ToString();
+                        }
+                        return "Q";
+                    },
+                    MaxUses: 2),
+                // Inside the area: list its options once with "?", then leave without choosing anything.
+                new(new Regex(@".", RegexOptions.Singleline),
+                    (_, use) => !areaOpened ? null : use == 0 ? "?" : "Q",
+                    MaxUses: 4)
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+    }
+
+    private static readonly Regex SectorDisplayHeader = new(@"^\s*Sector\s*:\s*(?<sector>\d+)\b", RegexOptions.Compiled);
+    private static readonly Regex SectorPlanetEntry = new(@"\((?<letter>[A-Z])\)\s+(?<name>.+?)\s*$", RegexOptions.Compiled);
+
+    public IReadOnlyList<string> GetPlanetsInCurrentSector(string agentId, int sector)
+    {
+        ValidateAgentId(agentId);
+        MtcServerPrompt[] lines = (getRecentServerLines?.Invoke() ?? []).ToArray();
+        for (int index = lines.Length - 1; index >= 0; index--)
+        {
+            Match header = SectorDisplayHeader.Match(lines[index].Text);
+            if (!header.Success)
+            {
+                continue;
+            }
+            if (int.Parse(header.Groups["sector"].Value, CultureInfo.InvariantCulture) != sector)
+            {
+                return [];
+            }
+
+            var planets = new List<string>();
+            bool inPlanets = false;
+            for (int next = index + 1; next < lines.Length && next <= index + 15; next++)
+            {
+                string text = lines[next].Text;
+                if (text.StartsWith("Warps to Sector", StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+                if (text.TrimStart().StartsWith("Planets", StringComparison.OrdinalIgnoreCase))
+                {
+                    inPlanets = true;
+                }
+                else if (!text.StartsWith(' '))
+                {
+                    inPlanets = false;
+                }
+                if (inPlanets && SectorPlanetEntry.Match(text) is { Success: true } planet)
+                {
+                    planets.Add(planet.Groups["name"].Value);
+                }
+            }
+
+            return planets;
+        }
+
+        return [];
+    }
+
+    public async Task<IReadOnlyList<string>> ApplyForFederalCommissionAsync(
+        string agentId,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor("Applying for a Federal Commission");
+        bool applied = false;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Federal Commission application",
+            "P",
+            false,
+            [
+                new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "S"),
+                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase),
+                    (_, use) => use == 0 ? "P" : "Q",
+                    MaxUses: 2),
+                new(new Regex(@"<FedPolice>", RegexOptions.IgnoreCase),
+                    (_, use) =>
+                    {
+                        if (use == 0)
+                        {
+                            applied = true;
+                            return "A";
+                        }
+                        return "Q";
+                    },
+                    MaxUses: 2),
+                new(new Regex(@"\(Y/N\)|\[Y/N\]", RegexOptions.IgnoreCase), (_, _) => applied ? "Y" : null, MaxUses: 2),
+                new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 3)
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+    }
+
+    private static readonly Regex ShipListEntry =
+        new(@"<(?<letter>[A-Z])>\s+(?<name>.+?)\s{2,}(?<price>[\d,]+)?\s*$", RegexOptions.Compiled);
+    private static readonly Regex NumberedListEntry =
+        new(@"<\s*(?<number>\d+)\s*>\s*(?<text>.+)$", RegexOptions.Compiled);
+
+    public async Task<IReadOnlyList<string>> BuyShipWithoutTradeInAsync(
+        string agentId,
+        string shipType,
+        string shipName,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        if (string.IsNullOrWhiteSpace(shipName) || shipName.Length > 30 ||
+            shipName.Any(character => character is < ' ' or > '~'))
+        {
+            throw new ArgumentException("The ship name must be 1-30 printable ASCII characters.", nameof(shipName));
+        }
+
+        EnsureAtCommandPromptFor("Buying a ship");
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        bool shipyardsVisited = false;
+        bool purchaseOffered = false;
+        string? FindShipLetter() =>
+            (getRecentServerLines?.Invoke() ?? [])
+                .Where(line => line.Timestamp >= startedAt)
+                .Select(line => ShipListEntry.Match(line.Text))
+                .LastOrDefault(match => match.Success &&
+                    match.Groups["name"].Value.Contains(shipType, StringComparison.OrdinalIgnoreCase))
+                ?.Groups["letter"].Value;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            $"{shipType} purchase",
+            "P",
+            false,
+            [
+                new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "S"),
+                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase),
+                    (_, use) => use == 0 ? "S" : "Q",
+                    MaxUses: 2),
+                new(new Regex(@"<Shipyards> Your option", RegexOptions.IgnoreCase),
+                    (_, _) =>
+                    {
+                        if (!shipyardsVisited)
+                        {
+                            shipyardsVisited = true;
+                            return "B";
+                        }
+                        return "Q";
+                    },
+                    MaxUses: 2),
+                // Keep the current ship (and everything aboard it) instead of trading it in.
+                new(new Regex(@"trade in", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 1),
+                // Without a trade-in: "Oh! Big spender eh? ... You ready to deal?"
+                new(new Regex(@"You ready to deal\?", RegexOptions.IgnoreCase), (_, _) => "Y"),
+                new(new Regex(@"Which ship are you interested in", RegexOptions.IgnoreCase),
+                    (_, use) => FindShipLetter() is { } letter ? letter : use == 0 ? "?" : null,
+                    MaxUses: 3),
+                new(new Regex(@"Want to buy it\?", RegexOptions.IgnoreCase),
+                    (_, _) =>
+                    {
+                        purchaseOffered = true;
+                        return "Y";
+                    }),
+                new(new Regex(@"What do you want to name this ship", RegexOptions.IgnoreCase),
+                    (_, _) => purchaseOffered ? shipName : null,
+                    AppendEnter: true,
+                    FromServerLine: true),
+                new(new Regex(@"set a password for this ship", RegexOptions.IgnoreCase), (_, _) => "N"),
+                // Corporate, like the planets: the eXiled corp can use it.
+                new(new Regex(@"\(C\)orporate ship or \(P\)ersonal ship", RegexOptions.IgnoreCase), (_, _) => "C"),
+                new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 4)
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+    }
+
+    public async Task<IReadOnlyList<string>> TowOwnedShipAsync(
+        string agentId,
+        string shipNameOrType,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor("Towing a ship");
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Tow control",
+            "W",
+            false,
+            [
+                new(new Regex(@"tow a manned ship", RegexOptions.IgnoreCase), (_, _) => "N"),
+                // "Available Ships in Sector" rows: "   4   551 Imperial Meridi Corp   0   0   0  Imperial StarShip".
+                new(new Regex(@"Choose which ship to tow|Which ship do you want to tow", RegexOptions.IgnoreCase),
+                    (_, _) => FindOwnedShipNumber(startedAt, shipNameOrType),
+                    AppendEnter: true)
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+    }
+
+    public async Task<TransWarpOutcome> TransWarpAsync(
+        string agentId,
+        int targetSector,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        if (targetSector <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(targetSector));
+        }
+
+        EnsureAtCommandPromptFor("TransWarp");
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        bool BeamMissing() => (getRecentServerLines?.Invoke() ?? [])
+            .Any(line => line.Timestamp >= startedAt &&
+                         line.Text.Contains("No locating beam found", StringComparison.OrdinalIgnoreCase));
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            $"TransWarp to {targetSector}",
+            "M",
+            false,
+            [
+                new(new Regex(@"To which Sector", RegexOptions.IgnoreCase),
+                    (_, _) => targetSector.ToString(CultureInfo.InvariantCulture),
+                    AppendEnter: true),
+                new(new Regex(@"engage the TransWarp drive", RegexOptions.IgnoreCase), (_, _) => "Y"),
+                // After "TransWarp Locked": "All Systems Ready, shall we engage?" (declined if no beam was found).
+                new(new Regex(@"shall we engage", RegexOptions.IgnoreCase), (_, _) => BeamMissing() ? "N" : "Y"),
+                // A route through avoided sectors is never taken blind.
+                new(new Regex(@"really want to warp there", RegexOptions.IgnoreCase), (_, _) => "N"),
+                // After "TransWarp Locked" the jump is confirmed; without a beam it is declined.
+                new(new Regex(@"\(Y/N\)|\[Y/N\]|\[N\]\s*\?|\[Y\]\s*\?", RegexOptions.IgnoreCase),
+                    (_, _) => BeamMissing() ? "N" : "Y",
+                    MaxUses: 3)
+            ],
+            prompt => IsCommandPromptText(prompt),
+            cancellationToken).ConfigureAwait(false);
+        string[] lines = result.Lines.Select(line => line.Text).ToArray();
+        TWXProxy.Core.GlobalModules.DebugLog(
+            $"[TransWarp] to {targetSector}: {string.Join(" / ", lines.Select(text => text.Trim()).Where(text => text.Length > 0).TakeLast(6))}\n");
+        if (lines.Any(text => text.Contains("not have enough Fuel Ore", StringComparison.OrdinalIgnoreCase)))
+        {
+            return TransWarpOutcome.NotEnoughFuel;
+        }
+        if (lines.Any(text => text.Contains("No locating beam found", StringComparison.OrdinalIgnoreCase)))
+        {
+            return TransWarpOutcome.NoLocatorBeam;
+        }
+        return lines.Any(text => Regex.IsMatch(text, $@"^\s*Sector\s*:\s*{targetSector}\b"))
+            ? TransWarpOutcome.Arrived
+            : TransWarpOutcome.Refused;
+    }
+
+    public async Task<IReadOnlyList<string>> DeployFightersAsync(
+        string agentId,
+        int count,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        if (count < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count));
+        }
+
+        EnsureAtCommandPromptFor("Deploying fighters");
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Fighter deployment",
+            "F",
+            false,
+            [
+                new(new Regex(@"How many fighters do you want defending this sector", RegexOptions.IgnoreCase),
+                    (_, _) => count.ToString(CultureInfo.InvariantCulture),
+                    AppendEnter: true,
+                    FromServerLine: true),
+                new(new Regex(@"\(C\)orporate|Corporate or Personal", RegexOptions.IgnoreCase), (_, _) => "C", FromServerLine: true),
+                new(new Regex(@"\(D\)efensive|Offensive or|\(T\)oll", RegexOptions.IgnoreCase), (_, _) => "D", FromServerLine: true)
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+    }
+
+    public async Task<int> BuyFuelOreAsync(
+        string agentId,
+        int quantity,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor("Buying Fuel Ore");
+        int bought = 0;
+        await RunPlanetDialogAsync(
+            "Fuel Ore purchase",
+            "P",
+            false,
+            [
+                new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "T"),
+                new(new Regex(@"How many holds of Fuel Ore do you want to buy \[(?<max>[\d,]+)\]", RegexOptions.IgnoreCase),
+                    (match, _) =>
+                    {
+                        int max = int.Parse(match.Groups["max"].Value.Replace(",", string.Empty, StringComparison.Ordinal),
+                            CultureInfo.InvariantCulture);
+                        bought = Math.Clamp(quantity, 0, max);
+                        return bought.ToString(CultureInfo.InvariantCulture);
+                    },
+                    AppendEnter: true),
+                // Everything else this port offers is declined.
+                new(new Regex(@"How many holds of .+ do you want to (?:buy|sell) \[", RegexOptions.IgnoreCase),
+                    (_, _) => "0", AppendEnter: true, MaxUses: 3),
+                // Accept the asking price for the fuel (the haggle margin is small next to the turns a jump saves).
+                new(new Regex(@"Your offer \[", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 3),
+                // Class 0/9 ports (Sol, StarDock) sell holds, fighters and shields, never fuel: back out.
+                new(new Regex(@"Which item do you wish to buy\?", RegexOptions.IgnoreCase), (_, _) => "Q", MaxUses: 2)
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        return bought;
+    }
+
+    private static readonly Regex QuitOptionOffered =
+        new(@"[(,]\s*Q\s*[,)=]|<Q\b|\[Q\]|\bQ to |Q=Quit", RegexOptions.Compiled);
+
+    private static readonly Regex SectorShipRow =
+        new(@"^\s*(?<number>\d+)\s+(?<sector>\d+)\s+(?<rest>.+?)\s*$", RegexOptions.Compiled);
+
+    private string? FindOwnedShipNumber(DateTimeOffset since, string shipNameOrType) =>
+        (getRecentServerLines?.Invoke() ?? [])
+            .Where(line => line.Timestamp >= since)
+            .Select(line => SectorShipRow.Match(line.Text))
+            .LastOrDefault(match => match.Success &&
+                match.Groups["rest"].Value.Contains(shipNameOrType, StringComparison.OrdinalIgnoreCase))
+            ?.Groups["number"].Value;
+
+    // Transporter rows: "Ship  Sect Name  Fighters Shields Hops Type"; only a ship 0 hops away (this sector) is boarded,
+    // so a ship left behind (a tow that dropped on reconnect) is never boarded from across the map by mistake.
+    private static readonly Regex TransporterRow =
+        new(@"^\s*(?<number>\d+)\s+(?<sector>\d+)\s+.+?\s(?<hops>\d+)\s+(?<type>[A-Za-z' ]+?)\s*$", RegexOptions.Compiled);
+
+    private string? FindOwnedShipNumberHere(DateTimeOffset since, string shipNameOrType) =>
+        (getRecentServerLines?.Invoke() ?? [])
+            .Where(line => line.Timestamp >= since)
+            .Select(line => (line.Text, Match: TransporterRow.Match(line.Text)))
+            .LastOrDefault(row => row.Match.Success &&
+                row.Match.Groups["hops"].Value == "0" &&
+                row.Text.Contains(shipNameOrType, StringComparison.OrdinalIgnoreCase))
+            .Match?.Groups["number"].Value;
+
+    public async Task<IReadOnlyList<string>> TransportToShipAsync(
+        string agentId,
+        string shipNameOrType,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor("Transporting to another ship");
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Ship transport",
+            "X",
+            false,
+            [
+                // The transporter lists ships again after a beam; the second time, exit it.
+                new(new Regex(@"(?:Choose|Which) ship|ship .*transport|transport .*ship|beam", RegexOptions.IgnoreCase),
+                    (_, use) => use == 0 ? FindOwnedShipNumberHere(startedAt, shipNameOrType) ?? "Q" : "Q",
+                    AppendEnter: true,
+                    MaxUses: 2),
+                new(new Regex(@"\(Y/N\)|\[Y/N\]", RegexOptions.IgnoreCase), (_, _) => "Y", MaxUses: 2),
+                new(new Regex(@"password", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true),
+                // The FedSpace repossession warning ends in a pause.
+                new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 3)
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+    }
+
+    public async Task<IReadOnlyList<string>> BuyEmporiumEquipmentAsync(
+        string agentId,
+        char itemKey,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        if (itemKey is not ('R' or 'F' or 'Y' or 'W'))
+        {
+            throw new ArgumentOutOfRangeException(nameof(itemKey));
+        }
+
+        EnsureAtCommandPromptFor("A Hardware Emporium purchase");
+        bool emporiumVisited = false;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            $"Emporium item {itemKey} purchase",
+            "P",
+            false,
+            [
+                new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "S"),
+                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase),
+                    (_, use) => use == 0 ? "H" : "Q",
+                    MaxUses: 2),
+                new(new Regex(@"<Hardware Emporium> So what are you looking for", RegexOptions.IgnoreCase),
+                    (_, _) =>
+                    {
+                        if (!emporiumVisited)
+                        {
+                            emporiumVisited = true;
+                            return itemKey.ToString();
+                        }
+                        return "Q";
+                    },
+                    MaxUses: 2),
+                // Long-range scanners: always the Holographic one.
+                new(new Regex(@"Which would you like\? \(H/D/Quit\)", RegexOptions.IgnoreCase), (_, _) => "H"),
+                // TransWarp drives: Type 2 jumps with a ship in tow.
+                new(new Regex(@"Which would you like\? \(1/2/U/Quit\)", RegexOptions.IgnoreCase), (_, _) => "2"),
+                new(new Regex(@"interested\?|\(Y/N\)", RegexOptions.IgnoreCase), (_, _) => "Y")
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+    }
+
+    private static readonly Regex FighterPoolLine =
+        new(@"You have\s+(?<available>[\d,]+)\s+fighters available", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex FighterSupportLine =
+        new(@"Your ship can support up to\s+(?<max>[\d,]+)\s+Fighters", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    public async Task<int> SetSectorFightersAsync(
+        string agentId,
+        int keepInSector,
+        bool depositAll,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        if (keepInSector < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(keepInSector));
+        }
+
+        EnsureAtCommandPromptFor("Moving fighters between ship and sector");
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        int defending = -1;
+        int? Latest(Regex regex, string group) =>
+            (getRecentServerLines?.Invoke() ?? [])
+                .Where(line => line.Timestamp >= startedAt)
+                .Select(line => regex.Match(line.Text))
+                .Where(match => match.Success)
+                .Select(match => ParseCombatNumber(match.Groups[group].Value))
+                .LastOrDefault();
+        await RunPlanetDialogAsync(
+            "Fighter pool",
+            "F",
+            false,
+            [
+                new(new Regex(@"How many fighters do you want defending this sector", RegexOptions.IgnoreCase),
+                    (_, _) =>
+                    {
+                        if (Latest(FighterPoolLine, "available") is not { } available)
+                        {
+                            return null;
+                        }
+                        int shipMax = Latest(FighterSupportLine, "max") ?? available;
+                        defending = depositAll ? available : Math.Max(keepInSector, available - shipMax);
+                        return defending.ToString(CultureInfo.InvariantCulture);
+                    },
+                    AppendEnter: true,
+                    FromServerLine: true),
+                new(new Regex(@"\(C\)orporate|Corporate or Personal", RegexOptions.IgnoreCase), (_, _) => "C", FromServerLine: true),
+                new(new Regex(@"\(D\)efensive|Offensive or|\(T\)oll", RegexOptions.IgnoreCase), (_, _) => "D", FromServerLine: true)
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        return defending;
+    }
+
+    public async Task<IReadOnlyList<string>> ReleaseTowAsync(string agentId, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor("Releasing the tow");
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Tow release",
+            "W",
+            false,
+            [
+                // While towing, W offers to let go of the towed ship.
+                // While towing, W simply prints "You shut off your Tractor Beam."; only a real question is answered.
+                new(new Regex(@"(?:release|disengage|let go|stop towing).*\?", RegexOptions.IgnoreCase), (_, _) => "Y"),
+                // If no tow is active the game starts a new tow instead; back out of that.
+                new(new Regex(@"tow a manned ship", RegexOptions.IgnoreCase), (_, _) => "N"),
+                new(new Regex(@"Choose which ship to tow|Which ship do you want to tow", RegexOptions.IgnoreCase), (_, _) => "Q",
+                    AppendEnter: true)
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+    }
+
+    public async Task<IReadOnlyList<string>> ClearCargoHoldsAsync(
+        string agentId,
+        bool jettisonRemainder,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor("Clearing the cargo holds");
+        var lines = new List<string>();
+        PlanetDialogResult sold = await RunPlanetDialogAsync(
+            "Selling cargo for colonist room",
+            "P",
+            false,
+            [
+                new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "T"),
+                new(new Regex(@"How many holds of .+ do you want to sell \[(?<n>[\d,]+)\]", RegexOptions.IgnoreCase),
+                    (match, _) => match.Groups["n"].Value.Replace(",", string.Empty, StringComparison.Ordinal),
+                    AppendEnter: true, MaxUses: 3),
+                new(new Regex(@"How many holds of .+ do you want to buy \[", RegexOptions.IgnoreCase),
+                    (_, _) => "0", AppendEnter: true, MaxUses: 3),
+                // Take the port's price: the point is room for colonists, not the last few credits.
+                new(new Regex(@"Your offer \[", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 6)
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        lines.AddRange(sold.Lines.Select(line => line.Text.TrimEnd()));
+        if (jettisonRemainder)
+        {
+            PlanetDialogResult jettisoned = await RunPlanetDialogAsync(
+                "Jettisoning cargo",
+                "J",
+                false,
+                [new(new Regex(@"jettison all cargo", RegexOptions.IgnoreCase), (_, _) => "Y")],
+                IsCommandPromptText,
+                cancellationToken).ConfigureAwait(false);
+            lines.AddRange(jettisoned.Lines.Select(line => line.Text.TrimEnd()));
+        }
+        return lines.Where(text => text.Length > 0).ToArray();
+    }
+
+    public PlanetCargoCounts GetPlanetCargo(string agentId)
+    {
+        ValidateAgentId(agentId);
+        int? genesis = null;
+        int? detonators = null;
+        int? colonists = null;
+        DateTimeOffset? observedAt = null;
+        DateTimeOffset oldest = DateTimeOffset.UtcNow.AddMinutes(-5);
+        foreach (MtcServerPrompt line in (getRecentServerLines?.Invoke() ?? []).Reverse())
+        {
+            if (line.Timestamp < oldest || genesis is not null && detonators is not null && colonists is not null)
+            {
+                break;
+            }
+
+            if (genesis is null && ParseQuickStat(QuickStatsGenesisCount, line.Text) is { } genesisCount)
+            {
+                genesis = genesisCount;
+                observedAt ??= line.Timestamp;
+            }
+            if (detonators is null && ParseQuickStat(QuickStatsDetonatorCount, line.Text) is { } detonatorCount)
+            {
+                detonators = detonatorCount;
+                observedAt ??= line.Timestamp;
+            }
+            if (line.Text.Contains("Equ", StringComparison.Ordinal))
+            {
+                colonists ??= ParseQuickStat(QuickStatsColonistCount, line.Text);
+            }
+        }
+
+        return new PlanetCargoCounts(genesis, detonators, colonists, observedAt);
+
+        static int? ParseQuickStat(Regex regex, string text) =>
+            regex.Match(text) is { Success: true } match &&
+            int.TryParse(match.Groups["n"].Value.Replace(",", string.Empty, StringComparison.Ordinal),
+                NumberStyles.None, CultureInfo.InvariantCulture, out int value)
+                ? value
+                : null;
+    }
+
+    public async Task<int> BuyStarDockHardwareAsync(
+        string agentId,
+        StarDockHardware item,
+        int quantity,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor("A StarDock hardware purchase");
+        string key = item == StarDockHardware.GenesisTorpedo ? "T" : "A";
+        string itemPattern = item == StarDockHardware.GenesisTorpedo ? "Genesis Torpedoes" : "Atomic Detonators";
+        int bought = 0;
+        bool emporiumVisited = false;
+        await RunPlanetDialogAsync(
+            $"{itemPattern} purchase",
+            "P",
+            false,
+            [
+                // Port menu at StarDock: land on the StarDock itself.
+                new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "S"),
+                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase),
+                    (_, _) => emporiumVisited ? "Q" : "H", MaxUses: 2),
+                new(new Regex(@"<Hardware Emporium> So what are you looking for", RegexOptions.IgnoreCase),
+                    (_, use) =>
+                    {
+                        if (use == 0)
+                        {
+                            emporiumVisited = true;
+                            return key;
+                        }
+                        return "Q";
+                    },
+                    MaxUses: 2),
+                new(new Regex($@"How many {itemPattern} do you want \(Max (?<max>\d+)\)", RegexOptions.IgnoreCase),
+                    (match, _) =>
+                    {
+                        int max = int.Parse(match.Groups["max"].Value, CultureInfo.InvariantCulture);
+                        bought = Math.Clamp(quantity, 0, max);
+                        return bought.ToString(CultureInfo.InvariantCulture);
+                    },
+                    AppendEnter: true)
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        return bought;
+    }
+
+    public async Task<char?> LaunchGenesisTorpedoAsync(
+        string agentId,
+        string planetName,
+        bool corporate,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        if (string.IsNullOrWhiteSpace(planetName) || planetName.Length > 30 ||
+            planetName.Any(character => character is < ' ' or > '~'))
+        {
+            throw new ArgumentException("The planet name must be 1-30 printable ASCII characters.", nameof(planetName));
+        }
+
+        EnsureAtCommandPromptFor("Launching a Genesis torpedo");
+        char? createdClass = null;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Genesis torpedo launch",
+            "U",
+            false,
+            [
+                new(new Regex(@"What do you want to name this planet\? \(Class (?<letter>[A-Z])", RegexOptions.IgnoreCase),
+                    (match, _) =>
+                    {
+                        createdClass = match.Groups["letter"].Value[0];
+                        return planetName;
+                    },
+                    AppendEnter: true,
+                    FromServerLine: true),
+                new(new Regex(@"name", RegexOptions.IgnoreCase), (_, _) => planetName, AppendEnter: true),
+                new(new Regex(@"\(C\)orporate|Corporate or Personal|\(P\)ersonal", RegexOptions.IgnoreCase),
+                    (_, _) => corporate ? "C" : "P",
+                    FromServerLine: true),
+                new(new Regex(@"\(Y/N\)|\[Y/N\]|\(Y\)es|launch", RegexOptions.IgnoreCase), (_, _) => "Y", MaxUses: 2)
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        if (result.Lines.Any(line =>
+                line.Text.Contains("don't have any Genesis", StringComparison.OrdinalIgnoreCase) ||
+                line.Text.Contains("not allowed", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException("The Genesis torpedo was not launched: " +
+                string.Join(" / ", result.Lines.Select(line => line.Text.Trim()).Where(text => text.Length > 0).TakeLast(4)));
+        }
+
+        return createdClass;
+    }
+
+    private static readonly Regex PlanetListingLine =
+        new(@"<\s*(?<number>\d+)\s*>\s*(?<name>.+?)\s*$", RegexOptions.Compiled);
+    private static readonly Regex PlanetHeaderLine =
+        new(@"Planet #(?<number>\d+) in sector (?<sector>\d+): (?<name>.+?)\s*$", RegexOptions.Compiled);
+    private static readonly Regex PlanetClassLine =
+        new(@"^\s*Class (?<letter>[A-Z])(?:-\w+)?, (?<name>.+?)\s*$", RegexOptions.Compiled);
+    private static readonly Regex PlanetProductionLine = new(
+        @"^\s*(?<item>Fuel Ore|Organics|Equipment)\s+(?<colonists>[\d,]+|N/A)\s+(?<per>[\d,]+|N/A)\s+(?<daily>[\d,]+|N/A)\s+(?<amount>[\d,]+|N/A)\s+(?<ship>[\d,]+|N/A)\s+(?<maximum>[\d,]+|N/A)",
+        RegexOptions.Compiled);
+
+    private static int? FindPlanetNumber(IEnumerable<MtcServerPrompt> lines, string planetName)
+    {
+        foreach (MtcServerPrompt line in lines.Reverse())
+        {
+            Match match = PlanetListingLine.Match(line.Text);
+            if (match.Success &&
+                match.Groups["name"].Value.Trim().StartsWith(planetName, StringComparison.OrdinalIgnoreCase))
+            {
+                return int.Parse(match.Groups["number"].Value, CultureInfo.InvariantCulture);
+            }
+        }
+
+        return null;
+    }
+
+    public async Task<PlanetReport> LandOnPlanetAsync(
+        string agentId,
+        string planetName,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor("Landing on a planet");
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            $"Landing on {planetName}",
+            "L",
+            false,
+            [
+                new(new Regex(@"Land on which planet", RegexOptions.IgnoreCase),
+                    (_, _) => FindPlanetNumber(
+                            (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= startedAt),
+                            planetName) is { } number
+                        ? number.ToString(CultureInfo.InvariantCulture)
+                        : null,
+                    AppendEnter: true)
+            ],
+            prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
+            cancellationToken).ConfigureAwait(false);
+        return ParsePlanetReport(result.Lines)
+            ?? throw new InvalidDataException($"Landed on {planetName}, but its planet display could not be read.");
+    }
+
+    internal static PlanetReport? ParsePlanetReport(IReadOnlyList<MtcServerPrompt> lines)
+    {
+        int headerIndex = -1;
+        for (int index = lines.Count - 1; index >= 0; index--)
+        {
+            if (PlanetHeaderLine.IsMatch(lines[index].Text))
+            {
+                headerIndex = index;
+                break;
+            }
+        }
+        if (headerIndex < 0)
+        {
+            return null;
+        }
+
+        Match header = PlanetHeaderLine.Match(lines[headerIndex].Text);
+        char classLetter = '?';
+        string className = string.Empty;
+        var rows = new List<PlanetProductionRow>();
+        foreach (MtcServerPrompt line in lines.Skip(headerIndex + 1).Take(20))
+        {
+            Match classMatch = PlanetClassLine.Match(line.Text);
+            if (classMatch.Success && classLetter == '?')
+            {
+                classLetter = classMatch.Groups["letter"].Value[0];
+                className = classMatch.Groups["name"].Value;
+                continue;
+            }
+
+            Match row = PlanetProductionLine.Match(line.Text);
+            if (!row.Success)
+            {
+                continue;
+            }
+
+            PlanetProduct product = row.Groups["item"].Value switch
+            {
+                "Fuel Ore" => PlanetProduct.FuelOre,
+                "Organics" => PlanetProduct.Organics,
+                _ => PlanetProduct.Equipment
+            };
+            rows.Add(new PlanetProductionRow(
+                product,
+                ParseCount(row.Groups["colonists"].Value) ?? 0,
+                (int?)ParseCount(row.Groups["per"].Value),
+                ParseCount(row.Groups["amount"].Value) ?? 0,
+                ParseCount(row.Groups["maximum"].Value) ?? 0));
+        }
+
+        return new PlanetReport(
+            int.Parse(header.Groups["number"].Value, CultureInfo.InvariantCulture),
+            int.Parse(header.Groups["sector"].Value, CultureInfo.InvariantCulture),
+            header.Groups["name"].Value,
+            classLetter,
+            className,
+            rows);
+
+        static long? ParseCount(string text) =>
+            long.TryParse(text.Replace(",", string.Empty, StringComparison.Ordinal), NumberStyles.None,
+                CultureInfo.InvariantCulture, out long value)
+                ? value
+                : null;
+    }
+
+    public async Task LeavePlanetAsync(string agentId, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        // Q from a planet submenu (for example "Planetary Attack Command") returns to the planet menu first.
+        await RunPlanetDialogAsync(
+                "Leaving the planet",
+                "Q",
+                false,
+                [
+                    new(PlanetCommandPrompt, (_, _) => "Q", MaxUses: 2),
+                    new(new Regex(@"Planetary Attack Command", RegexOptions.IgnoreCase), (_, _) => "Q")
+                ],
+                IsCommandPromptText,
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task DestroyLandedPlanetAsync(string agentId, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Destroying the planet",
+            "Z",
+            false,
+            [
+                // Z opens "<Destroy Planet>": <D> Use Atomic Detonators at "Planetary Attack Command [Q]", then confirm.
+                new(new Regex(@"Planetary Attack Command", RegexOptions.IgnoreCase), (_, _) => "D"),
+                new(new Regex(@"\(Y/N\)|\[Y/N\]|sure", RegexOptions.IgnoreCase), (_, _) => "Y"),
+                new(new Regex(@"Detonat|\(D\)", RegexOptions.IgnoreCase), (_, _) => "D")
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        if (!result.Lines.Any(line =>
+                line.Text.Contains("blowing up this planet", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException("The planet destruction was not confirmed by the server.");
+        }
+    }
+
+    public async Task<int> TakeColonistsAtTerraAsync(string agentId, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor("Taking colonists at Terra");
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        int taken = 0;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Taking colonists at Terra",
+            "L",
+            false,
+            [
+                new(new Regex(@"Land on which planet", RegexOptions.IgnoreCase),
+                    (_, _) => (FindPlanetNumber(
+                            (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= startedAt),
+                            "Terra") ?? 1).ToString(CultureInfo.InvariantCulture),
+                    AppendEnter: true),
+                new(new Regex(@"\(L\)eave or \(T\)ake Colonists", RegexOptions.IgnoreCase), (_, _) => "T"),
+                new(new Regex(@"How many groups of Colonists do you want to take \(\[(?<holds>\d+)\]", RegexOptions.IgnoreCase),
+                    (match, _) =>
+                    {
+                        taken = int.Parse(match.Groups["holds"].Value, CultureInfo.InvariantCulture);
+                        return string.Empty;
+                    },
+                    AppendEnter: true)
+            ],
+            IsCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        if (taken == 0)
+        {
+            throw new InvalidOperationException("Terra had no room for colonists ([0] empty holds).");
+        }
+
+        if (!await WaitForServerLineAsync(result, startedAt, "Colonists file aboard", cancellationToken).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("Terra did not confirm the colonists boarding.");
+        }
+
+        return taken;
+    }
+
+    // The dialog's captured lines can miss a line that is still being decoded; look again in the live feed for ~2s.
+    private async Task<bool> WaitForServerLineAsync(
+        PlanetDialogResult result,
+        DateTimeOffset since,
+        string text,
+        CancellationToken cancellationToken)
+    {
+        if (result.Lines.Any(line => line.Text.Contains(text, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        for (int attempt = 0; attempt < 10; attempt++)
+        {
+            if ((getRecentServerLines?.Invoke() ?? [])
+                .Any(line => line.Timestamp >= since && line.Text.Contains(text, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false);
+        }
+
+        return false;
+    }
+
+    public async Task LeaveColonistsAsync(
+        string agentId,
+        PlanetProduct product,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Leaving colonists",
+            "S",
+            false,
+            [
+                new(new Regex(@"Display planet", RegexOptions.IgnoreCase), (_, _) => "N"),
+                new(new Regex(@"\(L\)eave or \(T\)ake Colonists", RegexOptions.IgnoreCase), (_, _) => "L"),
+                new(new Regex(@"\(1\)Ore, \(2\)Org or \(3\)Equipment", RegexOptions.IgnoreCase),
+                    (_, _) => ((int)product).ToString(CultureInfo.InvariantCulture)),
+                new(new Regex(@"How many groups of Colonists do you want to leave", RegexOptions.IgnoreCase),
+                    (_, _) => string.Empty,
+                    AppendEnter: true)
+            ],
+            prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
+            cancellationToken).ConfigureAwait(false);
+        if (!await WaitForServerLineAsync(result, startedAt, "Colonists disembark", cancellationToken).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("The planet did not confirm the colonists disembarking.");
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Alien combat: read the encounter, attack one wave at a time, and parse the server's report. Only Ferrengi or
+    // other aliens are ever attacked.
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private static readonly Regex SectorAlienGuardLine =
+        new(@"^\s*Fighters\s*:\s*(?<n>[\d,]+)\s*\((?:the Ferrengi|[^)]*\baliens?\b)[^)]*\)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex CombatOddsLine =
+        new(@"Your fighters:\s*(?<ours>[\d,]+)\s*vs\.\s*theirs:\s*(?<theirs>[\d,]+)", RegexOptions.Compiled);
+    private static readonly Regex AlienShipLine =
+        new(@"^\s*(?<kind>Ferrengi|Aliens)\s*:\s*(?<name>.+?),\s*(?:with|w/)\s*(?<fighters>[\d,]+)\s*ftrs", RegexOptions.Compiled);
+    private static readonly Regex AlienShipTypeLine =
+        new(@"^\s*in\s+(?<ship>.+?)\s*\((?<type>[^)]+)\)\s*$", RegexOptions.Compiled);
+    private static readonly Regex CombatShieldLine =
+        new(@"Combat scanners show enemy shields at\s*(?<pct>\d+)%", RegexOptions.Compiled);
+    private static readonly Regex CombatWavePrompt =
+        new(@"How many fighters do you wish to use \(0 to (?<max>[\d,]+)\)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex CombatLostLine =
+        new(@"You lost\s*(?<lost>[\d,]+)\s*fighter\(s\),\s*(?<left>[\d,]+)\s*remain", RegexOptions.Compiled);
+    private static readonly Regex CombatKilledLine =
+        new(@"You destroyed\s*(?<killed>[\d,]+)\s*enemy fighters,\s*(?<left>[\d,]+)\s*remain", RegexOptions.Compiled);
+    private static readonly Regex CombatBountyLine =
+        new(@"received\s*(?<credits>[\d,]+)\s*Bounty Credits", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex CombatExperienceLine =
+        new(@"you receive\s*(?<exp>[\d,]+)\s*experience point", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex CombatAlignmentLine =
+        new(@"alignment went (?<dir>up|down) by\s*(?<n>[\d,]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex AttackTargetPrompt =
+        new(@"Attack\s.+\(Y/N\)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static int? ParseCombatNumber(string text) =>
+        int.TryParse(text.Replace(",", string.Empty, StringComparison.Ordinal), NumberStyles.None,
+            CultureInfo.InvariantCulture, out int value)
+            ? value
+            : null;
+
+    public CombatEncounterState ReadCombatEncounter(string agentId)
+    {
+        ValidateAgentId(agentId);
+        DateTimeOffset oldest = DateTimeOffset.UtcNow.AddMinutes(-2);
+        MtcServerPrompt[] lines = (getRecentServerLines?.Invoke() ?? [])
+            .Where(line => line.Timestamp >= oldest)
+            .ToArray();
+        int? ours = null;
+        int? theirs = null;
+        string? name = null;
+        string? type = null;
+        bool alien = false;
+        for (int index = lines.Length - 1; index >= 0; index--)
+        {
+            string text = lines[index].Text;
+            if (ours is null && CombatOddsLine.Match(text) is { Success: true } odds)
+            {
+                ours = ParseCombatNumber(odds.Groups["ours"].Value);
+                theirs = ParseCombatNumber(odds.Groups["theirs"].Value);
+            }
+            if (name is null && AlienShipLine.Match(text) is { Success: true } ship)
+            {
+                alien = true;
+                name = ship.Groups["name"].Value.Trim();
+                theirs ??= ParseCombatNumber(ship.Groups["fighters"].Value);
+                if (index + 1 < lines.Length && AlienShipTypeLine.Match(lines[index + 1].Text) is { Success: true } shipType)
+                {
+                    type = shipType.Groups["type"].Value.Trim();
+                }
+            }
+            if (text.Contains("Ferrengi", StringComparison.OrdinalIgnoreCase))
+            {
+                alien = true;
+            }
+            if (ours is not null && name is not null)
+            {
+                break;
+            }
+        }
+
+        return new CombatEncounterState(ours, theirs, name, type, alien);
+    }
+
+    public async Task<CombatRoundResult> AttackAlienAsync(
+        string agentId,
+        int fighters,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        if (fighters < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(fighters));
+        }
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        MtcServerPrompt? latest = GetRecentPromptObservations()
+            .Where(prompt => prompt.Timestamp <= now && !prompt.IsPresenceHeartbeat)
+            .OrderByDescending(prompt => prompt.Timestamp)
+            .FirstOrDefault();
+        bool fromCombatPrompt =
+            latest is not null &&
+            TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(latest.Text, out string latestSurface) &&
+            latestSurface.Equals("CombatAction", StringComparison.OrdinalIgnoreCase);
+        if (!fromCombatPrompt)
+        {
+            EnsureAtCommandPromptFor("Attacking an alien");
+        }
+
+        int sent = 0;
+        int? maximumWave = null;
+        bool waveSent = false;
+        bool attackedAlien = false;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Alien attack",
+            "A",
+            false,
+            [
+                new(CombatWavePrompt,
+                    (match, _) =>
+                    {
+                        maximumWave = ParseCombatNumber(match.Groups["max"].Value);
+                        sent = Math.Clamp(fighters, 0, maximumWave ?? fighters);
+                        waveSent = true;
+                        return sent.ToString(CultureInfo.InvariantCulture);
+                    },
+                    AppendEnter: true),
+                // The server draws the combat prompt in pieces ("Choose your action, Captain : (" then the full line);
+                // the A this dialog sent answers it, so a redraw seen before the wave prompt is skipped.
+                new(new Regex(@"Choose your action, Captain", RegexOptions.IgnoreCase),
+                    (_, _) => waveSent ? null : PlanetDialogSkip,
+                    MaxUses: 3),
+                // From the Command prompt the game offers each ship in turn; only an alien target is accepted.
+                new(AttackTargetPrompt,
+                    (match, _) =>
+                    {
+                        bool alien = match.Value.Contains("Ferrengi", StringComparison.OrdinalIgnoreCase) ||
+                                     match.Value.Contains("Alien", StringComparison.OrdinalIgnoreCase);
+                        attackedAlien |= alien;
+                        return alien ? "Y" : "N";
+                    },
+                    MaxUses: 10)
+            ],
+            prompt =>
+                waveSent &&
+                TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(prompt.Text, out string surface) &&
+                (surface.Equals("Command", StringComparison.OrdinalIgnoreCase) ||
+                 surface.Equals("CombatAction", StringComparison.OrdinalIgnoreCase)) ||
+                !waveSent && !fromCombatPrompt && IsCommandPromptText(prompt),
+            cancellationToken).ConfigureAwait(false);
+
+        if (!waveSent)
+        {
+            throw new InvalidOperationException(
+                attackedAlien ? "The attack ended before a wave could be sent." : "No alien target was offered; nothing was attacked.");
+        }
+
+        string[] lines = result.Lines.Select(line => line.Text).ToArray();
+        int? Find(Regex regex, string group) =>
+            lines.Select(text => regex.Match(text)).Where(match => match.Success)
+                .Select(match => ParseCombatNumber(match.Groups[group].Value)).LastOrDefault();
+        Match? alignment = lines.Select(text => CombatAlignmentLine.Match(text)).LastOrDefault(match => match.Success);
+        int alignmentChange = alignment is null
+            ? 0
+            : (ParseCombatNumber(alignment.Groups["n"].Value) ?? 0) * (alignment.Groups["dir"].Value == "up" ? 1 : -1);
+        bool stillInCombat =
+            TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(result.FinalPrompt.Text, out string finalSurface) &&
+            finalSurface.Equals("CombatAction", StringComparison.OrdinalIgnoreCase);
+        var round = new CombatRoundResult(
+            Find(CombatShieldLine, "pct"),
+            sent,
+            maximumWave,
+            Find(CombatLostLine, "lost"),
+            Find(CombatLostLine, "left"),
+            Find(CombatKilledLine, "killed"),
+            Find(CombatKilledLine, "left"),
+            Find(CombatBountyLine, "credits") ?? 0,
+            Find(CombatExperienceLine, "exp") ?? 0,
+            alignmentChange,
+            lines.Any(text => text.Contains("warps out of the sector", StringComparison.OrdinalIgnoreCase)),
+            lines.Any(text => text.Contains("destroyed the", StringComparison.OrdinalIgnoreCase) ||
+                              text.Contains("ship explodes", StringComparison.OrdinalIgnoreCase) ||
+                              text.Contains("blown up", StringComparison.OrdinalIgnoreCase)),
+            lines.Any(text => text.Contains("captur", StringComparison.OrdinalIgnoreCase)),
+            stillInCombat,
+            lines.Select(text => text.Trim()).Where(text => text.Length > 0).TakeLast(30).ToArray());
+        TWXProxy.Core.GlobalModules.DebugLog(
+            $"[Combat] sent={sent} max={maximumWave} shields={round.ShieldPercentBefore}% lost={round.FightersLost} killed={round.EnemyFightersKilled} left={round.EnemyFightersRemaining} bounty={round.BountyCredits} exp={round.ExperienceGained} align={round.AlignmentChange} warped={round.EnemyWarpedOut} destroyed={round.EnemyDestroyed} captured={round.Captured} inCombat={stillInCombat}.\n");
+        return round;
     }
 }

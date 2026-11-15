@@ -52,7 +52,8 @@ public enum AutonomousTestAction
     BuyCargoHolds,
     BuyFighters,
     BuyShields,
-    CloseRefurbMenu
+    CloseRefurbMenu,
+    TravelToSector
 }
 
 public enum StarDockShopperStage
@@ -187,7 +188,26 @@ public sealed record AutonomousTestActionContext(
     public IReadOnlyList<AdjacentSectorKnowledge> AdjacentSectorKnowledge { get; init; } = [];
     public IReadOnlyList<AutonomousActionKnowledgeItem> RelevantKnowledge { get; init; } = [];
     public bool ExplorationRequired { get; init; }
+    /// <summary>Multi-hop destinations the worker can travel to without further model calls.</summary>
+    public IReadOnlyList<AutonomousTravelDestination> TravelDestinations { get; init; } = [];
+    /// <summary>The travel routine currently in progress, if any.</summary>
+    public AutonomousTravelDestination? ActiveTravel { get; init; }
+
+    /// <summary>Per-action results learned from this agent's recent episodes (best first).</summary>
+    public IReadOnlyList<LearnedActionOutcome> LearnedOutcomes { get; init; } = [];
+
+    /// <summary>The chosen home sector (deepest sector of the best bubble) where planets are built, if known.</summary>
+    public AutonomousHomeCandidate? Home { get; init; }
 }
+
+/// <summary>
+/// A destination for the TravelToSector routine. The worker follows the plotted route one verified
+/// adjacent hop at a time and only returns to the Pilot on arrival or when the route is interrupted.
+/// </summary>
+public sealed record AutonomousTravelDestination(
+    int Sector,
+    string Label,
+    int Hops);
 
 public sealed record AutonomousActionObjective(
     string Goal,
@@ -250,7 +270,11 @@ public enum GameCommand
     TradeAtCurrentPort,
     PlotCourseToSector,
     ContinuePausePrompt,
-    ResolveFighterEncounter
+    ResolveFighterEncounter,
+    DeclineWarpConfirmation,
+    FleeCombat,
+    LeaveFighterDeploymentUnchanged,
+    BackOutOfStalledMenu
 }
 
 public sealed record GameCommandRequest(
@@ -323,6 +347,43 @@ public interface IAutonomousGameWorldProvider
     Task<int?> GetNextSectorTowardNearestRefurbPortAsync(
         int currentSector,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Shortest known route including both endpoints, or empty when no route is known.</summary>
+    Task<IReadOnlyList<int>> GetRouteAsync(
+        int currentSector,
+        int targetSector,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<int>>(Array.Empty<int>());
+
+    /// <summary>Shortest known route that never enters <paramref name="avoidSectors"/> (endpoints excepted).</summary>
+    Task<IReadOnlyList<int>> GetRouteAvoidingAsync(
+        int currentSector,
+        int targetSector,
+        IReadOnlySet<int> avoidSectors,
+        CancellationToken cancellationToken = default) =>
+        avoidSectors.Count == 0
+            ? GetRouteAsync(currentSector, targetSector, cancellationToken)
+            : Task.FromResult<IReadOnlyList<int>>(Array.Empty<int>());
+
+    /// <summary>
+    /// Ranked home-sector candidates: the deepest sector of single-gate bubbles free of hostile fighters, mines, and
+    /// foreign planets, best first. Empty when the provider has no map.
+    /// </summary>
+    Task<IReadOnlyList<AutonomousHomeCandidate>> GetHomeCandidatesAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AutonomousHomeCandidate>>([]);
+
+    /// <summary>The nearest reachable StarDock or fresh Class 0 port, or null.</summary>
+    Task<int?> GetNearestRefurbPortSectorAsync(
+        int currentSector,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<int?>(null);
+
+    /// <summary>True when recorded sector data shows hostile fighters or mines.</summary>
+    Task<bool> IsSectorHazardousAsync(
+        int sector,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
 }
 
 public interface IAutonomousPortTradeOpportunityProvider
@@ -481,3 +542,17 @@ public interface IAutonomousLoginIdentityProvider
         AutonomousLoginIdentityContext context,
         CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// A place to build planets: the deepest sector of a one-gate bubble. Hops are by known warps; colonists come from
+/// Terra (sector 1) and Genesis torpedoes from StarDock, so short trips to both make ferrying cheaper.
+/// </summary>
+public sealed record AutonomousHomeCandidate(
+    int HomeSector,
+    int GateSector,
+    int BubbleSize,
+    int Depth,
+    int HopsFromTerra,
+    int HopsFromStarDock,
+    int PortsInside,
+    double Score);

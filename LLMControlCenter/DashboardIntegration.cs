@@ -129,7 +129,7 @@ public partial class MainWindow
                 {
                     _gameAgent.EventRecorded += OnReactiveGameAgentEventRecorded;
                 }
-                var webView = new NativeWebView
+                var webView = new SafeNativeWebView
                 {
                     Source = _dashboardAddress,
                     HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,

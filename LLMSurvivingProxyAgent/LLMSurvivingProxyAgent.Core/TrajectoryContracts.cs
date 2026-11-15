@@ -137,6 +137,14 @@ public interface ITrajectoryRecorder
 
     TrajectoryStep? GetLastClosedStep(string agentId);
 
+    /// <summary>
+    /// Per-action results from this agent's recent recorded episodes, so the Pilot can prefer what has paid off.
+    /// </summary>
+    Task<IReadOnlyList<LearnedActionOutcome>> GetLearnedOutcomesAsync(
+        string agentId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<LearnedActionOutcome>>([]);
+
     TrajectoryEpisode? GetActiveEpisode(string agentId);
 
     IReadOnlySet<EpisodeMilestone> GetReachedMilestones(string agentId);
@@ -157,3 +165,15 @@ public interface IEpisodeCompletionHandler
 {
     Task OnEpisodeEndedAsync(TrajectoryEpisode episode, CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// What one kind of action has earned across recent episodes: rewards are recomputed from the stored before/after
+/// snapshots with the current reward weights, so corrected asset values apply to old evidence too.
+/// </summary>
+public sealed record LearnedActionOutcome(
+    string Action,
+    int Samples,
+    int VerifiedSamples,
+    double AverageReward,
+    double NetWorthPerTurn,
+    double PositiveRate);

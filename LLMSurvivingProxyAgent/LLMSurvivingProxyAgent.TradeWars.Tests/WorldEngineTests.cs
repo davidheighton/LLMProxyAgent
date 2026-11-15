@@ -171,7 +171,7 @@ public sealed class WorldEngineTests
                 var path = filePath + suffix;
                 if (File.Exists(path))
                 {
-                    File.Delete(path);
+                    TestDirectoryCleanup.DeleteFile(path);
                 }
             }
         }
@@ -338,7 +338,7 @@ public sealed class WorldEngineTests
                 var path = _databasePath + suffix;
                 if (File.Exists(path))
                 {
-                    File.Delete(path);
+                    TestDirectoryCleanup.DeleteFile(path);
                 }
             }
             return ValueTask.CompletedTask;

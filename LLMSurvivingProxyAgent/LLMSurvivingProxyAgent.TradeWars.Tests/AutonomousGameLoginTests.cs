@@ -35,6 +35,74 @@ public sealed class AutonomousGameLoginTests
     }
 
     [Fact]
+    public async Task ReenteringGameFromTwgsMenuSelectsGameWithoutResendingLoginName()
+    {
+        var session = new AutonomousExistingAccountLoginSession(
+            new AutonomousGameLoginCredentials("Meridian8", "D", "Secret42"),
+            reenteringGame: true);
+        var sentInputs = new List<string>();
+
+        Task SendAsync(ReadOnlyMemory<byte> input, CancellationToken cancellationToken)
+        {
+            sentInputs.Add(Encoding.ASCII.GetString(input.Span));
+            return Task.CompletedTask;
+        }
+
+        await session.HandlePromptAsync("GameSelection", SendAsync);
+        await session.HandlePromptAsync("GameSelection", SendAsync);
+        await session.HandlePromptAsync("Menu", SendAsync);
+        await session.HandlePromptAsync("Password", SendAsync);
+        AutonomousExistingAccountLoginResult result =
+            await session.HandlePromptAsync("Command", SendAsync);
+
+        Assert.Equal(["D", "T\r", "Secret42\r"], sentInputs);
+        Assert.Equal(AutonomousExistingAccountLoginResult.Authenticated, result);
+    }
+
+    [Fact]
+    public async Task FirstLoginDoesNotSelectTheGameTwiceWhenTheMenuFollowsTheBanner()
+    {
+        var session = new AutonomousExistingAccountLoginSession(
+            new AutonomousGameLoginCredentials("Meridian8", "D", "Secret42"));
+        var sentInputs = new List<string>();
+
+        Task SendAsync(ReadOnlyMemory<byte> input, CancellationToken cancellationToken)
+        {
+            sentInputs.Add(Encoding.ASCII.GetString(input.Span));
+            return Task.CompletedTask;
+        }
+
+        await session.HandlePromptAsync("BBSName", SendAsync);
+        await session.HandlePromptAsync("ServerRegistration", SendAsync);
+        await session.HandlePromptAsync("GameSelection", SendAsync);
+
+        Assert.Equal(["Meridian8\r", "D"], sentInputs);
+    }
+
+    [Fact]
+    public async Task LoginCompletesWhenTheShipReentersIntoCombat()
+    {
+        var session = new AutonomousExistingAccountLoginSession(
+            new AutonomousGameLoginCredentials("Meridian8", "D", "Secret42"));
+
+        AutonomousExistingAccountLoginResult result = await session.HandlePromptAsync(
+            "CombatAction",
+            (_, _) => Task.CompletedTask);
+
+        Assert.Equal(AutonomousExistingAccountLoginResult.Authenticated, result);
+    }
+
+    [Theory]
+    [InlineData("[ Exiled TW2002 ]:[A][B][C][D][E][X][Z][#]:", "GameSelection")]
+    [InlineData("Do you really want to warp there? (Y/N) ", "WarpConfirmation")]
+    [InlineData("Choose your action, Captain : (F)lee, (A)ttack, (S)urrender, (I)nfo ? ", "CombatAction")]
+    public void ClassifiesTwgsMenuAndWarpConfirmationPrompts(string text, string expected)
+    {
+        Assert.True(TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(text, out string surface));
+        Assert.Equal(expected, surface);
+    }
+
+    [Fact]
     public async Task ExistingAccountLoginResumesRecognizedPauseBeforeLoginPrompts()
     {
         var session = new AutonomousExistingAccountLoginSession(

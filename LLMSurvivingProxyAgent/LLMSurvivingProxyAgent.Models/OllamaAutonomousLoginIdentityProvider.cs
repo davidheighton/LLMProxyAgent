@@ -128,7 +128,7 @@ public sealed class OllamaAutonomousLoginIdentityProvider(HttpClient httpClient)
                 // Naming is trivial; qwen3 thinking made this call run for minutes and time out.
                 Think: configuration.Model.StartsWith("qwen3", StringComparison.OrdinalIgnoreCase) ? false : null,
                 // A random seed keeps parallel or repeated new characters from receiving identical names.
-                Options: new OllamaOptions(1.0, Random.Shared.Next())),
+                Options: new OllamaOptions(1.0, Random.Shared.Next(), OllamaContextWindow.For(configuration.Model))),
             RequestJsonOptions,
             cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
@@ -180,7 +180,10 @@ public sealed class OllamaAutonomousLoginIdentityProvider(HttpClient httpClient)
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Think = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OllamaOptions? Options = null);
 
-    private sealed record OllamaOptions(double Temperature, int Seed);
+    private sealed record OllamaOptions(
+        double Temperature,
+        int Seed,
+        [property: JsonPropertyName("num_ctx")] int NumCtx);
 
     private sealed record OllamaJsonSchema(
         string Type,

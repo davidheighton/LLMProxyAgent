@@ -40,7 +40,7 @@ public sealed class EpisodeHarnessTests
         }
         finally
         {
-            File.Delete(path);
+            TestDirectoryCleanup.DeleteFile(path);
         }
     }
 
@@ -841,13 +841,7 @@ public sealed class EpisodeHarnessTests
 
         public TemporaryDirectory() => Directory.CreateDirectory(Path);
 
-        public void Dispose()
-        {
-            if (Directory.Exists(Path))
-            {
-                Directory.Delete(Path, recursive: true);
-            }
-        }
+        public void Dispose() => TestDirectoryCleanup.Delete(Path);
     }
 
     private sealed class TemporaryDatabase : IDisposable
@@ -865,7 +859,7 @@ public sealed class EpisodeHarnessTests
         {
             if (File.Exists(_path))
             {
-                File.Delete(_path);
+                TestDirectoryCleanup.DeleteFile(_path);
             }
         }
     }
