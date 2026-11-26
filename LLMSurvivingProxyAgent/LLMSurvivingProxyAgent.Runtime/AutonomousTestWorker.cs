@@ -48,7 +48,9 @@ public sealed class AutonomousTestWorker(
     private static readonly TimeSpan HeartbeatEpisodeCheckInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan StalledQuestionDelay = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan StalledScriptTimeout = TimeSpan.FromSeconds(90);
-    private static readonly TimeSpan IdleCommandPromptTimeout = TimeSpan.FromSeconds(60);
+    // A Command prompt nobody answered: run a fresh cycle. 60 s made every stalled cycle cost a minute (observed
+    // 2026-11-26: the Soyuz pilot waited ~70 s after each status refresh, so its moves never ran).
+    private static readonly TimeSpan IdleCommandPromptTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan WorldTradePromptBacklogAge = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan TradePlanPilotReviewInterval = TimeSpan.FromMinutes(5);
     private DateTimeOffset _lastHeartbeatEpisodeCheckAt = DateTimeOffset.MinValue;
@@ -180,7 +182,7 @@ public sealed class AutonomousTestWorker(
         DateTimeOffset? lastObservedPromptAt = null;
         DateTimeOffset? pendingCommandPromptAt = null;
         DateTimeOffset? lastLoginPromptAt = null;
-        DateTimeOffset? lastLoginInputAt = null;
+        var lastLoginPromptAnswered = false;
         string? lastLoginPromptSurface = null;
         string? lastPortTradeRecoveryPromptSurface = null;
         var connectionInitialized = false;
@@ -222,6 +224,9 @@ public sealed class AutonomousTestWorker(
 
         AutonomousExistingAccountLoginSession? loginSession = CreateLoginSession(loginCredentials);
         var loginFailed = false;
+        var loginNameCorrupted = false;
+        var corruptedLoginQuitSent = false;
+        var bbsNameSent = false;
         var unclassifiedLoginPromptLogged = false;
         var stalePromptRecoveryPending = false;
         DateTimeOffset? lastStallRecoveryPromptAt = null;
@@ -240,6 +245,8 @@ public sealed class AutonomousTestWorker(
             if (sessionEvent.Event.Kind == "Connected")
             {
                 _actionWatchdog.Reset(agentId);
+                _loginInProgress = loginCredentials is not null;
+                bbsNameSent = false;
                 if (connectionInitialized)
                 {
                     promptsHandled = 0;
@@ -247,12 +254,15 @@ public sealed class AutonomousTestWorker(
                     lastObservedPromptAt = null;
                     pendingCommandPromptAt = null;
                     lastLoginPromptAt = null;
-                    lastLoginInputAt = null;
+                    lastLoginPromptAnswered = false;
                     lastLoginPromptSurface = null;
                     lastPortTradeRecoveryPromptSurface = null;
                     sessionState.Reset();
                     loginSession = CreateLoginSession(loginCredentials);
                     loginFailed = false;
+                    loginNameCorrupted = false;
+                corruptedLoginQuitSent = false;
+                    corruptedLoginQuitSent = false;
                     unclassifiedLoginPromptLogged = false;
                 }
 
@@ -267,17 +277,21 @@ public sealed class AutonomousTestWorker(
             if (sessionEvent.Event.Kind == "Disconnected")
             {
                 _actionWatchdog.Reset(agentId);
+                _loginInProgress = loginCredentials is not null;
+                bbsNameSent = false;
                 promptsHandled = 0;
                 lastCommandPromptAt = null;
                 lastObservedPromptAt = null;
                 pendingCommandPromptAt = null;
                 lastLoginPromptAt = null;
-                lastLoginInputAt = null;
+                lastLoginPromptAnswered = false;
                 lastLoginPromptSurface = null;
                 lastPortTradeRecoveryPromptSurface = null;
                 sessionState.Reset();
                 loginSession = CreateLoginSession(loginCredentials);
                 loginFailed = false;
+                loginNameCorrupted = false;
+                corruptedLoginQuitSent = false;
                 unclassifiedLoginPromptLogged = false;
                 connectionInitialized = false;
                 statusStore?.MarkDisconnected(agentId);
@@ -488,6 +502,10 @@ public sealed class AutonomousTestWorker(
             {
                 promptSurface = classifiedSurface;
             }
+            if (string.Equals(promptSurface, "Command", StringComparison.OrdinalIgnoreCase) && loginSession is not { IsAuthenticated: false })
+            {
+                _loginInProgress = false;
+            }
             string observedPromptSurface = hasClassifiedPromptSurface
                 ? promptSurface
                 : $"unclassified (raw text omitted; length={promptSurface.Length})";
@@ -508,7 +526,7 @@ public sealed class AutonomousTestWorker(
                 lastCommandPromptAt = null;
                 pendingCommandPromptAt = null;
                 lastLoginPromptAt = null;
-                lastLoginInputAt = null;
+                lastLoginPromptAnswered = false;
                 lastLoginPromptSurface = null;
                 lastPortTradeRecoveryPromptSurface = null;
                 sessionState.Reset();
@@ -521,6 +539,58 @@ public sealed class AutonomousTestWorker(
                     agentId);
             }
 
+            if (loginSession is { IsAuthenticated: false } && loginNameCorrupted)
+            {
+                // Typed nothing more on this connection: the server's idle timeout drops it, and the reconnect logs in
+                // from a clean prompt. TWGS may instead accept the mangled name as a new user and wait at its game menu
+                // (observed 2026-11-26: "QQTRADER..." sat there for minutes): quit TWGS from that menu, never pick a game.
+                if (string.Equals(promptSurface, "GameSelection", StringComparison.OrdinalIgnoreCase) &&
+                    !corruptedLoginQuitSent &&
+                    loginInputSender is not null)
+                {
+                    corruptedLoginQuitSent = true;
+                    try
+                    {
+                        await loginInputSender.SendLoginInputAsync(agentId, "Q"u8.ToArray(), stoppingToken).ConfigureAwait(false);
+                        statusStore?.SetActivity(agentId, "Quit the TWGS menu after a mangled login name; reconnecting cleanly");
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        logger.LogWarning(exception, "Agent {AgentId}: could not quit the TWGS menu after a mangled login.", agentId);
+                    }
+                }
+                continue;
+            }
+            if (loginSession is { IsAuthenticated: false } &&
+                loginCredentials is not null &&
+                string.Equals(promptSurface, "BBSName", StringComparison.OrdinalIgnoreCase) &&
+                // Only once our name went out on this connection: the first prompt after a reconnect still carries the
+                // old screen's text (observed 2026-11-26: "QQQTimed out...Telnet connection detected." halted every login).
+                bbsNameSent &&
+                IsCorruptedLoginNameEcho(RawPromptText(sessionEvent.Event), loginCredentials.LoginName))
+            {
+                // A stray key typed ahead of the BBS name makes TWGS log in a different user. Observed 2026-11-26:
+                // "XSolisSolionKqacab" entered a dead stray character, christened its new ship and joined the corp.
+                // Never select a game or send a password after a corrupted name.
+                loginNameCorrupted = true;
+                statusStore?.SetActivity(agentId,
+                    "Login name echo did not match the saved login name; waiting for the server to drop this connection");
+                logger.LogWarning(
+                    "Agent {AgentId}: the server echoed a different login name than the saved one; login halted on this connection.",
+                    agentId);
+                continue;
+            }
+
+            // The server echoes the typed password on its prompt line ("Password? ********"), sometimes seconds later,
+            // outside the duplicate window below; the echo is not a new prompt (observed 2026-11-26: a login stopped on
+            // its own echo). A genuinely repeated prompt (no mask characters) still stops the login.
+            if (loginSession is { IsAuthenticated: false } &&
+                string.Equals(promptSurface, "Password", StringComparison.OrdinalIgnoreCase) &&
+                IsMaskedPasswordEcho(RawPromptText(sessionEvent.Event)))
+            {
+                continue;
+            }
+
             if (loginSession is { IsAuthenticated: false })
             {
                 if (string.Equals(
@@ -531,14 +601,19 @@ public sealed class AutonomousTestWorker(
                     sessionEvent.Event.Timestamp >= previousPromptAt &&
                     sessionEvent.Event.Timestamp - previousPromptAt <= TimeSpan.FromSeconds(1) &&
                     // The server re-asks for a rejected alias immediately; that re-prompt is not a duplicate observation.
-                    !(string.Equals(promptSurface, "TraderAliasName", StringComparison.OrdinalIgnoreCase) &&
-                      lastLoginInputAt is { } inputAt && inputAt >= previousPromptAt))
+                    // Likewise a [Pause] after we answered the last one is the next screen: Game X shows "Who's
+                    // Playing [Pause]" and "[Pause] - Delete messages?" in the same second, and dropping the second
+                    // left four of five members idle for four minutes at login until the inactivity warning
+                    // (observed 2026-11-26).
+                    // "Answered" is tracked in processing order, not by comparing clocks.
+                    !(promptSurface is "TraderAliasName" or "Pause" && lastLoginPromptAnswered))
                 {
                     continue;
                 }
 
                 lastLoginPromptSurface = promptSurface;
                 lastLoginPromptAt = sessionEvent.Event.Timestamp;
+                lastLoginPromptAnswered = false;
                 try
                 {
                     AutonomousExistingAccountLoginResult loginResult = await loginSession.HandlePromptAsync(
@@ -566,11 +641,19 @@ public sealed class AutonomousTestWorker(
                         }
                         continue;
                     }
+                    if (loginResult == AutonomousExistingAccountLoginResult.Authenticated)
+                    {
+                        _loginInProgress = false;
+                    }
                     if (loginResult != AutonomousExistingAccountLoginResult.Authenticated)
                     {
                         if (loginResult == AutonomousExistingAccountLoginResult.InputSent)
                         {
-                            lastLoginInputAt = DateTimeOffset.UtcNow;
+                            lastLoginPromptAnswered = true;
+                            if (string.Equals(promptSurface, "BBSName", StringComparison.OrdinalIgnoreCase))
+                            {
+                                bbsNameSent = true;
+                            }
                         }
                         if (loginResult == AutonomousExistingAccountLoginResult.Ignored &&
                             !hasClassifiedPromptSurface &&
@@ -621,7 +704,16 @@ public sealed class AutonomousTestWorker(
                         return;
                     }
                     loginFailed = false;
+                    loginNameCorrupted = false;
+                corruptedLoginQuitSent = false;
+                    corruptedLoginQuitSent = false;
                     await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken).ConfigureAwait(false);
+                    // Retry from a clean login: the half-finished sequence no longer matches the server (observed
+                    // 2026-11-26: after a failed send during a reconnect, a game letter was typed into the name prompt).
+                    loginSession = CreateLoginSession(loginCredentials);
+                    lastLoginPromptSurface = null;
+                    lastLoginPromptAt = null;
+                    lastLoginPromptAnswered = false;
                     continue;
                 }
             }
@@ -1364,6 +1456,8 @@ public sealed class AutonomousTestWorker(
         return value;
     }
 
+    private volatile bool _loginInProgress;
+
     private enum StalledPromptRecovery
     {
         None,
@@ -1384,6 +1478,12 @@ public sealed class AutonomousTestWorker(
         TimeSpan stalledFor,
         CancellationToken cancellationToken)
     {
+        if (_loginInProgress && !surface.Equals("Command", StringComparison.OrdinalIgnoreCase))
+        {
+            // A stale in-game prompt from before a disconnect: the screen is the login now, and backing out would type
+            // into the name prompt (observed 2026-11-26: "QQQ" ahead of the CEO's login name).
+            return StalledPromptRecovery.None;
+        }
         if (surface.Equals("WarpConfirmation", StringComparison.OrdinalIgnoreCase) &&
             stalledFor >= StalledQuestionDelay)
         {
@@ -2119,13 +2219,28 @@ public sealed class AutonomousTestWorker(
         }
         // The interdictor ship hunts with its generator ON the whole time (user, 2026-11-26: a Maquis slipped away
         // because it was only switched on at attack time). It goes OFF only for other work (World Trade start).
+        // An unarmed Soyuz is not hunting: its generator would hold hostile aliens in the sector with it (observed
+        // 2026-11-26: switched ON with 0 fighters right after the purchase, a 40,000-fighter Maquis next door).
+        bool armedForHunt = snapshot.Ship?.Fighters is >= InterdictorHuntMinimumFighters;
         if (!_interdictorOn &&
             !sessionState.WorldTradeModeStarted &&
             IsInterdictorHunter(snapshot) &&
+            armedForHunt &&
             IsCommandPromptEligible(situation))
         {
             await SwitchInterdictorAsync(currentAgentId, snapshot, on: true, cancellationToken).ConfigureAwait(false);
             if (_interdictorOn)
+            {
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+        }
+        else if (_interdictorOn &&
+                 IsInterdictorHunter(snapshot) &&
+                 !armedForHunt &&
+                 IsCommandPromptEligible(situation))
+        {
+            await SwitchInterdictorAsync(currentAgentId, snapshot, on: false, cancellationToken).ConfigureAwait(false);
+            if (!_interdictorOn)
             {
                 return AutonomousTestActionResult.StatusRefreshPending;
             }
@@ -2187,8 +2302,10 @@ public sealed class AutonomousTestWorker(
             return reflexResult;
         }
 
-        // FedSpace shelters neither side once we are veterans: evil aliens are fair game there too (user, 2026-11-26).
-        if (scan.Sector != sector || scan.FederationSpace && FedSpaceProtects(snapshot, sector) ||
+        // No hunting in FedSpace (user, 2026-11-26): the interdictor appears not to work there. Six attacks at StarDock
+        // with "Interdictor ON : Yes" all ended "warps out of the sector!", from both Soyuz. Hunting is tested outside
+        // FedSpace; the flee reflex still runs everywhere.
+        if (scan.Sector != sector || scan.FederationSpace ||
             DateTimeOffset.UtcNow - scan.SeenAt > TimeSpan.FromSeconds(45))
         {
             return null;
@@ -2303,7 +2420,9 @@ public sealed class AutonomousTestWorker(
     private const long HunterLowCredits = 1_000_000;
     private const long HunterWithdrawal = 3_000_000;
     private const int SoyuzFullFighters = 128_000;
+    private const int InterdictorHuntMinimumFighters = 20_000;
     private const string ParkedLandingShipType = "Enterprise";
+    private static readonly string[] FallbackLandingShipTypes = ["Imperial StarShip", "HoloShip", "Constellation"];
 
     private async Task<AutonomousTestActionResult?> TryRunHunterPlanetErrandAsync(
         string currentAgentId,
@@ -2334,7 +2453,9 @@ public sealed class AutonomousTestWorker(
                         return null;
                     }
                     bool needFunds = credits < HunterLowCredits;
-                    bool needFighters = snapshot.Ship?.Fighters is < SoyuzFullFighters;
+                    // An under-armed Soyuz with money buys at a Class 0 port; the farms keep only a few thousand
+                    // fighters above their reserves (observed 2026-11-26: the errand took 0 from every farm).
+                    bool needFighters = snapshot.Ship?.Fighters is < SoyuzFullFighters && !SoyuzArmsAtClassZero(snapshot);
                     if (!needFunds && !needFighters)
                     {
                         return null;
@@ -2360,13 +2481,23 @@ public sealed class AutonomousTestWorker(
                     _errandWithdraw = needFunds;
                     IReadOnlyList<string> boarded = await TransportToShipAsync(planets, currentAgentId, ParkedLandingShipType, cancellationToken)
                         .ConfigureAwait(false);
+                    // Any corp ship that can land will do (observed 2026-11-26: the Enterprise was still at StarDock after
+                    // the Soyuz purchase, and only the pilot's old Colonial HoloShip waited at home).
+                    foreach (string lander in FallbackLandingShipTypes)
+                    {
+                        if (boarded.Any(line => line.Contains("Security code accepted", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            break;
+                        }
+                        boarded = await TransportToShipAsync(planets, currentAgentId, lander, cancellationToken).ConfigureAwait(false);
+                    }
                     if (!boarded.Any(line => line.Contains("Security code accepted", StringComparison.OrdinalIgnoreCase)))
                     {
                         return RecordPlanetStep(currentAgentId, situation, "Soyuz errand skipped", "TransportToShip",
-                            "No parked Enterprise to transport into at home: " + string.Join(" | ", boarded.TakeLast(4)));
+                            "No parked corp ship that can land at home: " + string.Join(" | ", boarded.TakeLast(4)));
                     }
                     _errandStage = "Work";
-                    return RecordPlanetStep(currentAgentId, situation, "Transported into the parked Enterprise", "TransportToShip",
+                    return RecordPlanetStep(currentAgentId, situation, "Transported into a parked corp ship", "TransportToShip",
                         $"Soyuz errand: aboard the Enterprise to land ({(needFunds ? "treasury funds and " : string.Empty)}farm fighters).");
                 }
                 case "Work":
@@ -2389,6 +2520,9 @@ public sealed class AutonomousTestWorker(
                             int reserve = string.Equals(planetName, TreasuryPlanetName, StringComparison.OrdinalIgnoreCase)
                                 ? TreasuryPlanetDefence
                                 : PlanetFighterReserve;
+                            // Never below the home-defense target: mates are building it up with their cash (observed
+                            // 2026-11-26: the hunter's errand took Farm 2 back to 10,000 after two defense loads).
+                            reserve = Math.Max(reserve, DefenseTargets(CorpCreditsEstimate(snapshot.SynchronizedCredits ?? 0), CitadelPlanetNames.Length).PerPlanet);
                             int got = await planets.TakePlanetFightersAsync(currentAgentId, reserve, cancellationToken).ConfigureAwait(false);
                             taken += got;
                             notes.Add($"{planetName} {got:N0} fighters");
@@ -2412,14 +2546,14 @@ public sealed class AutonomousTestWorker(
                         }
                     }
                     _errandStage = "Drop";
-                    return RecordPlanetStep(currentAgentId, situation, "Planet work done in the Enterprise", "PlanetFighters",
+                    return RecordPlanetStep(currentAgentId, situation, "Planet work done in the parked ship", "PlanetFighters",
                         $"Took {taken:N0} farm fighters; " + string.Join("; ", notes));
                 }
                 case "Drop":
                 {
                     int inSector = await planets.SetSectorFightersAsync(currentAgentId, 1, depositAll: true, cancellationToken).ConfigureAwait(false);
                     _errandStage = "Back";
-                    return RecordPlanetStep(currentAgentId, situation, "Enterprise fighters dropped at home", "DropFighters",
+                    return RecordPlanetStep(currentAgentId, situation, "Parked ship fighters dropped at home", "DropFighters",
                         $"{inSector:N0} fighters now in the home sector for the Soyuz to collect.");
                 }
                 case "Back":
@@ -2464,6 +2598,1236 @@ public sealed class AutonomousTestWorker(
             return AutonomousTestActionResult.StatusRefreshPending;
         }
     }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Spare corp ships (user, 2026-11-25: "a corp mate can transport into a spare ship after losing theirs"). A member
+    // flying a stopgap hull flies home, beams into the corp ship parked there, and draws working credits from the
+    // citadel treasury so it can re-arm. Observed 2026-11-26: after the Soyuz was destroyed its pilot traded the pod
+    // for a Colonial HoloShip with 110 credits while its old Enterprise sat parked at home.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static readonly string[] CorpCapitalShipTypes = ["Enterprise", "Imperial StarShip", SoyuzShipType];
+    private const long SpareShipWithdrawal = 10_000_000;
+    private string _spareStage = "None";
+    private DateTimeOffset _nextSpareBoardAt;
+    private DateTimeOffset _nextSoyuzFundsAt;
+
+    public static bool IsStopgapHull(GameSnapshot snapshot) =>
+        GameplayRewardCalculator.IsEscapePod(snapshot) ||
+        snapshot.Ship?.ShipType is { Length: > 0 } type &&
+        !CorpCapitalShipTypes.Any(capital => type.Contains(capital, StringComparison.OrdinalIgnoreCase));
+
+    private async Task<AutonomousTestActionResult?> TryBoardSpareCorpShipAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        CancellationToken cancellationToken)
+    {
+        if (!allowGameActions ||
+            string.IsNullOrWhiteSpace(teamId) ||
+            currentSector is not { } sector ||
+            situation.Snapshot is not { } snapshot ||
+            gameScriptRunner is not IAutonomousPlanetOperations planets ||
+            !IsCommandPromptEligible(situation))
+        {
+            return null;
+        }
+        try
+        {
+            switch (_spareStage)
+            {
+                case "None":
+                {
+                    // The capture pilot back in an Enterprise draws the Soyuz money from the citadel treasury when it
+                    // is home, rather than trading for it while colonist runs and port upgrades spend it (observed
+                    // 2026-11-26: 1.06M after an hour, 101M idle in the treasury).
+                    if (IsSavingForSoyuz(snapshot) &&
+                        snapshot.SynchronizedCredits is < SoyuzPilotMinimumCredits &&
+                        (_team.HomeSector ?? _home?.HomeSector) == sector &&
+                        DateTimeOffset.UtcNow >= _nextSoyuzFundsAt)
+                    {
+                        _nextSoyuzFundsAt = DateTimeOffset.UtcNow.AddHours(2);
+                        _spareStage = "Funds";
+                        return AutonomousTestActionResult.StatusRefreshPending;
+                    }
+                    // Only members who can fly the parked Enterprise ("You need at least 4096 experience").
+                    if (!IsStopgapHull(snapshot) ||
+                        snapshot.Experience is not >= EnterpriseMinimumExperience ||
+                        DateTimeOffset.UtcNow < _nextSpareBoardAt ||
+                        (_team.HomeSector ?? _home?.HomeSector) is not { } home)
+                    {
+                        return null;
+                    }
+                    if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+                    {
+                        await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                        sessionState.WorldTradeModeStarted = false;
+                        sessionState.ActiveScriptObjective = null;
+                        return AutonomousTestActionResult.StatusRefreshPending;
+                    }
+                    if (sector != home)
+                    {
+                        if (sessionState.Travel is { } trip && trip.Destination.Sector == home)
+                        {
+                            return null; // Already heading home; the travel step carries on.
+                        }
+                        // Any other trip (observed 2026-11-26: a colonist run to Terra) waits until we have a real ship.
+                        sessionState.Travel = null;
+                        return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, home, "home",
+                            $"Flying a stopgap {snapshot.Ship?.ShipType ?? "hull"}: board the spare corp ship parked at home.",
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                    string stopgap = snapshot.Ship?.ShipType ?? "escape pod";
+                    IReadOnlyList<string> boarded = await TransportToShipAsync(planets, currentAgentId, ParkedLandingShipType, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (!boarded.Any(line => line.Contains("Security code accepted", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        _nextSpareBoardAt = DateTimeOffset.UtcNow.AddHours(1);
+                        return RecordPlanetStep(currentAgentId, situation, "No spare corp ship at home", "TransportToShip",
+                            $"No parked {ParkedLandingShipType} to board in home sector {home}: " + string.Join(" | ", boarded.TakeLast(4)));
+                    }
+                    // A ship of our own again: the hand-off ladder starts over from it. The snapshot still shows the
+                    // old hull for a cycle or two; do not try to board again on it (observed: a second, failed
+                    // transport 30 seconds later set the one-hour back-off).
+                    _shipUpgrade.Stage = "None";
+                    _nextSpareBoardAt = DateTimeOffset.UtcNow.AddMinutes(10);
+                    _spareStage = (snapshot.SynchronizedCredits ?? 0) < HunterLowCredits ? "Funds" : "None";
+                    string summary = $"Left the {stopgap} and boarded the spare corp {ParkedLandingShipType} parked in home sector {home}.";
+                    await PostTeamAsync(currentAgentId, "boarded", $"{home}|{ParkedLandingShipType}", cancellationToken).ConfigureAwait(false);
+                    if (agentStore is not null)
+                    {
+                        await agentStore.AppendJournalEntryAsync(currentAgentId,
+                            new AgentJournalEntry(DateTimeOffset.UtcNow, "ShipShare", summary), cancellationToken).ConfigureAwait(false);
+                    }
+                    return RecordPlanetStep(currentAgentId, situation, "Boarded a spare corp ship", "TransportToShip", summary);
+                }
+                case "Funds":
+                {
+                    _spareStage = "None";
+                    string note;
+                    bool landed = false;
+                    try
+                    {
+                        await planets.LandOnPlanetAsync(currentAgentId, TreasuryPlanetName, cancellationToken).ConfigureAwait(false);
+                        landed = true;
+                        IReadOnlyList<string> withdrawn = await planets.WithdrawCitadelTreasuryAsync(currentAgentId, SpareShipWithdrawal, cancellationToken)
+                            .ConfigureAwait(false);
+                        note = $"Withdrew {SpareShipWithdrawal:N0} from the {TreasuryPlanetName} treasury for the spare ship (re-arm or Soyuz): " +
+                               string.Join(" | ", withdrawn.Where(line => line.Contains("Treasury has", StringComparison.OrdinalIgnoreCase)).TakeLast(1));
+                    }
+                    finally
+                    {
+                        if (landed)
+                        {
+                            await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                        }
+                    }
+                    if (agentStore is not null)
+                    {
+                        await agentStore.AppendJournalEntryAsync(currentAgentId,
+                            new AgentJournalEntry(DateTimeOffset.UtcNow, "Treasury", note), cancellationToken).ConfigureAwait(false);
+                    }
+                    return RecordPlanetStep(currentAgentId, situation, "Treasury funds for the spare ship", "WithdrawTreasury", note);
+                }
+                default:
+                    _spareStage = "None";
+                    return null;
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Spare corp ship step {Stage} failed for agent {AgentId}.", _spareStage, currentAgentId);
+            _spareStage = "None";
+            _nextSpareBoardAt = DateTimeOffset.UtcNow.AddMinutes(30);
+            statusStore?.SetActivity(currentAgentId, $"Spare corp ship step failed: {exception.Message}", situation);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Home defense (user, 2026-11-26): "convert cash reserves into fighters ... the amount of funds should scale in
+    // proportion to the amount of credits held ... fighters on planets ... and in sector, and in surrounding sectors".
+    // An Enterprise that is fully armed and holds spare cash flies home and unloads fighters onto the farm planets,
+    // the home sector and the bubble's gate, keeping a working load aboard; the re-arm routine then turns its cash
+    // into new fighters (Class 0 ports sell ~40k a visit), and the cycle repeats until the defense matches the wealth.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private const long DefenseCashFloor = 3_000_000;
+    private const int DefenseShipKeepsFighters = 25_000;
+    private const int DefenseUnloadFighters = 50_000; // an Enterprise carries 55,000
+    private const double DefenseShareOfWealth = 0.5;   // half the corp's credits, held as fighters
+    private const int FighterPriceEstimate = 200;      // credits per fighter at StarDock / Class 0 ports
+    private const long DefenseTreasuryDraw = 5_000_000;
+    private static readonly Regex TreasuryBalanceLine =
+        new(@"Treasury (?:has|contains)\s+(?<n>[\d,]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private long? _lastTreasuryBalance;
+    private DateTimeOffset _nextDefenseRunAt;
+    private DateTimeOffset _nextDefenseTreasuryDrawAt;
+    private string _defenseStage = "None";
+    private int? _knownHomeSectorFighters;
+    private int? _knownGateFighters;
+
+    /// <summary>
+    /// Fighters the home defense should hold for a corp worth <paramref name="corpCredits"/>: half of it at about 200
+    /// credits each, split 60% on the farm planets, 25% in the home sector, 15% at the gate.
+    /// </summary>
+    public static (int PerPlanet, int HomeSector, int Gate) DefenseTargets(long corpCredits, int planetCount)
+    {
+        long fighters = (long)(Math.Max(0, corpCredits) * DefenseShareOfWealth / FighterPriceEstimate);
+        int perPlanet = (int)Math.Min(int.MaxValue, fighters * 6 / 10 / Math.Max(1, planetCount));
+        int homeSector = (int)Math.Min(int.MaxValue, Math.Max(HomeSectorFighterGuard, fighters * 25 / 100));
+        int gate = (int)Math.Min(int.MaxValue, fighters * 15 / 100);
+        return (Math.Max(TreasuryPlanetDefence, perPlanet), homeSector, gate);
+    }
+
+    private async Task<AutonomousTestActionResult?> TryRunHomeDefenseAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        CancellationToken cancellationToken)
+    {
+        if (situation.RecentServerText.Select(line => TreasuryBalanceLine.Match(line.Text)).LastOrDefault(match => match.Success)
+                is { } treasuryMatch &&
+            long.TryParse(treasuryMatch.Groups["n"].Value.Replace(",", string.Empty), NumberStyles.None, CultureInfo.InvariantCulture,
+                out long treasury))
+        {
+            _lastTreasuryBalance = treasury;
+        }
+        if (!allowGameActions ||
+            string.IsNullOrWhiteSpace(teamId) ||
+            !_team.CaughtUp ||
+            currentSector is not { } sector ||
+            situation.Snapshot is not { SynchronizedCredits: { } credits } snapshot ||
+            snapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) != true ||
+            _flyingInterdictorHunter ||
+            gameScriptRunner is not IAutonomousPlanetOperations planets ||
+            (_team.HomeSector ?? _home?.HomeSector) is not { } home ||
+            !IsCommandPromptEligible(situation))
+        {
+            return null;
+        }
+        int shipFighters = snapshot.Ship?.Fighters ?? 0;
+        try
+        {
+            switch (_defenseStage)
+            {
+                case "None":
+                {
+                    // An assigned ops/earner member short of cash at home draws on a rich treasury for the next load.
+                    if (_myRole is RoleOps or RoleEarner &&
+                        sector == home &&
+                        credits < DefenseCashFloor &&
+                        shipFighters < DefenseUnloadFighters &&
+                        DateTimeOffset.UtcNow >= _nextDefenseTreasuryDrawAt &&
+                        _lastTreasuryBalance is > DefenseTreasuryDraw * 4)
+                    {
+                        _defenseStage = "Funds";
+                        return null;
+                    }
+                    if (DateTimeOffset.UtcNow < _nextDefenseRunAt ||
+                        shipFighters < DefenseUnloadFighters ||
+                        credits < DefenseCashFloor)
+                    {
+                        return null;
+                    }
+                    _defenseStage = "Unload";
+                    _nextDefenseRunAt = DateTimeOffset.UtcNow.AddMinutes(30);
+                    if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+                    {
+                        await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                        sessionState.WorldTradeModeStarted = false;
+                        sessionState.ActiveScriptObjective = null;
+                        return AutonomousTestActionResult.StatusRefreshPending;
+                    }
+                    return null;
+                }
+                case "Unload":
+                {
+                    if (sector != home)
+                    {
+                        if (sessionState.Travel is { } trip && trip.Destination.Sector == home)
+                        {
+                            return null;
+                        }
+                        sessionState.Travel = null;
+                        return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, home, "home",
+                            $"Home defense: unload fighters (corp cash {CorpCreditsEstimate(credits):N0}).", cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    var (perPlanet, homeTarget, _) = DefenseTargets(CorpCreditsEstimate(credits), CitadelPlanetNames.Length);
+                    var notes = new List<string>();
+                    int spare = Math.Max(0, shipFighters - DefenseShipKeepsFighters);
+                    foreach (string planetName in CitadelPlanetNames)
+                    {
+                        if (spare <= 0)
+                        {
+                            break;
+                        }
+                        bool landed = false;
+                        try
+                        {
+                            await planets.LandOnPlanetAsync(currentAgentId, planetName, cancellationToken).ConfigureAwait(false);
+                            landed = true;
+                            // Returns the fighters it left, or -1 when the planet still falls short of the target (it
+                            // then took up to all the spare fighters, or nothing if the count was unreadable).
+                            int moved = await planets.LeavePlanetFightersAsync(currentAgentId, perPlanet, spare, cancellationToken)
+                                .ConfigureAwait(false);
+                            if (moved < 0)
+                            {
+                                notes.Add($"{planetName} still below {perPlanet:N0}: up to {spare:N0} left there");
+                                spare = 0; // the next run measures again from the ship's own count
+                            }
+                            else
+                            {
+                                spare -= moved;
+                                notes.Add($"{planetName} +{moved:N0} (target {perPlanet:N0})");
+                            }
+                        }
+                        catch (Exception exception) when (exception is not OperationCanceledException)
+                        {
+                            notes.Add($"{planetName} failed: {exception.Message}");
+                        }
+                        finally
+                        {
+                            if (landed)
+                            {
+                                await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                            }
+                        }
+                    }
+                    if (spare > 0)
+                    {
+                        // The rest defends the home sector itself, up to its share.
+                        // The game leaves exactly this many in the sector and boards the rest, so ask for what is
+                        // known to be there plus the addition: never fewer, or the defense would shrink.
+                        // The larger of what the display shows and what mates posted: a holo scan's sector headers carry
+                        // no fighter lines and read as 0 (observed 2026-11-26: the gate kept being set back to 12,500).
+                        int known = Math.Max(SectorCorpFighters(situation) ?? 0, _knownHomeSectorFighters ?? HomeSectorFighterGuard);
+                        int keep = Math.Max(known, Math.Min(homeTarget, known + spare));
+                        int inSector = await planets.SetSectorFightersAsync(currentAgentId, keep, depositAll: false, cancellationToken)
+                            .ConfigureAwait(false);
+                        _knownHomeSectorFighters = inSector;
+                        notes.Add($"home sector now {inSector:N0} (target {homeTarget:N0})");
+                    }
+                    _defenseStage = _home?.GateSector is > 0 ? "Gate" : "Funds";
+                    string summary = "Home defense: " + string.Join("; ", notes);
+                    await PostTeamAsync(currentAgentId, "defense", summary.Length <= 300 ? summary : summary[..300], cancellationToken)
+                        .ConfigureAwait(false);
+                    if (agentStore is not null)
+                    {
+                        await agentStore.AppendJournalEntryAsync(currentAgentId,
+                            new AgentJournalEntry(DateTimeOffset.UtcNow, "Defense", summary), cancellationToken).ConfigureAwait(false);
+                    }
+                    return RecordPlanetStep(currentAgentId, situation, "Home defense reinforced", "LeavePlanetFighters", summary);
+                }
+                case "Gate":
+                {
+                    if (_home?.GateSector is not { } gate || gate <= 0 || shipFighters <= DefenseShipKeepsFighters / 2)
+                    {
+                        _defenseStage = "Funds";
+                        return null;
+                    }
+                    if (sector != gate)
+                    {
+                        if (sessionState.Travel is { } trip && trip.Destination.Sector == gate)
+                        {
+                            return null;
+                        }
+                        return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, gate, "gate",
+                            "Home defense: guard the bubble's gate.", cancellationToken).ConfigureAwait(false);
+                    }
+                    var (_, _, gateTarget) = DefenseTargets(CorpCreditsEstimate(credits), CitadelPlanetNames.Length);
+                    int give = Math.Max(0, shipFighters - DefenseShipKeepsFighters / 2);
+                    // What is there now, from the sector display: mates guard the same gate (observed 2026-11-26: a
+                    // second member asked for 12,500 at a gate that already held 12,500, so it added nothing).
+                    int knownAtGate = Math.Max(SectorCorpFighters(situation) ?? 0, _knownGateFighters ?? 0);
+                    int atGate = await planets.SetSectorFightersAsync(currentAgentId,
+                            Math.Max(knownAtGate, Math.Min(gateTarget, knownAtGate + give)), depositAll: false, cancellationToken)
+                        .ConfigureAwait(false);
+                    _knownGateFighters = atGate;
+                    _defenseStage = "Funds";
+                    string gateNote = $"Home defense: gate sector {gate} now holds {atGate:N0} fighters (target {gateTarget:N0}).";
+                    await PostTeamAsync(currentAgentId, "defense", gateNote, cancellationToken).ConfigureAwait(false);
+                    if (agentStore is not null)
+                    {
+                        await agentStore.AppendJournalEntryAsync(currentAgentId,
+                            new AgentJournalEntry(DateTimeOffset.UtcNow, "Defense", gateNote), cancellationToken).ConfigureAwait(false);
+                    }
+                    return RecordPlanetStep(currentAgentId, situation, "Gate guarded", "DeployFighters", gateNote);
+                }
+                case "Funds":
+                {
+                    _defenseStage = "None";
+                    // Low on cash for the next load and the treasury holds plenty: draw on it (cash should be fighters).
+                    if (credits >= DefenseCashFloor ||
+                        DateTimeOffset.UtcNow < _nextDefenseTreasuryDrawAt ||
+                        _lastTreasuryBalance is not > DefenseTreasuryDraw * 4 ||
+                        sector != home)
+                    {
+                        return null;
+                    }
+                    _nextDefenseTreasuryDrawAt = DateTimeOffset.UtcNow.AddHours(1);
+                    bool landed = false;
+                    string note;
+                    try
+                    {
+                        await planets.LandOnPlanetAsync(currentAgentId, TreasuryPlanetName, cancellationToken).ConfigureAwait(false);
+                        landed = true;
+                        IReadOnlyList<string> withdrawn = await planets.WithdrawCitadelTreasuryAsync(currentAgentId, DefenseTreasuryDraw, cancellationToken)
+                            .ConfigureAwait(false);
+                        note = $"Home defense: drew {DefenseTreasuryDraw:N0} from the treasury to buy fighters: " +
+                               string.Join(" | ", withdrawn.Where(line => line.Contains("Treasury has", StringComparison.OrdinalIgnoreCase)).TakeLast(1));
+                    }
+                    finally
+                    {
+                        if (landed)
+                        {
+                            await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                        }
+                    }
+                    if (agentStore is not null)
+                    {
+                        await agentStore.AppendJournalEntryAsync(currentAgentId,
+                            new AgentJournalEntry(DateTimeOffset.UtcNow, "Treasury", note), cancellationToken).ConfigureAwait(false);
+                    }
+                    return RecordPlanetStep(currentAgentId, situation, "Treasury funds for defense", "WithdrawTreasury", note);
+                }
+                default:
+                    _defenseStage = "None";
+                    return null;
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Home defense step {Stage} failed for agent {AgentId}.", _defenseStage, currentAgentId);
+            _defenseStage = "None";
+            statusStore?.SetActivity(currentAgentId, $"Home defense step failed: {exception.Message}", situation);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+    }
+
+    private static readonly Regex SectorCorpFightersLine =
+        new(@"^\s*Fighters\s*:\s*(?<n>[\d,]+)\s*\(belong to your Corp\)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Corp fighters deployed in the current sector per its latest display ("Fighters: 10,000 (belong to your Corp)
+    /// [Defensive]"), or null when the latest display does not show any.
+    /// </summary>
+    public static int? SectorCorpFighters(GameSituationReport situation)
+    {
+        int header = -1;
+        for (int index = situation.RecentServerText.Count - 1; index >= 0; index--)
+        {
+            if (situation.RecentServerText[index].Text.TrimStart().StartsWith("Sector  :", StringComparison.OrdinalIgnoreCase) ||
+                situation.RecentServerText[index].Text.TrimStart().StartsWith("Sector :", StringComparison.OrdinalIgnoreCase))
+            {
+                header = index;
+                break;
+            }
+        }
+        if (header < 0)
+        {
+            return null;
+        }
+        for (int index = header + 1; index < situation.RecentServerText.Count; index++)
+        {
+            string text = situation.RecentServerText[index].Text;
+            if (text.TrimStart().StartsWith("Warps to Sector", StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+            if (SectorCorpFightersLine.Match(text) is { Success: true } match &&
+                int.TryParse(match.Groups["n"].Value.Replace(",", string.Empty), NumberStyles.None, CultureInfo.InvariantCulture, out int count))
+            {
+                return count;
+            }
+        }
+        return 0; // a display with no corp fighters line: none deployed here
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // CEO maintenance (user, 2026-11-26): the corp's CEO is its brain and operations center. It keeps the home
+    // planets' citadel settings right: Military Reaction 25% offensive (the rest defend) on every planet with a
+    // Combat Control System. Further maintenance (colonist levels, mass upgrades, requests from members) builds on this.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private const int CeoMilitaryReactionPercent = 25;
+    private static readonly TimeSpan CeoMilitaryReactionRecheck = TimeSpan.FromHours(24);
+    private static readonly TimeSpan CeoMilitaryReactionRetry = TimeSpan.FromHours(6);
+    private DateTimeOffset _nextCeoMaintenanceAt;
+    private Dictionary<string, string>? _ceoSettings;
+
+    private bool IsCorpCeo(string currentAgentId) =>
+        !string.IsNullOrWhiteSpace(teamId) &&
+        string.Equals(_team.Leader, currentAgentId, StringComparison.OrdinalIgnoreCase);
+
+    private async Task<string?> GetAgentSettingAsync(string currentAgentId, string key, CancellationToken cancellationToken)
+    {
+        if (_ceoSettings is null && agentStore is not null &&
+            await agentStore.GetAgentAsync(currentAgentId, cancellationToken).ConfigureAwait(false) is { } agent)
+        {
+            _ceoSettings = new Dictionary<string, string>(agent.Configuration, StringComparer.Ordinal);
+        }
+        return _ceoSettings?.GetValueOrDefault(key);
+    }
+
+    private async Task SetAgentSettingAsync(string currentAgentId, string key, string value, CancellationToken cancellationToken)
+    {
+        (_ceoSettings ??= new Dictionary<string, string>(StringComparer.Ordinal))[key] = value;
+        if (agentStore is not null &&
+            await agentStore.GetAgentAsync(currentAgentId, cancellationToken).ConfigureAwait(false) is { } agent)
+        {
+            agent.Configuration[key] = value;
+            await agentStore.SaveAgentAsync(agent, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<AutonomousTestActionResult?> TryRunCeoMaintenanceAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        CancellationToken cancellationToken)
+    {
+        if (!allowGameActions ||
+            !IsCorpCeo(currentAgentId) ||
+            !_team.CaughtUp ||
+            DateTimeOffset.UtcNow < _nextCeoMaintenanceAt ||
+            currentSector is not { } sector ||
+            (_team.HomeSector ?? _home?.HomeSector) is not { } home ||
+            sector != home ||
+            situation.Snapshot is null ||
+            GameplayRewardCalculator.IsEscapePod(situation.Snapshot) ||
+            gameScriptRunner is not IAutonomousPlanetOperations planets ||
+            !IsCommandPromptEligible(situation))
+        {
+            return null;
+        }
+        _nextCeoMaintenanceAt = DateTimeOffset.UtcNow.AddMinutes(5);
+
+        foreach (string planetName in CitadelPlanetNames)
+        {
+            string key = $"Ceo:MilitaryReaction:{planetName}";
+            string? saved = await GetAgentSettingAsync(currentAgentId, key, cancellationToken).ConfigureAwait(false);
+            // "set|<when>" (done) or "failed|<when>" (no Combat Control there yet, or an unknown prompt).
+            if (saved?.Split('|') is [var state, var whenText] &&
+                DateTimeOffset.TryParse(whenText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset when) &&
+                DateTimeOffset.UtcNow - when < (state == "set" ? CeoMilitaryReactionRecheck : CeoMilitaryReactionRetry))
+            {
+                continue;
+            }
+            if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+            {
+                await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                sessionState.WorldTradeModeStarted = false;
+                sessionState.ActiveScriptObjective = null;
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+
+            bool landed = false;
+            string note;
+            string outcome;
+            try
+            {
+                await planets.LandOnPlanetAsync(currentAgentId, planetName, cancellationToken).ConfigureAwait(false);
+                landed = true;
+                IReadOnlyList<string> lines = await planets.SetMilitaryReactionAsync(currentAgentId, CeoMilitaryReactionPercent, cancellationToken)
+                    .ConfigureAwait(false);
+                outcome = "set";
+                note = $"CEO: {planetName} military reaction set to {CeoMilitaryReactionPercent}% offensive: " + string.Join(" | ", lines.TakeLast(6));
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                outcome = "failed";
+                note = $"CEO: could not set {planetName} military reaction ({exception.Message}).";
+            }
+            finally
+            {
+                if (landed)
+                {
+                    try
+                    {
+                        await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception leaveException) when (leaveException is not OperationCanceledException)
+                    {
+                        logger.LogWarning(leaveException, "Could not leave {Planet} after the citadel setting for agent {AgentId}.", planetName, currentAgentId);
+                    }
+                }
+            }
+            await SetAgentSettingAsync(currentAgentId, key, $"{outcome}|{DateTimeOffset.UtcNow:O}", cancellationToken).ConfigureAwait(false);
+            if (agentStore is not null)
+            {
+                await agentStore.AppendJournalEntryAsync(currentAgentId,
+                    new AgentJournalEntry(DateTimeOffset.UtcNow, "Ceo", note.Length <= 900 ? note : note[..900]), cancellationToken).ConfigureAwait(false);
+            }
+            return RecordPlanetStep(currentAgentId, situation, "CEO citadel settings", "SetMilitaryReaction", note);
+        }
+        return await TryBalanceFuelColonistsAsync(currentAgentId, situation, planets, cancellationToken).ConfigureAwait(false);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Colonist levels (user, 2026-11-26: the CEO "can adjust colonist levels using move resources"). Every farm's
+    // colonists sat in Organics or Equipment, so home made no Fuel Ore: no TransWarp for Mass Colonise or the members,
+    // no Quasar Cannon shots, no citadel fuel. The CEO surveys the farms and moves colonists into Fuel Ore on the
+    // planet that makes it cheapest (the Mountainous farm: 1 thousand colonists per unit) until home makes enough.
+    // ------------------------------------------------------------------------------------------------------------
+
+    public const int HomeFuelPerDayTarget = 2_000;
+    private static readonly TimeSpan FuelColonistRecheck = TimeSpan.FromHours(12);
+    private readonly Dictionary<string, (PlanetReport Report, DateTimeOffset At)> _planetSurvey = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Thousands of colonists to move into Fuel Ore on this planet, and from which group, so home makes
+    /// <see cref="HomeFuelPerDayTarget"/> a day; null when home already does, or the planet makes fuel poorly.
+    /// At most 40% of the source group moves in one go.
+    /// </summary>
+    public static (PlanetProduct From, int Thousands)? PlanFuelColonists(PlanetReport report, long homeFuelPerDay, int targetPerDay = HomeFuelPerDayTarget)
+    {
+        if (report.Row(PlanetProduct.FuelOre) is not { ColonistsPerUnit: { } rate and > 0 and <= 3 } ||
+            homeFuelPerDay >= targetPerDay)
+        {
+            return null;
+        }
+        PlanetProductionRow? source = report.Production
+            .Where(row => row.Product != PlanetProduct.FuelOre && row.ColonistsThousands > 0)
+            .MaxBy(row => row.ColonistsThousands);
+        if (source is null)
+        {
+            return null;
+        }
+        long wanted = (targetPerDay - homeFuelPerDay) * rate;
+        int thousands = (int)Math.Min(wanted, source.ColonistsThousands * 4 / 10);
+        return thousands < 100 ? null : (source.Product, thousands);
+    }
+
+    private async Task<AutonomousTestActionResult?> TryBalanceFuelColonistsAsync(
+        string currentAgentId,
+        GameSituationReport situation,
+        IAutonomousPlanetOperations planets,
+        CancellationToken cancellationToken)
+    {
+        const string key = "Ceo:FuelColonists";
+        string? saved = await GetAgentSettingAsync(currentAgentId, key, cancellationToken).ConfigureAwait(false);
+        if (saved?.Split('|') is [_, var whenText] &&
+            DateTimeOffset.TryParse(whenText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset when) &&
+            DateTimeOffset.UtcNow - when < FuelColonistRecheck)
+        {
+            return null;
+        }
+        _nextCeoMaintenanceAt = DateTimeOffset.UtcNow.AddSeconds(20); // one planet per step, but keep going
+        // Survey: one landing per step until every farm has a fresh report.
+        if (CitadelPlanetNames.FirstOrDefault(name =>
+                !_planetSurvey.TryGetValue(name, out var seen) || DateTimeOffset.UtcNow - seen.At > TimeSpan.FromHours(1)) is { } unseen)
+        {
+            try
+            {
+                PlanetReport report = await planets.LandOnPlanetAsync(currentAgentId, unseen, cancellationToken).ConfigureAwait(false);
+                _planetSurvey[unseen] = (report, DateTimeOffset.UtcNow);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                _planetSurvey[unseen] = (new PlanetReport(0, 0, unseen, '?', "unknown", []), DateTimeOffset.UtcNow);
+                logger.LogWarning(exception, "CEO survey of {Planet} failed for agent {AgentId}.", unseen, currentAgentId);
+            }
+            finally
+            {
+                try
+                {
+                    await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception leaveException) when (leaveException is not OperationCanceledException)
+                {
+                    logger.LogWarning(leaveException, "Could not leave {Planet} after the survey for agent {AgentId}.", unseen, currentAgentId);
+                }
+            }
+            return RecordPlanetStep(currentAgentId, situation, "CEO farm survey", "LandOnPlanet", $"Surveyed {unseen}.");
+        }
+
+        long homeFuel = _planetSurvey.Values.Sum(seen => seen.Report.Row(PlanetProduct.FuelOre)?.DailyProduct ?? 0);
+        (string Name, PlanetReport Report)? best = _planetSurvey
+            .Where(pair => pair.Value.Report.Row(PlanetProduct.FuelOre)?.ColonistsPerUnit is > 0)
+            .OrderBy(pair => pair.Value.Report.Row(PlanetProduct.FuelOre)!.ColonistsPerUnit)
+            .Select(pair => ((string, PlanetReport)?)(pair.Key, pair.Value.Report))
+            .FirstOrDefault();
+        string note;
+        string outcome;
+        if (best is not { } target || PlanFuelColonists(target.Report, homeFuel) is not { } plan)
+        {
+            outcome = "ok";
+            note = $"CEO: home makes {homeFuel:N0} Fuel Ore a day (target {HomeFuelPerDayTarget:N0}); no colonist move needed.";
+        }
+        else
+        {
+            bool landed = false;
+            try
+            {
+                await planets.LandOnPlanetAsync(currentAgentId, target.Name, cancellationToken).ConfigureAwait(false);
+                landed = true;
+                IReadOnlyList<string> lines = await planets.ChangePopulationAsync(currentAgentId, plan.From, PlanetProduct.FuelOre, plan.Thousands, cancellationToken)
+                    .ConfigureAwait(false);
+                outcome = "moved";
+                note = $"CEO: moved {plan.Thousands:N0}k colonists on {target.Name} from {plan.From} to Fuel Ore (home made {homeFuel:N0}/day): " +
+                       string.Join(" | ", lines.TakeLast(6));
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                outcome = "failed";
+                note = $"CEO: could not move colonists on {target.Name} into Fuel Ore ({exception.Message}).";
+            }
+            finally
+            {
+                if (landed)
+                {
+                    try
+                    {
+                        await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception leaveException) when (leaveException is not OperationCanceledException)
+                    {
+                        logger.LogWarning(leaveException, "Could not leave {Planet} after the population change for agent {AgentId}.", target.Name, currentAgentId);
+                    }
+                }
+            }
+            _planetSurvey.Remove(target.Name);
+        }
+        await SetAgentSettingAsync(currentAgentId, key, $"{outcome}|{DateTimeOffset.UtcNow:O}", cancellationToken).ConfigureAwait(false);
+        _nextCeoMaintenanceAt = DateTimeOffset.UtcNow.AddMinutes(5);
+        if (agentStore is not null)
+        {
+            await agentStore.AppendJournalEntryAsync(currentAgentId,
+                new AgentJournalEntry(DateTimeOffset.UtcNow, "Ceo", note.Length <= 900 ? note : note[..900]), cancellationToken).ConfigureAwait(false);
+        }
+        return RecordPlanetStep(currentAgentId, situation, "CEO colonist levels", "ChangePopulation", note);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Corp roles (user, 2026-11-26): "with a five member corp the CEO should become the corp brain and delegate tasks
+    // to the members". The CEO assigns each member a role on the corp bus; a member runs only its role's routines, so
+    // members stop competing over the same work (observed: hunter errands took back the fighters the defense runs had
+    // just left on the planets). Until the CEO has assigned a role, every routine runs as before.
+    // ------------------------------------------------------------------------------------------------------------
+
+    public enum CorpTask { Defense, Hunt, Citadel, CollectFighters, PortUpgrade, Colonize, WorldTrade }
+
+    public const string RoleOps = "ops";
+    public const string RoleHunter = "hunter";
+    public const string RoleColonizer = "colonizer";
+    public const string RoleEarner = "earner";
+
+    private string? _myRole;
+    private DateTimeOffset _nextShipReportAt;
+    private DateTimeOffset _nextCeoCoordinationAt;
+    private DateTimeOffset _colonizeFullUntil;
+
+    /// <summary>The routines each role runs (null role: everything, as before the CEO assigns roles).</summary>
+    public static bool RoleAllowsTask(string? role, CorpTask task) => role switch
+    {
+        null => true,
+        RoleOps => task is not CorpTask.WorldTrade, // the CEO stays home as the operations center
+        RoleHunter => task is CorpTask.Hunt,
+        RoleColonizer => task is CorpTask.Colonize or CorpTask.Citadel or CorpTask.PortUpgrade,
+        RoleEarner => task is CorpTask.WorldTrade or CorpTask.Defense,
+        _ => true
+    };
+
+    private bool RoleAllows(CorpTask task) => RoleAllowsTask(_myRole, task);
+
+    private readonly List<AgentTeamMessage> _pendingRoles = [];
+
+    /// <summary>Applies the CEO's role posts, in order, once the leader is known.</summary>
+    private void ApplyPendingRoles()
+    {
+        foreach (AgentTeamMessage message in _pendingRoles)
+        {
+            if (message.Body.Split('|') is [var roleMember, var roleName] &&
+                string.Equals(message.FromAgentId, _team.Leader, StringComparison.OrdinalIgnoreCase))
+            {
+                _team.Roles[roleMember] = roleName;
+                _team.RolePostedAt[roleMember] = message.SentAt;
+                if (string.Equals(roleMember, agentId, StringComparison.OrdinalIgnoreCase))
+                {
+                    _myRole = roleName;
+                }
+            }
+        }
+        _pendingRoles.Clear();
+    }
+
+    /// <summary>
+    /// The CEO's assignment: itself the operations center, Soyuz pilots hunters, one Enterprise the colonizer while
+    /// the planets still take colonists, and the rest earners (World Trade, then their cash into home defense).
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> AssignCorpRoles(
+        string ceo,
+        IReadOnlyDictionary<string, string> shipTypes,
+        bool colonizingNeeded)
+    {
+        var roles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [ceo] = RoleOps };
+        foreach ((string member, string shipType) in shipTypes.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (roles.ContainsKey(member))
+            {
+                continue;
+            }
+            roles[member] = shipType.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) ? RoleHunter : RoleEarner;
+        }
+        if (colonizingNeeded &&
+            roles.Where(pair => pair.Value == RoleEarner)
+                .Select(pair => pair.Key)
+                .FirstOrDefault(member => shipTypes.TryGetValue(member, out string? type) &&
+                                          (type.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) ||
+                                           type.Contains("Imperial StarShip", StringComparison.OrdinalIgnoreCase))) is { } colonizer)
+        {
+            roles[colonizer] = RoleColonizer;
+        }
+        return roles;
+    }
+
+    private async Task PostShipReportAsync(string currentAgentId, GameSituationReport situation, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(teamId) ||
+            DateTimeOffset.UtcNow < _nextShipReportAt ||
+            situation.Snapshot?.Ship?.ShipType is not { Length: > 0 } shipType)
+        {
+            return;
+        }
+        _nextShipReportAt = DateTimeOffset.UtcNow.AddMinutes(10);
+        _team.ShipTypes[currentAgentId] = shipType;
+        await PostTeamAsync(currentAgentId, "ship", $"{shipType}|{situation.Snapshot.Ship.Fighters}", cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task RunCeoCoordinationAsync(string currentAgentId, CancellationToken cancellationToken)
+    {
+        if (!IsCorpCeo(currentAgentId) || !_team.CaughtUp || DateTimeOffset.UtcNow < _nextCeoCoordinationAt)
+        {
+            return;
+        }
+        _nextCeoCoordinationAt = DateTimeOffset.UtcNow.AddMinutes(5);
+        IReadOnlyDictionary<string, string> roles = AssignCorpRoles(
+            currentAgentId, _team.ShipTypes, colonizingNeeded: DateTimeOffset.UtcNow >= _colonizeFullUntil);
+        var changes = new List<string>();
+        foreach ((string member, string role) in roles)
+        {
+            bool stale = !_team.RolePostedAt.TryGetValue(member, out DateTimeOffset postedAt) ||
+                         DateTimeOffset.UtcNow - postedAt > TimeSpan.FromMinutes(30);
+            if (_team.Roles.GetValueOrDefault(member) == role && !stale)
+            {
+                continue;
+            }
+            _team.Roles[member] = role;
+            _team.RolePostedAt[member] = DateTimeOffset.UtcNow;
+            await PostTeamAsync(currentAgentId, "role", $"{member}|{role}", cancellationToken).ConfigureAwait(false);
+            changes.Add($"{member} {role}");
+        }
+        if (changes.Count > 0 && agentStore is not null)
+        {
+            await agentStore.AppendJournalEntryAsync(currentAgentId,
+                new AgentJournalEntry(DateTimeOffset.UtcNow, "Ceo", "CEO roles: " + string.Join(", ", changes)), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Mass Colonise (user, 2026-11-26): "starships with transwarp using movement to colonize instead of transwarp".
+    // The Pack2 script TransWarps between FedSpace and home, fuelled from planet or port Fuel Ore, and leaves each
+    // planet when its production stops keeping pace with its colonists ("overfull": colonists / rate > production + 1).
+    // One member colonizes at a time (claimed on the corp bus); a run that ends almost at once means every planet is
+    // already at its productive limit.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static readonly TimeSpan MassColoniseMaximumRun = TimeSpan.FromMinutes(25);
+    private static readonly TimeSpan MassColoniseClaimLife = TimeSpan.FromMinutes(30);
+    private DateTimeOffset _massColoniseBlockedUntil;
+    private bool _massColoniseDeferredToMate;
+    private DateTimeOffset _nextMassColoniseSkipNoteAt;
+
+    public static bool CanMassColonise(GameSnapshot snapshot) =>
+        snapshot.Ship?.ShipType is { } type &&
+        (type.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) ||
+         type.Contains("Imperial StarShip", StringComparison.OrdinalIgnoreCase)) &&
+        snapshot.Alignment is >= 1_000 && // the script only TransWarps to FedSpace above 1,000 alignment
+        snapshot.HoldsTotal is >= 100;
+
+    private async Task<AutonomousTestActionResult?> TryRunMassColoniseAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int sector,
+        int home,
+        CancellationToken cancellationToken)
+    {
+        _massColoniseDeferredToMate = false;
+        string? skip =
+            !allowGameActions ? "game actions off" :
+            string.IsNullOrWhiteSpace(teamId) ? "no team" :
+            !_team.CaughtUp ? "corp bus not read yet" :
+            gameScriptRunner is null ? "no script runner" :
+            !RoleAllows(CorpTask.Colonize) ? $"role {_myRole}" :
+            situation.Snapshot is not { } skipSnapshot ? "no snapshot" :
+            !CanMassColonise(skipSnapshot)
+                ? $"ship cannot (type {skipSnapshot.Ship?.ShipType}, alignment {skipSnapshot.Alignment?.ToString() ?? "unknown"}, holds {skipSnapshot.HoldsTotal?.ToString() ?? "unknown"})" :
+            DateTimeOffset.UtcNow < _massColoniseBlockedUntil ? $"backing off until {_massColoniseBlockedUntil:HH:mm}" :
+            !IsCommandPromptEligible(situation) ? "not at a Command prompt" :
+            null;
+        if (skip is not null || situation.Snapshot is not { } snapshot)
+        {
+            // Say why once in a while: a silent skip left the hop-by-hop ferry running for an hour (2026-11-26).
+            if (skip is not null && allowGameActions && DateTimeOffset.UtcNow >= _nextMassColoniseSkipNoteAt && agentStore is not null)
+            {
+                _nextMassColoniseSkipNoteAt = DateTimeOffset.UtcNow.AddMinutes(15);
+                await agentStore.AppendJournalEntryAsync(currentAgentId,
+                    new AgentJournalEntry(DateTimeOffset.UtcNow, "Colonize", $"Mass Colonise skipped: {skip}."), cancellationToken).ConfigureAwait(false);
+            }
+            return null;
+        }
+        _massColoniseDeferredToMate = false;
+        if (_team.ColonizeClaim is { } claim &&
+            !string.Equals(claim.Agent, currentAgentId, StringComparison.OrdinalIgnoreCase) &&
+            DateTimeOffset.UtcNow - claim.At < MassColoniseClaimLife &&
+            // A claim from a member the CEO has since given other work no longer holds (observed 2026-11-26: a claim
+            // left by a member made earner kept the new colonizer on the hop-by-hop ferry for half an hour).
+            _team.Roles.GetValueOrDefault(claim.Agent) is null or RoleColonizer or RoleOps)
+        {
+            _massColoniseDeferredToMate = true; // a mate is colonizing; the old hop-by-hop ferry must not run beside it either
+            if (DateTimeOffset.UtcNow >= _nextMassColoniseSkipNoteAt && agentStore is not null)
+            {
+                _nextMassColoniseSkipNoteAt = DateTimeOffset.UtcNow.AddMinutes(15);
+                await agentStore.AppendJournalEntryAsync(currentAgentId,
+                    new AgentJournalEntry(DateTimeOffset.UtcNow, "Colonize", $"Mass Colonise left to {claim.Agent} (claimed {claim.At:HH:mm})."),
+                    cancellationToken).ConfigureAwait(false);
+            }
+            return null;
+        }
+        if (sessionState.WorldTradeModeStarted)
+        {
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        if (_team.ColonizeClaim is not { } ownClaim ||
+            !string.Equals(ownClaim.Agent, currentAgentId, StringComparison.OrdinalIgnoreCase) ||
+            DateTimeOffset.UtcNow - ownClaim.At >= MassColoniseClaimLife / 2)
+        {
+            _team.ColonizeClaim = (currentAgentId, DateTimeOffset.UtcNow);
+            await PostTeamAsync(currentAgentId, "colonize", currentAgentId, cancellationToken).ConfigureAwait(false);
+        }
+        if (await TryStockColonisingFuelAsync(currentAgentId, sessionState, situation, snapshot, sector, home, cancellationToken)
+                .ConfigureAwait(false) is { } fuelResult)
+        {
+            return fuelResult;
+        }
+        if (_fuelDepotStage != "None")
+        {
+            return null; // a fuel trip is under way
+        }
+        if (sector != home)
+        {
+            if (sessionState.Travel is { } trip && trip.Destination.Sector == home)
+            {
+                return null;
+            }
+            sessionState.Travel = null;
+            return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, home, "home",
+                "Mass Colonise runs from the home sector.", cancellationToken).ConfigureAwait(false);
+        }
+        // The script only TransWarps with a hold load of Fuel Ore on one planet (or the port): check the depot first.
+        if (gameScriptRunner is IAutonomousPlanetOperations depotPlanets &&
+            DateTimeOffset.UtcNow - _depotFuelSeenAt > TimeSpan.FromMinutes(2))
+        {
+            // The script takes fuel from any planet holding a hold load: the best-stocked farm counts (observed
+            // 2026-11-26: Farm 3 makes 9,774 Fuel Ore a day and held 11,772 while Farm 2 held 75).
+            _depotFuel = 0;
+            string richest = FuelDepotPlanetName;
+            foreach (string planetName in CitadelPlanetNames)
+            {
+                PlanetReport depot = await depotPlanets.LandOnPlanetAsync(currentAgentId, planetName, cancellationToken).ConfigureAwait(false);
+                await depotPlanets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                long fuel = depot.Row(PlanetProduct.FuelOre)?.PlanetAmount ?? 0;
+                if (fuel > _depotFuel)
+                {
+                    _depotFuel = fuel;
+                    richest = planetName;
+                }
+            }
+            _depotFuelSeenAt = DateTimeOffset.UtcNow;
+            if (_depotFuel < (snapshot.HoldsTotal ?? 160) * 2)
+            {
+                _fuelDepotStage = "Buy";
+                string stockNote = $"Mass Colonise needs Fuel Ore: the best-stocked farm ({richest}) holds {_depotFuel:N0}; stocking {FuelDepotPlanetName} from the nearest port that sells fuel.";
+                if (agentStore is not null)
+                {
+                    await agentStore.AppendJournalEntryAsync(currentAgentId,
+                        new AgentJournalEntry(DateTimeOffset.UtcNow, "Colonize", stockNote), cancellationToken).ConfigureAwait(false);
+                }
+                return RecordPlanetStep(currentAgentId, situation, "Fuel depot check", "LandOnPlanet", stockNote);
+            }
+        }
+
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        string note;
+        try
+        {
+            await gameScriptRunner.StartMassColoniseAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            statusStore?.SetActivity(currentAgentId, "Mass Colonise running (TransWarp colonist runs)", situation);
+            // The script drives the ship until every planet is overfull; nothing else may type meanwhile.
+            while (DateTimeOffset.UtcNow - startedAt < MassColoniseMaximumRun)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+                if (!await gameScriptRunner.IsMassColoniseRunningAsync(currentAgentId, cancellationToken).ConfigureAwait(false))
+                {
+                    break;
+                }
+            }
+            TimeSpan ran = DateTimeOffset.UtcNow - startedAt;
+            if (ran >= MassColoniseMaximumRun)
+            {
+                await gameScriptRunner.StopScriptByNameAsync(currentAgentId, MassColoniseScriptFileName, cancellationToken).ConfigureAwait(false);
+            }
+            // A quick end with fuel on hand means no planet takes more colonists (the script's "overfull" test); the
+            // depot was just checked above, so a fuel shortage cannot be mistaken for full planets any more (observed
+            // 2026-11-26: 75 and 100 Fuel Ore on the farms, the script quit in 5 s, and the member posted "full").
+            bool allFull = ran < TimeSpan.FromMinutes(3) && _depotFuel >= (snapshot.HoldsTotal ?? 160);
+            _depotFuelSeenAt = DateTimeOffset.MinValue; // the run burned fuel: look again next time
+            _massColoniseBlockedUntil = DateTimeOffset.UtcNow + (allFull ? TimeSpan.FromHours(6) : TimeSpan.FromMinutes(30));
+            if (allFull)
+            {
+                _colonizeFullUntil = DateTimeOffset.UtcNow.AddHours(6);
+                await PostTeamAsync(currentAgentId, "colonize-full", $"{currentAgentId}|verified", cancellationToken).ConfigureAwait(false);
+            }
+            note = allFull
+                ? $"Mass Colonise ended after {ran.TotalSeconds:0}s: every home planet is at its productive limit; next look in 6 hours."
+                : $"Mass Colonise ran {ran.TotalMinutes:0.0} min of TransWarp colonist runs{(ran >= MassColoniseMaximumRun ? " (stopped at the time limit)" : string.Empty)}.";
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _massColoniseBlockedUntil = DateTimeOffset.UtcNow.AddHours(1);
+            note = $"Mass Colonise could not run: {exception.Message}";
+        }
+        _team.ColonizeClaim = null;
+        if (agentStore is not null)
+        {
+            await agentStore.AppendJournalEntryAsync(currentAgentId,
+                new AgentJournalEntry(DateTimeOffset.UtcNow, "Colonize", note), cancellationToken).ConfigureAwait(false);
+        }
+        return RecordPlanetStep(currentAgentId, situation, "Mass Colonise", "MassColonise", note);
+    }
+
+    private const string MassColoniseScriptFileName = "2-masscolonise--twx30-scripts-pack2.ts";
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Fuel for colonizing (user, 2026-11-26): "SBB ports are the best to build home sectors so you can upgrade them and
+    // sell orgs/equipment and buy fuel ore for colonization, you can also use close ports to buy dump fuel ore". Mass
+    // Colonise TransWarps on Fuel Ore from a home planet; the home port (BBS) sells none and the farms made none, so
+    // the colonizer buys hold loads at the nearest port that sells Fuel Ore and leaves them on the depot planet. Once
+    // colonizing runs, the script fills each planet's cheapest group (Fuel Ore on the Mountainous farm), so home then
+    // makes its own fuel.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private const string FuelDepotPlanetName = TreasuryPlanetName;
+    private const int FuelDepotLoads = 6; // hold loads per stocking run
+    private static readonly Regex PortClassLine =
+        new(@"^\s*Ports\s*:\s*(?<name>[^,]+),\s*Class\s+(?<class>\d)\s*\((?<pattern>[BS]{3})\)", RegexOptions.Compiled);
+    private readonly Dictionary<int, string> _fuelPorts = [];
+    private string _fuelDepotStage = "None";
+    private int _fuelDepotLoadsLeft;
+    private int _fuelAboard;
+    private long _depotFuel;
+    private DateTimeOffset _depotFuelSeenAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _fuelDepotBlockedUntil;
+
+    /// <summary>Ports seen selling Fuel Ore (pattern S??) in this cycle's sector displays and holo scans.</summary>
+    private void RecordFuelPorts(GameSituationReport situation)
+    {
+        int? displayedSector = null;
+        foreach (ObservedGameText line in situation.RecentServerText)
+        {
+            if (SectorHeaderLine.Match(line.Text) is { Success: true } header &&
+                int.TryParse(header.Groups["sector"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int headerSector))
+            {
+                displayedSector = headerSector;
+                continue;
+            }
+            if (displayedSector is { } portSector &&
+                PortClassLine.Match(line.Text) is { Success: true } port &&
+                port.Groups["pattern"].Value[0] == 'S')
+            {
+                _fuelPorts[portSector] = port.Groups["name"].Value.Trim();
+            }
+        }
+    }
+
+    private async Task<AutonomousTestActionResult?> TryStockColonisingFuelAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        GameSnapshot snapshot,
+        int sector,
+        int home,
+        CancellationToken cancellationToken)
+    {
+        RecordFuelPorts(situation);
+        if (_fuelDepotStage == "None" ||
+            gameScriptRunner is not IAutonomousPlanetOperations planets ||
+            gameWorldProvider is null)
+        {
+            return null;
+        }
+        if (DateTimeOffset.UtcNow < _fuelDepotBlockedUntil)
+        {
+            _fuelDepotStage = "None";
+            return null;
+        }
+        if (_fuelDepotLoadsLeft <= 0 && _fuelDepotStage == "Buy")
+        {
+            _fuelDepotLoadsLeft = FuelDepotLoads;
+        }
+        try
+        {
+            switch (_fuelDepotStage)
+            {
+                case "Buy":
+                {
+                    // The nearest known Fuel Ore seller by route from home (Spanner III, SSB, one hop from home).
+                    int? best = null;
+                    int bestHops = int.MaxValue;
+                    foreach (int candidate in _fuelPorts.Keys)
+                    {
+                        IReadOnlyList<int> route = await gameWorldProvider.GetRouteAsync(home, candidate, cancellationToken).ConfigureAwait(false);
+                        if (route.Count >= 1 && route.Count - 1 < bestHops && route.Count - 1 <= 6)
+                        {
+                            best = candidate;
+                            bestHops = route.Count - 1;
+                        }
+                    }
+                    if (best is null && _home?.GateSector is > 0 and var gateSector)
+                    {
+                        // Nothing seen yet: the map's recorded port classes along the way out of the bubble.
+                        IReadOnlyList<int> outward = await gameWorldProvider.GetRouteAsync(home, gateSector, cancellationToken).ConfigureAwait(false);
+                        foreach (int candidate in outward)
+                        {
+                            if (await gameWorldProvider.GetPortClassAsync(candidate, cancellationToken).ConfigureAwait(false) is 3 or 4 or 5 or 7)
+                            {
+                                _fuelPorts[candidate] = $"port {candidate}";
+                                best = candidate;
+                                break;
+                            }
+                        }
+                    }
+                    if (best is not { } fuelPort)
+                    {
+                        _fuelDepotStage = "None";
+                        _fuelDepotBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
+                        _massColoniseBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
+                        return null; // no Fuel Ore seller seen near home yet; holo scans will find one
+                    }
+                    if (sector != fuelPort)
+                    {
+                        if (sessionState.Travel is { } trip && trip.Destination.Sector == fuelPort)
+                        {
+                            return null;
+                        }
+                        sessionState.Travel = null;
+                        return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, fuelPort,
+                            _fuelPorts[fuelPort], "Buy Fuel Ore for the TransWarp colonist runs.", cancellationToken).ConfigureAwait(false);
+                    }
+                    if (snapshot.HoldsEmpty is { } empty && snapshot.HoldsTotal is { } total && empty < total)
+                    {
+                        await planets.ClearCargoHoldsAsync(currentAgentId, jettisonRemainder: true, cancellationToken).ConfigureAwait(false);
+                    }
+                    _fuelAboard = await planets.BuyFuelOreAsync(currentAgentId, snapshot.HoldsTotal ?? 160, cancellationToken).ConfigureAwait(false);
+                    if (_fuelAboard <= 0)
+                    {
+                        _fuelPorts.Remove(fuelPort); // sold out (or not a seller after all): try the next one
+                        return AutonomousTestActionResult.StatusRefreshPending;
+                    }
+                    _fuelDepotStage = "Deliver";
+                    return RecordPlanetStep(currentAgentId, situation, "Bought Fuel Ore for colonizing", "BuyFuelOre",
+                        $"Bought {_fuelAboard:N0} Fuel Ore at {_fuelPorts[fuelPort]} (sector {fuelPort}) for the home depot.");
+                }
+                case "Deliver":
+                {
+                    if (sector != home)
+                    {
+                        if (sessionState.Travel is { } trip && trip.Destination.Sector == home)
+                        {
+                            return null;
+                        }
+                        sessionState.Travel = null;
+                        return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, home, "home",
+                            "Bring the Fuel Ore to the home depot planet.", cancellationToken).ConfigureAwait(false);
+                    }
+                    bool landed = false;
+                    string note;
+                    try
+                    {
+                        PlanetReport depot = await planets.LandOnPlanetAsync(currentAgentId, FuelDepotPlanetName, cancellationToken).ConfigureAwait(false);
+                        landed = true;
+                        int left = await planets.MovePlanetProductAsync(currentAgentId, PlanetProduct.FuelOre, take: false, _fuelAboard,
+                            cancellationToken).ConfigureAwait(false);
+                        _depotFuel = (depot.Row(PlanetProduct.FuelOre)?.PlanetAmount ?? 0) + Math.Max(0, left);
+                        _depotFuelSeenAt = DateTimeOffset.UtcNow;
+                        _fuelDepotLoadsLeft--;
+                        note = $"Left {left:N0} Fuel Ore on {FuelDepotPlanetName}: the depot now holds {_depotFuel:N0} ({_fuelDepotLoadsLeft} loads to go).";
+                    }
+                    finally
+                    {
+                        if (landed)
+                        {
+                            await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                        }
+                    }
+                    _fuelAboard = 0;
+                    _fuelDepotStage = _fuelDepotLoadsLeft > 0 ? "Buy" : "None";
+                    if (agentStore is not null)
+                    {
+                        await agentStore.AppendJournalEntryAsync(currentAgentId,
+                            new AgentJournalEntry(DateTimeOffset.UtcNow, "Colonize", note), cancellationToken).ConfigureAwait(false);
+                    }
+                    return RecordPlanetStep(currentAgentId, situation, "Stocked the fuel depot", "LeavePlanetProduct", note);
+                }
+                default:
+                    _fuelDepotStage = "None";
+                    return null;
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Fuel depot step {Stage} failed for agent {AgentId}.", _fuelDepotStage, currentAgentId);
+            _fuelDepotStage = "None";
+            _fuelDepotBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
+            if (agentStore is not null)
+            {
+                await agentStore.AppendJournalEntryAsync(currentAgentId,
+                    new AgentJournalEntry(DateTimeOffset.UtcNow, "Colonize", $"Fuel depot step failed: {exception.Message}"), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+    }
+
+    /// <summary>The corp's credits as this member knows them: the treasury's last seen balance plus its own cash.</summary>
+    private long CorpCreditsEstimate(long ownCredits) => (_lastTreasuryBalance ?? 0) + ownCredits;
+
+    /// <summary>The designated capture pilot is back in an Enterprise and has yet to buy its Soyuz.</summary>
+    private bool IsSavingForSoyuz(GameSnapshot snapshot) =>
+        !string.IsNullOrWhiteSpace(_team.SoyuzPilot) &&
+        string.Equals(_team.SoyuzPilot, agentId, StringComparison.OrdinalIgnoreCase) &&
+        snapshot.Ship?.ShipType?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) != true &&
+        snapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>
+    /// An under-armed Soyuz buys its fighters at a Class 0 port (Sol sold 43,171 in one visit, StarDock ~4,500) rather
+    /// than at StarDock, which pirates camp (observed 2026-11-26: Hovar Smith, 70,000 fighters, sat at StarDock while
+    /// the new 300-fighter Soyuz flew there to arm).
+    /// </summary>
+    private bool SoyuzArmsAtClassZero(GameSnapshot snapshot) =>
+        snapshot.Ship?.ShipType?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) == true &&
+        snapshot.Ship?.Fighters is < InterdictorHuntMinimumFighters &&
+        snapshot.SynchronizedCredits is >= ClassZeroMinimumCredits &&
+        _team.ClassZeroPorts.Count > 0;
 
     // The corp's interdictor ship (the Soyuz Destroyer) is its hunter.
     private bool IsInterdictorHunter(GameSnapshot snapshot) =>
@@ -2743,7 +4107,13 @@ public sealed class AutonomousTestWorker(
                 _bankMaximum = limit + (_bankBalance ?? 0);
             }
             long? balanceNow = await ReadBankBalanceAsync(currentAgentId, bank, cancellationToken).ConfigureAwait(false);
-            string summary = $"Deposited {deposit:N0} of {credits:N0} credits (keeping {BankWorkingCash:N0}); balance now {balanceNow?.ToString("N0", CultureInfo.InvariantCulture) ?? "?"}: " +
+            // Report what the bank took ("0 credits have been deposited in your account." when it is full), not what
+            // was asked for (observed: "Deposited 9,650,000" journaled for a full account that took nothing).
+            long accepted = LastBankNumber(reply, "have been deposited") ?? deposit;
+            string summary = (accepted == 0
+                    ? $"Bank account full: deposited nothing of {credits:N0} credits"
+                    : $"Deposited {accepted:N0} of {credits:N0} credits (keeping {BankWorkingCash:N0})") +
+                $"; balance now {balanceNow?.ToString("N0", CultureInfo.InvariantCulture) ?? "?"}: " +
                 string.Join(" | ", reply.TakeLast(6));
             if (agentStore is not null)
             {
@@ -3164,6 +4534,12 @@ public sealed class AutonomousTestWorker(
                 int reserve = string.Equals(planetName, TreasuryPlanetName, StringComparison.OrdinalIgnoreCase)
                     ? TreasuryPlanetDefence
                     : fighters < BareHullFighters ? BarePlanetFighterReserve : PlanetFighterReserve;
+                // An armed ship leaves the home-defense build-up alone; only a bare hull may dip into it.
+                if (fighters >= BareHullFighters)
+                {
+                    reserve = Math.Max(reserve,
+                        DefenseTargets(CorpCreditsEstimate(situation.Snapshot?.SynchronizedCredits ?? 0), CitadelPlanetNames.Length).PerPlanet);
+                }
                 int taken = await planets.TakePlanetFightersAsync(currentAgentId, reserve, cancellationToken)
                     .ConfigureAwait(false);
                 await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
@@ -3249,8 +4625,10 @@ public sealed class AutonomousTestWorker(
         if (!allowGameActions ||
             string.IsNullOrWhiteSpace(teamId) ||
             currentSector is not { } sector ||
-            // Only while StarDock is on its re-arm cooldown, i.e. right after StarDock sold what it had.
-            DateTimeOffset.UtcNow >= _outfitBlockedUntil ||
+            // Only while StarDock is on its re-arm cooldown, i.e. right after StarDock sold what it had; an under-armed
+            // Soyuz comes here first (see SoyuzArmsAtClassZero).
+            DateTimeOffset.UtcNow >= _outfitBlockedUntil &&
+            !(situation.Snapshot is { } soyuzSnapshot && (SoyuzArmsAtClassZero(soyuzSnapshot) || DefenseArmsAtClassZero(soyuzSnapshot))) ||
             situation.Snapshot is not { SynchronizedCredits: { } credits } snapshot ||
             credits < ClassZeroMinimumCredits ||
             GameplayRewardCalculator.IsEscapePod(snapshot) ||
@@ -3272,6 +4650,8 @@ public sealed class AutonomousTestWorker(
             .Where(candidate => !_classZeroVisitedAt.TryGetValue(candidate, out DateTimeOffset visited) ||
                                 DateTimeOffset.UtcNow - visited >= ClassZeroRevisitAfter)
             .OrderBy(candidate => candidate == sector ? 0 : 1)
+            // Sol (sector 1) protects a good player even as a veteran: arm there first.
+            .ThenBy(candidate => FedSpaceProtects(snapshot, candidate) ? 0 : 1)
             .Select(candidate => (int?)candidate)
             .FirstOrDefault();
         if (portSector is not { } target)
@@ -3287,10 +4667,16 @@ public sealed class AutonomousTestWorker(
         }
         if (sector != target)
         {
+            bool soyuzArming = SoyuzArmsAtClassZero(snapshot);
+            if (soyuzArming && sessionState.Travel is { } otherTrip && otherTrip.Destination.Sector != target)
+            {
+                sessionState.Travel = null; // An unarmed Soyuz's other trips wait until it has fighters.
+            }
             return sessionState.Travel is null
                 ? await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, target,
-                    _team.ClassZeroPorts[target], "Re-arm at a Class 0 port: StarDock is out of fighters.", cancellationToken)
-                    .ConfigureAwait(false)
+                    _team.ClassZeroPorts[target],
+                    soyuzArming ? "Arm the new Soyuz at a Class 0 port before any StarDock visit." : "Re-arm at a Class 0 port: StarDock is out of fighters.",
+                    cancellationToken).ConfigureAwait(false)
                 : null;
         }
 
@@ -3305,6 +4691,18 @@ public sealed class AutonomousTestWorker(
         await SaveShipUpgradeAsync(currentAgentId, cancellationToken, text).ConfigureAwait(false);
         return RecordPlanetStep(currentAgentId, situation, "Re-armed at a Class 0 port", "BuyDefenses", text);
     }
+
+    /// <summary>
+    /// The home-defense loop of an assigned ops or earner member (user, 2026-11-26: the CEO "can transwarp to fedspace
+    /// so it can also convert cash reserves into fighters and shields"): an Enterprise below the unload threshold with
+    /// cash to spend buys at a Class 0 port (Sol first: it protects a good veteran) instead of the pirate-camped StarDock.
+    /// </summary>
+    private bool DefenseArmsAtClassZero(GameSnapshot snapshot) =>
+        _myRole is RoleOps or RoleEarner &&
+        snapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true &&
+        snapshot.Ship?.Fighters is < DefenseUnloadFighters &&
+        snapshot.SynchronizedCredits is >= DefenseCashFloor &&
+        _defenseStage == "None";
 
     private static readonly Regex CitadelMissingProductLine = new(
         @"You need (?<n>[\d,]+) units of (?<product>Fuel Ore|Organics|Equipment)",
@@ -3395,7 +4793,13 @@ public sealed class AutonomousTestWorker(
             situation.Snapshot is not { SynchronizedCredits: { } credits } snapshot ||
             GameplayRewardCalculator.IsEscapePod(snapshot) ||
             credits < PortUpgradeMinimumCredits ||
-            DateTimeOffset.UtcNow < _portUpgradeBlockedUntil)
+            DateTimeOffset.UtcNow < _portUpgradeBlockedUntil ||
+            // Not before the corp bus has been read: it lists the products mates already found maxed (observed
+            // 2026-11-26: two members re-probed a maxed port within a minute of a restart).
+            !_team.CaughtUp ||
+            // The capture pilot without its Soyuz saves for the hull first (observed 2026-11-26: 300k of its 1.06M
+            // went into a port upgrade while it needed 3M for the Soyuz).
+            IsSavingForSoyuz(snapshot) && credits < PortUpgradeMinimumCredits + SoyuzPilotMinimumCredits)
         {
             return null;
         }
@@ -3471,7 +4875,9 @@ public sealed class AutonomousTestWorker(
                 await agentStore.AppendJournalEntryAsync(currentAgentId,
                     new AgentJournalEntry(DateTimeOffset.UtcNow, "PortUpgrade", summary), cancellationToken).ConfigureAwait(false);
             }
-            await PostTeamAsync(currentAgentId, "port", $"{portSector}|{pattern}|{productName}|{upgrade.UnitsInvested}", cancellationToken)
+            bool productMaxed = _portProductsMaxed.Contains((portSector, product));
+            await PostTeamAsync(currentAgentId, "port",
+                    $"{portSector}|{pattern}|{productName}|{upgrade.UnitsInvested}" + (productMaxed ? "|maxed" : string.Empty), cancellationToken)
                 .ConfigureAwait(false);
             return RecordPlanetStep(currentAgentId, situation, "Home port upgraded", "UpgradePort", summary);
         }
@@ -3514,6 +4920,7 @@ public sealed class AutonomousTestWorker(
             .Where(threat => DateTimeOffset.UtcNow - threat.Value.At < TimeSpan.FromMinutes(10) &&
                              threat.Key != sector &&
                              threat.Key > 10 &&
+                             threat.Key != _lastKnownStarDockSector && // FedSpace: no hunting there (user, 2026-11-26)
                              !_team.AvoidSectors.Contains(threat.Key) &&
                              !(_huntedSectors.TryGetValue(threat.Key, out DateTimeOffset huntedAt) &&
                                DateTimeOffset.UtcNow - huntedAt < TimeSpan.FromMinutes(15)) &&
@@ -4150,6 +5557,18 @@ public sealed class AutonomousTestWorker(
                 return RecordPlanetStep(currentAgentId, situation, "Genesis torpedo launched", "LaunchGenesisTorpedo", launched);
             }
 
+            // A ship that can land and TransWarp colonizes with the Pack2 Mass Colonise script, which fuels its jumps
+            // from planet or port Fuel Ore and stops at each planet's productive limit (user, 2026-11-26).
+            if (await TryRunMassColoniseAsync(currentAgentId, sessionState, situation, sector, home.HomeSector, cancellationToken)
+                    .ConfigureAwait(false) is { } massColoniseResult)
+            {
+                return massColoniseResult;
+            }
+            if (_massColoniseDeferredToMate)
+            {
+                return null; // a mate's Mass Colonise run covers the farms; no ferry beside it
+            }
+
             // Colonizing needs room for colonists (TransWarp fuel may share the holds); trading sells other cargo
             // without buying more until there is room.
             // Full holds at Terra are most likely colonists already aboard (a take whose confirmation was missed):
@@ -4391,6 +5810,8 @@ public sealed class AutonomousTestWorker(
         public Dictionary<int, string> ClassZeroPorts { get; } = new() { [1] = "Sol" };
         public bool Loaded { get; set; }
         public long LastMessageId { get; set; }
+        /// <summary>True once the whole bus history has been read at least once.</summary>
+        public bool CaughtUp { get; set; }
         public bool HelloSent { get; set; }
         public Dictionary<string, string> Members { get; } = new(StringComparer.OrdinalIgnoreCase);
         public DateTimeOffset? FirstHelloAt { get; set; }
@@ -4425,6 +5846,13 @@ public sealed class AutonomousTestWorker(
         public bool PodStuck { get; set; }
         public DateTimeOffset UpkeepPausedUntil { get; set; }
         public Dictionary<string, (string Donor, DateTimeOffset At)> Claims { get; } = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Latest ship type per member ("ship" posts), for the CEO's role assignment.</summary>
+        public Dictionary<string, string> ShipTypes { get; } = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Roles the CEO assigned ("role" posts) and when each was last posted.</summary>
+        public Dictionary<string, string> Roles { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, DateTimeOffset> RolePostedAt { get; } = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>The member running Mass Colonise (one at a time), from its "colonize" post.</summary>
+        public (string Agent, DateTimeOffset At)? ColonizeClaim { get; set; }
         public string? OwnTraderName { get; set; }
         public int? HomeGate { get; set; }
         public int LeaveAttempts { get; set; }
@@ -4853,6 +6281,8 @@ public sealed class AutonomousTestWorker(
             $"Gave {amount:N0} credits to {recipient}: " + string.Join(" | ", given.TakeLast(4)));
     }
 
+    private const int TeamMessageBatchSize = 500; // SqliteAgentTeamStore.GetMessagesAsync's LIMIT
+
     private async Task<AutonomousTestActionResult?> TryRunTeamCorporationAsync(
         string currentAgentId,
         GameSituationReport situation,
@@ -4872,9 +6302,20 @@ public sealed class AutonomousTestWorker(
         _team.NextCheckAt = DateTimeOffset.UtcNow.AddSeconds(15);
         await LoadTeamAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
 
-        // Read the channel: everything since the last message seen (the whole history on the first pass).
-        foreach (AgentTeamMessage message in await teamStore.GetMessagesAsync(teamId, _team.LastMessageId, cancellationToken)
-                     .ConfigureAwait(false))
+        // Read the channel: everything since the last message seen (the whole history on the first pass). The store
+        // returns at most 500 per call, so keep reading until caught up (observed 2026-11-26: with 1,700 messages a
+        // restarted member needed a minute of passes, and claimed the Soyuz before reading that a mate flew it).
+        IReadOnlyList<AgentTeamMessage> batch;
+        var unread = new List<AgentTeamMessage>();
+        do
+        {
+            batch = await teamStore.GetMessagesAsync(teamId, unread.Count > 0 ? unread[^1].Id : _team.LastMessageId, cancellationToken)
+                .ConfigureAwait(false);
+            unread.AddRange(batch);
+        }
+        while (batch.Count >= TeamMessageBatchSize);
+        _team.CaughtUp = true;
+        foreach (AgentTeamMessage message in unread)
         {
             _team.LastMessageId = message.Id;
             switch (message.Kind)
@@ -4939,6 +6380,70 @@ public sealed class AutonomousTestWorker(
                         {
                             _team.NeedSectors[needParts[0]] = podSector;
                         }
+                    }
+                    break;
+                case "colonize":
+                    _team.ColonizeClaim = (message.Body.Trim(), message.SentAt);
+                    break;
+                case "colonize-full":
+                    // Every home planet is at its productive limit: the CEO stops assigning a colonizer for a while.
+                    // Only a run made with fuel on hand counts ("|verified"); earlier posts mistook a fuel shortage.
+                    if (message.Body.EndsWith("|verified", StringComparison.Ordinal) &&
+                        DateTimeOffset.UtcNow - message.SentAt < TimeSpan.FromHours(6))
+                    {
+                        _colonizeFullUntil = message.SentAt.AddHours(6);
+                    }
+                    break;
+                case "ship":
+                    if (message.Body.Split('|') is [var reportedType, ..] && reportedType.Length > 0)
+                    {
+                        _team.ShipTypes[message.FromAgentId] = reportedType;
+                    }
+                    break;
+                case "role":
+                    // The leader is elected only after this replay (observed 2026-11-26: a restarted member dropped
+                    // every role message, ran with no role and so did everything); hold them until it is known.
+                    _pendingRoles.Add(message);
+                    break;
+                case "defense":
+                    // Mates' deployments: "home sector now N", "gate sector X now holds N".
+                    if (Regex.Match(message.Body, @"home sector now (?<n>[\d,]+)") is { Success: true } homeCount &&
+                        int.TryParse(homeCount.Groups["n"].Value.Replace(",", string.Empty), NumberStyles.None, CultureInfo.InvariantCulture, out int homeFighters))
+                    {
+                        _knownHomeSectorFighters = Math.Max(_knownHomeSectorFighters ?? 0, homeFighters);
+                    }
+                    if (Regex.Match(message.Body, @"gate sector \d+ now holds (?<n>[\d,]+)") is { Success: true } gateCount &&
+                        int.TryParse(gateCount.Groups["n"].Value.Replace(",", string.Empty), NumberStyles.None, CultureInfo.InvariantCulture, out int gateFighters))
+                    {
+                        _knownGateFighters = Math.Max(_knownGateFighters ?? 0, gateFighters);
+                    }
+                    break;
+                case "citadel":
+                case "treasury":
+                    // "... Citadel treasury contains N credits ..." / "... the Treasury has N": every member learns the
+                    // corp's reserve, which sizes the home defense (observed 2026-11-26: a member that had never seen
+                    // the treasury itself sized it from its own 9M and stopped at the 10,000 minimums).
+                    // Bus posts are cut at 400 characters: a number running to the very end may be truncated.
+                    if (TreasuryBalanceLine.Matches(message.Body).LastOrDefault(match => match.Index + match.Length < message.Body.TrimEnd().Length)
+                            is { } balanceMatch &&
+                        long.TryParse(balanceMatch.Groups["n"].Value.Replace(",", string.Empty), NumberStyles.None,
+                            CultureInfo.InvariantCulture, out long sharedTreasury))
+                    {
+                        _lastTreasuryBalance = sharedTreasury;
+                    }
+                    break;
+                case "port":
+                    // "sector|pattern|product|units": a mate found nothing left to invest in that product. Skip it too
+                    // (observed 2026-11-26: three members probed port 22199's maxed Equipment within the hour, and
+                    // every restart forgot the in-memory list; the bus is replayed at login, so this persists).
+                    string[] portParts = message.Body.Split('|');
+                    // A fifth "maxed" field: the poster filled the product to its maximum (e.g. "57" of max 57).
+                    if (portParts.Length >= 4 &&
+                        (portParts[3].Trim() == "0" || portParts.Length >= 5 && portParts[4].Trim() == "maxed") &&
+                        int.TryParse(portParts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int maxedSector) &&
+                        portParts[2].Trim() switch { "Fuel Ore" => 1, "Organics" => 2, "Equipment" => 3, _ => 0 } is > 0 and var maxedProduct)
+                    {
+                        _portProductsMaxed.Add((maxedSector, maxedProduct));
                     }
                     break;
                 case "funded":
@@ -5047,6 +6552,7 @@ public sealed class AutonomousTestWorker(
             statusStore?.SetActivity(currentAgentId, $"Team: {_team.Members.Count}/{TeamSize} members signed on; waiting to elect a leader", situation);
             return null;
         }
+        ApplyPendingRoles();
         if (!_team.VoteSent)
         {
             _team.VoteSent = true;
@@ -6137,10 +7643,13 @@ public sealed class AutonomousTestWorker(
             !savingForEnterprise;
         // A bare hull re-arms whatever the upgrade stage (observed: a freshly bought Enterprise, 0 fighters and 0
         // shields, left StarDock to trade because the upgrade flow was still mid-stage).
+        // The capture pilot without its Soyuz re-arms only with what is left above the Soyuz money (see the budget).
+        bool soyuzMoneyHeld = IsSavingForSoyuz(snapshot);
         if ((bare || _shipUpgrade.Stage == "None" && topUp) &&
+            !SoyuzArmsAtClassZero(snapshot) &&
             DateTimeOffset.UtcNow >= _outfitBlockedUntil &&
             !GameplayRewardCalculator.IsEscapePod(snapshot) &&
-            credits >= OutfitMinimumCredits)
+            credits >= OutfitMinimumCredits + (soyuzMoneyHeld ? SoyuzPilotMinimumCredits : 0))
         {
             if (sector != dock)
             {
@@ -6160,6 +7669,12 @@ public sealed class AutonomousTestWorker(
                     // only 40% spent per StarDock visit (780k aboard, 400k budget).
                     ? credits - OutfitRichReserve
                     : Math.Min(credits - OutfitRichReserve, Math.Max(OutfitRichMaximumSpend, credits / 3));
+            // The designated capture pilot without its Soyuz keeps the hull's price back (observed 2026-11-26: a re-arm
+            // spent 9.69M of 9.84M and the Soyuz purchase right after failed with 102k aboard).
+            if (soyuzMoneyHeld)
+            {
+                outfitBudget = Math.Min(outfitBudget, credits - SoyuzPilotMinimumCredits);
+            }
             // A bare hull buys fighters and shields only; holds come once it can defend itself (observed: a fresh
             // Enterprise spent most of 473k on cargo holds and left with 1,256 fighters and 109 shields).
             // Holds only once the ship can defend itself (observed: an Enterprise at 264 shields budgeted 40% for holds it
@@ -6186,12 +7701,18 @@ public sealed class AutonomousTestWorker(
             switch (_shipUpgrade.Stage)
             {
                 case "None":
-                    // One corp member, the fully armed earner, buys the capture ship and keeps its Enterprise.
+                    // One corp member, the fully armed earner, buys the capture ship and keeps its Enterprise. The
+                    // designated pilot replaces a lost Soyuz without being the richest or fully armed: the Soyuz is
+                    // armed afterwards from the farms and class 0 ports (observed 2026-11-26: the pilot, back in its
+                    // spare Enterprise with 10M from the treasury, was never the richest member, so no Soyuz).
+                    bool designatedPilot = string.Equals(_team.SoyuzPilot, currentAgentId, StringComparison.OrdinalIgnoreCase);
                     bool soyuzPilot = _shipUpgrade.Commissioned &&
                         !string.IsNullOrWhiteSpace(teamId) &&
+                        // Only after the corp bus is read: it names the pilot (observed 2026-11-26: a member claimed
+                        // the Soyuz seconds after a restart, before learning a mate had flown it since midnight).
+                        _team.CaughtUp &&
                         snapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true &&
-                        snapshot.Ship?.Fighters is >= 50_000 &&
-                        _corpEarner &&
+                        (designatedPilot || snapshot.Ship?.Fighters is >= 50_000 && _corpEarner) &&
                         credits >= SoyuzPilotMinimumCredits &&
                         (_team.SoyuzPilot is null ||
                          string.Equals(_team.SoyuzPilot, currentAgentId, StringComparison.OrdinalIgnoreCase));
@@ -6241,13 +7762,13 @@ public sealed class AutonomousTestWorker(
                     {
                         _shipUpgrade.BlockedUntil = DateTimeOffset.UtcNow.AddHours(1);
                         await SaveShipUpgradeAsync(currentAgentId, cancellationToken,
-                            "Imperial StarShip purchase did not go through: " + purchaseText).ConfigureAwait(false);
+                            $"{_shipUpgrade.TargetShipType ?? "Ship"} purchase did not go through: " + purchaseText).ConfigureAwait(false);
                         return RecordPlanetStep(currentAgentId, situation, "Imperial purchase refused", "BuyImperialStarShip", purchaseText);
                     }
 
                     _shipUpgrade.Stage = "Purchased";
                     await SaveShipUpgradeAsync(currentAgentId, cancellationToken,
-                        $"Bought an Imperial StarShip without trading in '{_shipUpgrade.OldShipName}': {purchaseText}").ConfigureAwait(false);
+                        $"Bought a {_shipUpgrade.TargetShipType} without trading in '{_shipUpgrade.OldShipName}': {purchaseText}").ConfigureAwait(false);
                     return RecordPlanetStep(currentAgentId, situation, "Imperial StarShip bought", "BuyImperialStarShip", purchaseText);
 
                 case "Purchased":
@@ -6280,6 +7801,12 @@ public sealed class AutonomousTestWorker(
 
                 case "Boarded":
                     if (gameScriptRunner is not { } refurbRunner)
+                    {
+                        return null;
+                    }
+                    // A new Soyuz arms at a Class 0 port before the StarDock outfit and tow (observed 2026-11-26: the
+                    // 300-fighter Soyuz headed for a StarDock where a 70,000-fighter Maquis pirate was camped).
+                    if (SoyuzArmsAtClassZero(snapshot))
                     {
                         return null;
                     }
@@ -6446,7 +7973,25 @@ public sealed class AutonomousTestWorker(
 
                 case "Retow":
                     // Tow the FlagShip from wherever it is (it must share the sector to be towed).
+                    if (DateTimeOffset.UtcNow < _retowBlockedUntil)
+                    {
+                        return null;
+                    }
                     int flagShipSector = _shipUpgrade.RecoverySector ?? 0;
+                    if (flagShipSector <= 0 && gameScriptRunner is IAutonomousPlanetOperations finder)
+                    {
+                        // Unknown (observed 2026-11-26: a tow dropped on a restart left no recovery sector, and the
+                        // retow ran at home forever). The transporter's ship scan lists every corp ship's sector.
+                        IReadOnlyList<string> scan = await TransportToShipAsync(finder, currentAgentId, "(no ship by this name)", cancellationToken)
+                            .ConfigureAwait(false);
+                        flagShipSector = FindOwnedShipSector(scan, _shipUpgrade.OldShipName, _shipUpgrade.OldShipType) ?? 0;
+                        if (flagShipSector > 0)
+                        {
+                            _shipUpgrade.RecoverySector = flagShipSector;
+                            await SaveShipUpgradeAsync(currentAgentId, cancellationToken,
+                                $"Found the FlagShip '{_shipUpgrade.OldShipName}' in sector {flagShipSector}.").ConfigureAwait(false);
+                        }
+                    }
                     if (flagShipSector > 0 && sector != flagShipSector)
                     {
                         return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, flagShipSector,
@@ -6455,6 +8000,14 @@ public sealed class AutonomousTestWorker(
                     IReadOnlyList<string> retow = await shipyard
                         .TowOwnedShipAsync(currentAgentId, _shipUpgrade.OldShipType, cancellationToken)
                         .ConfigureAwait(false);
+                    if (!retow.Any(line => line.Contains("Tractor Beam", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        // Not here (or not towable): look again later rather than flip to "towed" and loop at home.
+                        _retowBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(10);
+                        _shipUpgrade.RecoverySector = null;
+                        return RecordPlanetStep(currentAgentId, situation, "FlagShip not found to tow", "TowOldShip",
+                            "No towable FlagShip in this sector: " + string.Join(" | ", retow.TakeLast(4)));
+                    }
                     _shipUpgrade.Stage = "TowingDone";
                     await SaveShipUpgradeAsync(currentAgentId, cancellationToken, "FlagShip under tow again: " + string.Join(" | ", retow.TakeLast(6)))
                         .ConfigureAwait(false);
@@ -7201,6 +8754,7 @@ public sealed class AutonomousTestWorker(
                     boardSnapshot.CurrentSector, boardSnapshot.Turns, boardCredits, "Status"),
                 cancellationToken).ConfigureAwait(false);
             await ShareClassZeroPortsAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false);
+            RecordFuelPorts(situation);
             // The corp's earner (the richest fully armed Enterprise) keeps World Trading (~10M an hour) instead of
             // ferrying colonists, which the others do (observed: it ran Terra trips for an hour, flat at 3.7M).
             IReadOnlyList<AgentTeamStatus> earnerBoard = await teamStore.GetRecentTeamMembersAsync(
@@ -8983,10 +10537,31 @@ public sealed class AutonomousTestWorker(
             }
         }
 
-        if (await TryRunHunterPlanetErrandAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+        await PostShipReportAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false);
+        await RunCeoCoordinationAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+
+        if (RoleAllows(CorpTask.Hunt) && await TryRunHunterPlanetErrandAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
                 .ConfigureAwait(false) is { } errandResult)
         {
             return errandResult;
+        }
+
+        if (await TryBoardSpareCorpShipAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+                .ConfigureAwait(false) is { } spareResult)
+        {
+            return spareResult;
+        }
+
+        if (await TryRunCeoMaintenanceAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+                .ConfigureAwait(false) is { } ceoResult)
+        {
+            return ceoResult;
+        }
+
+        if (RoleAllows(CorpTask.Defense) && await TryRunHomeDefenseAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+                .ConfigureAwait(false) is { } defenseResult)
+        {
+            return defenseResult;
         }
 
         if (await TryRunTeamCorporationAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false) is { } teamResult)
@@ -9000,19 +10575,19 @@ public sealed class AutonomousTestWorker(
             return surveyResult;
         }
 
-        if (await TryHuntVillainAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+        if (RoleAllows(CorpTask.Hunt) && await TryHuntVillainAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
                 .ConfigureAwait(false) is { } huntResult)
         {
             return huntResult;
         }
 
-        if (await TryWorkHomeCitadelAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+        if (RoleAllows(CorpTask.Citadel) && await TryWorkHomeCitadelAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
                 .ConfigureAwait(false) is { } citadelResult)
         {
             return citadelResult;
         }
 
-        if (await TryCollectHomeFightersAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+        if (RoleAllows(CorpTask.CollectFighters) && await TryCollectHomeFightersAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
                 .ConfigureAwait(false) is { } fighterResult)
         {
             return fighterResult;
@@ -9024,7 +10599,7 @@ public sealed class AutonomousTestWorker(
             return treasuryResult;
         }
 
-        if (await TryUpgradeHomePortAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+        if (RoleAllows(CorpTask.PortUpgrade) && await TryUpgradeHomePortAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
                 .ConfigureAwait(false) is { } portResult)
         {
             return portResult;
@@ -9161,7 +10736,7 @@ public sealed class AutonomousTestWorker(
             return classZeroResult;
         }
 
-        if (await TryRunPlanetRoutineAsync(
+        if (RoleAllows(CorpTask.Colonize) && await TryRunPlanetRoutineAsync(
                 currentAgentId,
                 sessionState,
                 situation,
@@ -9175,8 +10750,12 @@ public sealed class AutonomousTestWorker(
 
         // Maxed ship with credits to spare: World Trade at StarDock is the earning routine. Without this the agent
         // idled away from StarDock (nearby pairs guarded, nothing to refurb) asking the Pilot for moves it rejected.
+        // An under-armed Soyuz arms at a Class 0 port first; neither StarDock trip below may pull it to a pirate-camped
+        // StarDock (observed 2026-11-26: the refurb trip sent the 0-fighter Soyuz there twice).
+        bool soyuzArmingElsewhere = situation.Snapshot is { } armingSnapshot && SoyuzArmsAtClassZero(armingSnapshot);
         if (movementEnabled &&
             sessionState.Travel is null &&
+            !soyuzArmingElsewhere &&
             (IsRefurbBudgetIdle(sessionState) || IsNearlyMaxedForRefurb(situation.Snapshot)) &&
             !sessionState.WorldTradeModeStarted &&
             gameScriptRunner is not null &&
@@ -9206,6 +10785,7 @@ public sealed class AutonomousTestWorker(
         // adjacent hop per cycle without consulting the Pilot model, and hands control back on arrival or interruption.
         if (movementEnabled &&
             sessionState.Travel is null &&
+            !soyuzArmingElsewhere &&
             (sessionState.RefurbRoutineCompletedAt is not { } refurbDoneAt ||
              DateTimeOffset.UtcNow - refurbDoneAt >= RefurbRoutineCooldown) &&
             gameWorldProvider is not null &&
@@ -10246,6 +11826,12 @@ public sealed class AutonomousTestWorker(
                     situation);
                 return AutonomousTestActionResult.Handled;
             }
+            if (!RoleAllows(CorpTask.WorldTrade))
+            {
+                // The CEO gave this member another role (operations center, hunter, colonizer).
+                statusStore?.SetActivity(currentAgentId, $"World Trade deferred: corp role is {_myRole}", situation);
+                return AutonomousTestActionResult.Handled;
+            }
             if (!allowGameActions || gameWorldProvider is null || gameScriptRunner is null)
             {
                 throw new InvalidOperationException(
@@ -10300,9 +11886,23 @@ public sealed class AutonomousTestWorker(
                 // Off for other work (user guidance): World Trade is not hunting.
                 await SwitchInterdictorAsync(currentAgentId, interdictorSnapshot, on: false, cancellationToken).ConfigureAwait(false);
             }
-            await gameScriptRunner.StartWorldTradeModeAsync(
-                currentAgentId,
-                cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await gameScriptRunner.StartWorldTradeModeAsync(
+                    currentAgentId,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException exception) when (
+                exception.Message.Contains("fresh synchronized ship status", StringComparison.OrdinalIgnoreCase))
+            {
+                // MTC wants a ship status under 30 seconds old; a long decision cycle outlives it, and retrying on the
+                // same stale status failed every cycle (observed: 27 refusals in ten minutes for one Enterprise).
+                // Refresh the status now; the next cycle starts World Trade on it.
+                await commandSender.SendAsync(currentAgentId, new GameCommandRequest(GameCommand.RequestShipInformation), cancellationToken)
+                    .ConfigureAwait(false);
+                statusStore?.SetActivity(currentAgentId, "Refreshing ship status before starting World Trade", situation);
+                return AutonomousTestActionResult.StatusRefreshSent;
+            }
             sessionState.LastWorldTradeAttemptSector = worldTradeCurrentSector;
             sessionState.WorldTradeModeStarted = true;
             sessionState.ActiveScriptObjective = activeObjective;
@@ -11672,6 +13272,72 @@ public sealed class AutonomousTestWorker(
                 snapshot.HoloScannerInstalled is false,
             _ => false
         };
+
+    /// <summary>
+    /// The prompt line as shown: MTC classifies the surface ("Password") and passes the line in "promptText" metadata
+    /// (observed 2026-11-26: the classified surface alone made both login echo guards blind).
+    /// </summary>
+    private static string? RawPromptText(ProxyGameEvent gameEvent) =>
+        gameEvent.Metadata is { } metadata && metadata.TryGetValue("promptText", out string? text) && !string.IsNullOrEmpty(text)
+            ? text
+            : gameEvent.PromptSurface;
+
+    private DateTimeOffset _retowBlockedUntil;
+    private static readonly Regex ShipScanRow = new(@"^\s*\d+\s+(?<sector>\d+)\s+(?<rest>.+)$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// The sector of an owned ship in a transporter "Available Ship Scan" ("   5  1617 Galileo   Corp  55T  3T  12
+    /// Enterprise StarShip"), matched by name and type (names repeat: a HoloShip and an Enterprise were both "Galileo").
+    /// </summary>
+    public static int? FindOwnedShipSector(IEnumerable<string> scanLines, string? shipName, string? shipType)
+    {
+        foreach (string line in scanLines)
+        {
+            Match row = ShipScanRow.Match(line);
+            if (!row.Success)
+            {
+                continue;
+            }
+            string rest = row.Groups["rest"].Value;
+            if ((string.IsNullOrEmpty(shipName) || rest.Contains(shipName, StringComparison.OrdinalIgnoreCase)) &&
+                (string.IsNullOrEmpty(shipType) || rest.Contains(shipType, StringComparison.OrdinalIgnoreCase)) &&
+                int.TryParse(row.Groups["sector"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int sector))
+            {
+                return sector;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>True for a password prompt line that already shows the masked typed password ("Password? ****").</summary>
+    public static bool IsMaskedPasswordEcho(string? rawPrompt)
+    {
+        if (string.IsNullOrEmpty(rawPrompt))
+        {
+            return false;
+        }
+        int question = rawPrompt.LastIndexOf('?');
+        return question >= 0 && rawPrompt[(question + 1)..].Trim() is { Length: > 0 } typed && typed.All(character => character == '*');
+    }
+
+    /// <summary>
+    /// True when the BBS name prompt's echo ("Please enter your name (ENTER for none): XSolis...") holds typed text
+    /// that is not the saved login name or a prefix of it while it is being typed.
+    /// </summary>
+    public static bool IsCorruptedLoginNameEcho(string? rawPrompt, string loginName)
+    {
+        if (string.IsNullOrEmpty(rawPrompt) || string.IsNullOrEmpty(loginName))
+        {
+            return false;
+        }
+        int colon = rawPrompt.LastIndexOf(':');
+        if (colon < 0)
+        {
+            return false;
+        }
+        string typed = rawPrompt[(colon + 1)..].Trim();
+        return typed.Length > 0 && !loginName.StartsWith(typed, StringComparison.OrdinalIgnoreCase);
+    }
 
     private static bool IsEscapePodOrSingleHoldShip(GameSnapshot? snapshot) =>
         snapshot?.HoldsTotal is <= 1 ||

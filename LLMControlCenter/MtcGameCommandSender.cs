@@ -27,6 +27,7 @@ internal sealed class MtcGameCommandSender(
     bool commandsApproved,
     Func<string, Task<MtcRpcActionResult>>? runDockShopperScript = null,
     Func<Task<bool>>? isDockShopperRunning = null,
+    Func<Task<bool>>? isMassColoniseRunning = null,
     Func<string, Task<MtcRpcActionResult>>? stopScriptByName = null,
     Func<IReadOnlyList<MtcServerPrompt>>? getRecentServerLines = null,
     Func<GameScriptInputPrompt?>? getCurrentScriptInputPrompt = null,
@@ -2627,6 +2628,39 @@ internal sealed class MtcGameCommandSender(
             "MTC did not observe the TradeWars Command prompt after closing the Refurb menu.");
     }
 
+    public async Task StartMassColoniseAsync(string currentAgentId, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(currentAgentId);
+        EnsureAtCommandPromptFor("Mass Colonise");
+        if (Volatile.Read(ref _commandsApproved) == 0)
+        {
+            throw new UnauthorizedAccessException("Mass Colonise is disabled until MTC action approval is enabled.");
+        }
+        MtcRpcActionResult result = await runWorldTradeScript("planet-citadel/2-masscolonise--twx30-scripts-pack2.ts")
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (!result.Success)
+        {
+            throw new InvalidOperationException($"MTC rejected Mass Colonise: {result.Message}");
+        }
+    }
+
+    public async Task StopScriptByNameAsync(string currentAgentId, string scriptFileName, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(currentAgentId);
+        if (stopScriptByName is not null)
+        {
+            await stopScriptByName(scriptFileName).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    public async Task<bool> IsMassColoniseRunningAsync(string currentAgentId, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(currentAgentId);
+        return isMassColoniseRunning is not null &&
+               await isMassColoniseRunning().WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<bool> IsWorldTradeModeRunningAsync(
         string currentAgentId,
         CancellationToken cancellationToken = default)
@@ -4370,7 +4404,9 @@ internal sealed class MtcGameCommandSender(
             "P",
             false,
             [
-                new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "T"),
+                // A special port shows its menu again after the trade: leave it the second time (observed 2026-11-26:
+                // the jettison that followed met "Enter your choice [T] ?" instead of the Command prompt).
+                new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, use) => use == 0 ? "T" : "Q", MaxUses: 2),
                 new(new Regex(@"How many holds of .+ do you want to sell \[(?<n>[\d,]+)\]", RegexOptions.IgnoreCase),
                     (match, _) => match.Groups["n"].Value.Replace(",", string.Empty, StringComparison.Ordinal),
                     AppendEnter: true, MaxUses: 3),
@@ -4388,7 +4424,10 @@ internal sealed class MtcGameCommandSender(
                 "Jettisoning cargo",
                 "J",
                 false,
-                [new(new Regex(@"jettison all cargo", RegexOptions.IgnoreCase), (_, _) => "Y")],
+                [
+                    new(new Regex(@"jettison all cargo", RegexOptions.IgnoreCase), (_, _) => "Y"),
+                    new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "Q", MaxUses: 2)
+                ],
                 IsCommandPromptText,
                 cancellationToken).ConfigureAwait(false);
             lines.AddRange(jettisoned.Lines.Select(line => line.Text.TrimEnd()));
@@ -4693,6 +4732,85 @@ internal sealed class MtcGameCommandSender(
             cancellationToken).ConfigureAwait(false);
         string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
         TWXProxy.Core.GlobalModules.DebugLog($"[Citadel] {string.Join(" / ", lines.TakeLast(40))}\n");
+        return lines;
+    }
+
+    // Citadel "M" (Military Reaction Level): the percentage of planet fighters that attack a lander offensively. The exact
+    // question was not recorded, so any percentage-style question is answered and anything else stops the dialog.
+    private static readonly Regex MilitaryReactionQuestion = new(
+        @"(offensive|reaction|percent|%|\(0\s*-\s*100\)).*\?|\?.*\[\d{1,3}\]",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    public async Task<IReadOnlyList<string>> SetMilitaryReactionAsync(
+        string agentId,
+        int offensivePercent,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        if (offensivePercent is < 0 or > 100)
+        {
+            throw new ArgumentOutOfRangeException(nameof(offensivePercent));
+        }
+
+        bool reactionAsked = false;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Citadel military reaction",
+            "C",
+            false,
+            [
+                new(new Regex(@"Citadel command", RegexOptions.IgnoreCase), (_, _) =>
+                {
+                    if (reactionAsked)
+                    {
+                        return "Q";
+                    }
+                    reactionAsked = true;
+                    return "M";
+                }, MaxUses: 3),
+                new(MilitaryReactionQuestion, (_, _) => offensivePercent.ToString(CultureInfo.InvariantCulture), AppendEnter: true, MaxUses: 2),
+                new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 4)
+            ],
+            prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
+            cancellationToken).ConfigureAwait(false);
+        string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+        TWXProxy.Core.GlobalModules.DebugLog($"[Citadel] military reaction {offensivePercent}%: {string.Join(" / ", lines.TakeLast(20))}\n");
+        return lines;
+    }
+
+    /// <summary>
+    /// From Planet command: P (Change Population Levels) moves <paramref name="thousands"/> thousand colonists from one
+    /// production group to another on this planet (TWX scripts send "pn1&lt;n&gt;*2": no display, from group, amount,
+    /// to group). Answers only those prompts; returns the captured lines at Planet command.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> ChangePopulationAsync(
+        string agentId,
+        PlanetProduct from,
+        PlanetProduct to,
+        int thousands,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        if (from == to || thousands <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(thousands));
+        }
+        int groupAsked = 0;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Changing population levels",
+            "P",
+            false,
+            [
+                new(new Regex(@"Display planet", RegexOptions.IgnoreCase), (_, _) => "N"),
+                // Asked twice: the group they leave, then the group they join.
+                new(new Regex(@"\(1\)\s*Ore,\s*\(2\)\s*Org\w*,?\s*(?:or)?\s*\(3\)\s*Equip", RegexOptions.IgnoreCase), (_, _) =>
+                    ((int)(groupAsked++ == 0 ? from : to)).ToString(CultureInfo.InvariantCulture), MaxUses: 2),
+                new(new Regex(@"How many .*(?:colonists|groups|people)", RegexOptions.IgnoreCase),
+                    (_, _) => thousands.ToString(CultureInfo.InvariantCulture), AppendEnter: true)
+            ],
+            prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
+            cancellationToken).ConfigureAwait(false);
+        string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+        TWXProxy.Core.GlobalModules.DebugLog($"[Planet] population {from}->{to} {thousands}k: {string.Join(" / ", lines.TakeLast(20))}\n");
         return lines;
     }
 

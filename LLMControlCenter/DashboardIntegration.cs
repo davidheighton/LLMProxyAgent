@@ -49,6 +49,7 @@ public partial class MainWindow
         await _dashboardStartGate.WaitAsync();
         try
         {
+            bool startingUp = _dashboardWebView is null;
             if (_dashboardWebView is null)
             {
                 string agentId = DefaultAgentId;
@@ -72,6 +73,7 @@ public partial class MainWindow
                     commandsApproved: false,
                     runDockShopperScript: RunMtcRpcScriptAsync,
                     isDockShopperRunning: IsStarDockShopperRunningAsync,
+                    isMassColoniseRunning: IsMassColoniseRunningAsync,
                     stopScriptByName: name => StopMtcRpcScriptAsync(null, name),
                     getRecentServerLines: GetRecentAgentServerLines,
                     getCurrentScriptInputPrompt: _gameAgent.GetCurrentScriptInputPrompt,
@@ -142,13 +144,13 @@ public partial class MainWindow
             if (_dashboardAddress is null || _dashboardWebView is null)
                 throw new InvalidOperationException("The embedded dashboard did not initialize.");
 
+            // The client always opens on the Live terminal (user, 2026-11-26): the startup navigation loads the
+            // dashboard page behind it, and later dashboard clicks show the dashboard as before.
+            bool showTerminal = IsDockedSessionWindow || startingUp;
             _activeWorkspaceNavigationId = IsDockedSessionWindow
                 ? "mtc-local-session"
-                : navigationId;
-            SetWorkspaceView(
-                IsDockedSessionWindow
-                    ? WorkspaceView.AgentTerminal
-                    : WorkspaceView.Dashboard);
+                : startingUp ? "agent-live" : navigationId;
+            SetWorkspaceView(showTerminal ? WorkspaceView.AgentTerminal : WorkspaceView.Dashboard);
             _dashboardWebView.Source = new Uri(_dashboardAddress, route.TrimStart('/'));
             RefreshWorkspaceNavigationState();
             if (Interlocked.Exchange(ref _automaticAgentStartupScheduled, 1) == 0)
@@ -667,6 +669,17 @@ public partial class MainWindow
             string.Equals(script.Name, "2-worldtrade.ts", StringComparison.OrdinalIgnoreCase) ||
             script.Reference.Replace('\\', '/').EndsWith(
                 "trading-cashing/2-worldtrade.ts",
+                StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task<bool> IsMassColoniseRunningAsync()
+    {
+        IReadOnlyList<GameAgentRunningScriptSnapshot> scripts = await ListMtcRpcScriptsAsync()
+            .ConfigureAwait(false);
+        return scripts.Any(script =>
+            script.Name.StartsWith("2-masscolonise--twx30-scripts-pack2", StringComparison.OrdinalIgnoreCase) ||
+            script.Reference.Replace('\\', '/').EndsWith(
+                "planet-citadel/2-masscolonise--twx30-scripts-pack2.ts",
                 StringComparison.OrdinalIgnoreCase));
     }
 

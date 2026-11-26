@@ -64,6 +64,76 @@ public sealed class EventLogGameSnapshotProviderTests
     }
 
     [Fact]
+    public async Task ReadsOnlyTheLatestConnectionAndPicksUpAppendedEvents()
+    {
+        // Observed 2026-11-26: parsing the whole day's log (70-126 MB) on every capture pinned each agent at a full core.
+        // Only events from the latest connection matter; older ones are not parsed at all.
+        var directory = CreateEventLogDirectory();
+        try
+        {
+            var observedAt = DateTimeOffset.UtcNow.AddSeconds(-1);
+            WriteEvents(
+                directory,
+                ConnectionEvent(3, observedAt.AddMinutes(-30)),
+                ShipStatusEvent(7, observedAt.AddMinutes(-29), 1, 400, "Merchant Cruiser", "Meridian", scannerType: "Holo"),
+                "{ this line is not JSON and must not be parsed",
+                ConnectionEvent(3, observedAt.AddSeconds(-3)),
+                HeartbeatEvent(observedAt.AddMilliseconds(-2500)),
+                PromptEvent("Command", observedAt.AddSeconds(-2)),
+                SectorEvent(12, observedAt.AddMilliseconds(-1500)),
+                ShipStatusEvent(12, observedAt.AddSeconds(-1), 250_000, 400, "Merchant Cruiser", "Meridian", scannerType: "Holo"));
+            var provider = CreateProvider(directory);
+
+            var first = await provider.CaptureSituationAsync("meridian");
+            Assert.Equal(12, first.Snapshot?.CurrentSector);
+            Assert.Equal(250_000, first.Snapshot?.SynchronizedCredits);
+
+            File.AppendAllLines(Path.Combine(directory, "events-20260101.jsonl"),
+            [
+                SectorEvent(13, observedAt.AddMilliseconds(-200)),
+                ShipStatusEvent(13, observedAt, 260_000, 400, "Merchant Cruiser", "Meridian", scannerType: "Holo")
+            ]);
+            var second = await provider.CaptureSituationAsync("meridian");
+            Assert.Equal(13, second.Snapshot?.CurrentSector);
+            Assert.Equal(260_000, second.Snapshot?.SynchronizedCredits);
+        }
+        finally
+        {
+            TestDirectoryCleanup.Delete(directory);
+        }
+    }
+
+    [Fact]
+    public async Task SkipsNulPaddingLeftByAnInterruptedWrite()
+    {
+        // A process or machine that dies mid-write leaves NUL bytes in the log; observed 2026-11-26, a 300-NUL line
+        // made every decision cycle of four corp members fail with "contains invalid JSON".
+        var directory = CreateEventLogDirectory();
+        try
+        {
+            var observedAt = DateTimeOffset.UtcNow.AddSeconds(-1);
+            WriteEvents(
+                directory,
+                ConnectionEvent(3, observedAt.AddSeconds(-2)),
+                new string('\0', 300),
+                HeartbeatEvent(observedAt.AddMilliseconds(-1500)),
+                new string('\0', 40) + PromptEvent("Command", observedAt.AddSeconds(-1)),
+                SectorEvent(12, observedAt.AddMilliseconds(-1)),
+                ShipStatusEvent(12, observedAt, 250_000, 400, "Merchant Cruiser", "Meridian", scannerType: "Holo"));
+            var provider = CreateProvider(directory);
+
+            var situation = await provider.CaptureSituationAsync("meridian");
+
+            Assert.Equal(12, situation.Snapshot?.CurrentSector);
+            Assert.Equal(GameAuthenticationState.Authenticated, situation.Authentication);
+        }
+        finally
+        {
+            TestDirectoryCleanup.Delete(directory);
+        }
+    }
+
+    [Fact]
     public async Task CapturesRecentMenuTextOnlyAfterGameAuthentication()
     {
         var directory = CreateEventLogDirectory();

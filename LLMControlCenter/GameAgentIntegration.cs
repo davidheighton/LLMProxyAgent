@@ -543,12 +543,23 @@ public partial class MainWindow
             return;
         }
 
+        // Prompt events carry the classified surface ("BBSName", "Password"); the worker's login guards also need the
+        // prompt line itself (the echoed name, the masked password), which the event log already records.
+        IReadOnlyDictionary<string, string>? proxyMetadata = gameEvent.Metadata;
+        if (gameEvent.Kind == GameAgentEventKind.ServerPrompt && !string.IsNullOrEmpty(gameEvent.PlainText))
+        {
+            var withText = proxyMetadata is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(proxyMetadata, StringComparer.Ordinal);
+            withText["promptText"] = gameEvent.PlainText.Length <= 200 ? gameEvent.PlainText : gameEvent.PlainText[..200];
+            proxyMetadata = withText;
+        }
         var proxyEvent = new ProxyGameEvent(
             gameEvent.Timestamp,
             eventKind,
             gameEvent.CurrentSector > 0 ? gameEvent.CurrentSector : null,
             gameEvent.PromptSurface,
-            gameEvent.Metadata);
+            proxyMetadata);
         if (!_dashboardHost.TryPublishGameEvent(DefaultAgentId, proxyEvent))
         {
             Core.GlobalModules.DebugLog(

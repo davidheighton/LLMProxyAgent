@@ -338,6 +338,26 @@ public interface IAutonomousPlanetOperations
         throw new NotSupportedException("Citadel work is not supported by this session.");
 
     /// <summary>
+    /// From Planet command on a planet with a Combat Control System (citadel level 2+): enters the citadel and sets the
+    /// Military Reaction Level (M) to <paramref name="offensivePercent"/>, the share of planet fighters that attack a
+    /// lander (the rest defend), then returns to Planet command. Returns the captured lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> SetMilitaryReactionAsync(string agentId, int offensivePercent, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Citadel settings are not supported by this session.");
+
+    /// <summary>
+    /// From Planet command: P (Change Population Levels) moves <paramref name="thousands"/> thousand colonists from one
+    /// production group to another on this planet. Returns the captured lines; ends at Planet command.
+    /// </summary>
+    Task<IReadOnlyList<string>> ChangePopulationAsync(
+        string agentId,
+        PlanetProduct from,
+        PlanetProduct to,
+        int thousands,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Population changes are not supported by this session.");
+
+    /// <summary>
     /// From Planet command: takes product from the planet into the holds, or leaves product from the holds on the
     /// planet (T, L/T, product, amount), capped at what the game offers. Returns the units moved; ends at Planet command.
     /// </summary>

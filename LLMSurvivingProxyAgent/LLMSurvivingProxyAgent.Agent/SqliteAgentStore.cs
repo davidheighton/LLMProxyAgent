@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using LLMSurvivingProxyAgent.Core;
 using Microsoft.Data.Sqlite;
@@ -198,13 +199,20 @@ public sealed class SqliteAgentStore(string connectionString) : IAgentStore
         command.Parameters.AddWithValue("$statistics", Serialize(agent.Statistics));
         await command.ExecuteNonQueryAsync(cancellationToken);
 
-        var deleteJournal = connection.CreateCommand();
-        deleteJournal.Transaction = (SqliteTransaction)transaction;
-        deleteJournal.CommandText = "DELETE FROM agent_journal WHERE agent_id = $id;";
-        deleteJournal.Parameters.AddWithValue("$id", agent.AgentId);
-        await deleteJournal.ExecuteNonQueryAsync(cancellationToken);
+        // The journal is append-only: add only entries newer than the newest stored one. Rewriting it (delete + insert
+        // of every row) held the write lock for 7,000-18,000 rows per save, so five agents sharing this database hit
+        // "database is locked" mid-action, and a save from a stale copy erased entries appended since it was loaded
+        // (observed 2026-11-26).
+        var latestCommand = connection.CreateCommand();
+        latestCommand.Transaction = (SqliteTransaction)transaction;
+        latestCommand.CommandText = "SELECT occurred_at FROM agent_journal WHERE agent_id = $id ORDER BY journal_id DESC LIMIT 1;";
+        latestCommand.Parameters.AddWithValue("$id", agent.AgentId);
+        DateTimeOffset? latestStored = await latestCommand.ExecuteScalarAsync(cancellationToken) is string latestText &&
+            DateTimeOffset.TryParse(latestText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset parsedLatest)
+                ? parsedLatest
+                : null;
 
-        foreach (var entry in agent.Journal)
+        foreach (var entry in agent.Journal.Where(entry => latestStored is not { } latest || entry.OccurredAt > latest))
         {
             var insertEntry = connection.CreateCommand();
             insertEntry.Transaction = (SqliteTransaction)transaction;

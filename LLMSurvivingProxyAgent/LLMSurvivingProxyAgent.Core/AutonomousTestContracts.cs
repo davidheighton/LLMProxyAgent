@@ -481,7 +481,29 @@ public interface IAutonomousGameScriptRunner
                 "2-worldtrade.ts",
                 StringComparison.OrdinalIgnoreCase)
                 ? IsWorldTradeModeRunningAsync(agentId, cancellationToken)
-                : Task.FromResult(false);
+                : Path.GetFileName(scriptName).Equals(
+                    MassColoniseScriptFileName,
+                    StringComparison.OrdinalIgnoreCase)
+                    ? IsMassColoniseRunningAsync(agentId, cancellationToken)
+                    : Task.FromResult(false);
+
+    /// <summary>The Pack2 Mass Colonise script (TransWarp colonising from the home sector's planets).</summary>
+    const string MassColoniseScriptReference = "planet-citadel/2-masscolonise--twx30-scripts-pack2.ts";
+    const string MassColoniseScriptFileName = "2-masscolonise--twx30-scripts-pack2.ts";
+
+    /// <summary>
+    /// At the home sector's Command prompt: starts the Pack2 Mass Colonise script (its GO! option selected). It
+    /// TransWarps between FedSpace and the sector, using planet or port Fuel Ore, until every planet is overfull.
+    /// </summary>
+    Task StartMassColoniseAsync(string agentId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Mass Colonise is not supported by this session.");
+
+    Task<bool> IsMassColoniseRunningAsync(string agentId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+
+    /// <summary>Stops a running script by its file name (for a script that overran its time limit).</summary>
+    Task StopScriptByNameAsync(string agentId, string scriptFileName, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
 
     Task SendScriptInputResponseAsync(
         string agentId,

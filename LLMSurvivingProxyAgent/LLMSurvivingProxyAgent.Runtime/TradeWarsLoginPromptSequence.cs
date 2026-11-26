@@ -18,6 +18,8 @@ internal sealed class TradeWarsLoginPromptSequence(
     private bool _loginNameSent;
     private bool _gameLetterSent;
     private bool _menuChoiceSent;
+    private int _menuChoices;
+    private const int MaximumMenuChoices = 2;
     private bool _newCharacterOffered;
     private bool _passwordSent;
     private bool _passwordConfirmationSent;
@@ -93,8 +95,11 @@ internal sealed class TradeWarsLoginPromptSequence(
                 _pauseResponses++;
                 await SendAsync("*", sendAsync, cancellationToken).ConfigureAwait(false);
                 return LoginPromptResult.InputSent;
-            case "Menu" when _gameLetterSent && !_menuChoiceSent:
+            case "Menu" when _gameLetterSent && _menuChoices < MaximumMenuChoices:
+                // A redrawn menu means the server dropped the choice (observed 2026-11-26: "unexpected or repeated
+                // 'Menu' prompt" stopped two members' logins at once); choose again before giving up.
                 _menuChoiceSent = true;
+                _menuChoices++;
                 await SendAsync("T*", sendAsync, cancellationToken).ConfigureAwait(false);
                 return LoginPromptResult.InputSent;
             case "DailyLog" when _menuChoiceSent:

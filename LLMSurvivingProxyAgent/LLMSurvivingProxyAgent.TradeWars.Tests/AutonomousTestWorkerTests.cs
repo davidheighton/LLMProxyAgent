@@ -1582,6 +1582,150 @@ public sealed class AutonomousTestWorkerTests
         }
     }
 
+    [Theory]
+    [InlineData("Password? ********", true)]
+    [InlineData("Password? ", false)]
+    [InlineData("Password?", false)]
+    [InlineData("Password? secret", false)]
+    public void RecognizesTheMaskedPasswordEcho(string rawPrompt, bool echo) =>
+        Assert.Equal(echo, AutonomousTestWorker.IsMaskedPasswordEcho(rawPrompt));
+
+    [Theory]
+    [InlineData("Please enter your name (ENTER for none): ", false)]
+    [InlineData("Please enter your name (ENTER for none): S", false)]
+    [InlineData("Please enter your name (ENTER for none): SolisSolionKqacab", false)]
+    [InlineData("Please enter your name (ENTER for none): solissolion", false)]
+    // Observed 2026-11-26: a stray "X" ahead of the name logged in a different TWGS user.
+    [InlineData("Please enter your name (ENTER for none): XSolisSolionKqacab", true)]
+    [InlineData("Please enter your name (ENTER for none): X", true)]
+    public void DetectsACorruptedLoginNameEcho(string rawPrompt, bool corrupted) =>
+        Assert.Equal(corrupted, AutonomousTestWorker.IsCorruptedLoginNameEcho(rawPrompt, "SolisSolionKqacab"));
+
+    [Fact]
+    public async Task StopsTheLoginWhenTheServerEchoesADifferentName()
+    {
+        var eventHub = new ProxyGameEventHub();
+        var statusStore = new AutonomousTestWorkerStatusStore();
+        var loginInputSender = new RecordingLoginInputSender();
+        using var worker = new AutonomousTestWorker(
+            "meridian",
+            "qwen3:8b",
+            new Uri("http://localhost:11434/"),
+            eventHub,
+            new RecordingSituationProvider(CreateEligibleSituation()),
+            new RecordingActionProvider(new AutonomousTestActionDecision(AutonomousTestAction.None, "No action.")),
+            new RecordingCommandSender(),
+            NullLogger<AutonomousTestWorker>.Instance,
+            statusStore: statusStore,
+            loginCredentialProvider: new FixedLoginCredentialProvider(
+                new AutonomousGameLoginCredentials("Meridian8", "X", "Secret42")),
+            loginInputSender: loginInputSender);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            DateTimeOffset observedAt = DateTimeOffset.UtcNow;
+            eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(observedAt, "Connected")));
+            foreach (var (offset, prompt) in new[]
+                     {
+                         (1, "BBSName"),
+                         (2, "BBSName"),
+                         (3, "ServerRegistration"),
+                         (4, "Menu"),
+                         (5, "Password")
+                     })
+            {
+                // MTC sends the classified surface and the prompt line itself in "promptText" metadata.
+                IReadOnlyDictionary<string, string>? metadata = offset == 2
+                    ? new Dictionary<string, string> { ["promptText"] = "Please enter your name (ENTER for none): XMeridian8" }
+                    : null;
+                eventHub.TryPublish(new ProxySessionEvent(
+                    "meridian",
+                    new ProxyGameEvent(observedAt.AddMilliseconds(offset), "ServerPrompt", PromptSurface: prompt, Metadata: metadata)));
+            }
+
+            await WaitForActivityAsync(
+                statusStore,
+                "Login name echo did not match the saved login name; waiting for the server to drop this connection");
+            await Task.Delay(200);
+
+            Assert.Equal(["Meridian8\r"], loginInputSender.Inputs);
+
+            // TWGS took the mangled name as a new user and waits at its game menu (observed 2026-11-26): quit TWGS
+            // once, so the reconnect logs in cleanly; never select a game.
+            for (int repeat = 0; repeat < 2; repeat++)
+            {
+                eventHub.TryPublish(new ProxySessionEvent(
+                    "meridian",
+                    new ProxyGameEvent(observedAt.AddMilliseconds(10 + repeat), "ServerPrompt", PromptSurface: "GameSelection")));
+            }
+            await WaitForActivityAsync(statusStore, "Quit the TWGS menu after a mangled login name; reconnecting cleanly");
+            await Task.Delay(200);
+
+            Assert.Equal(["Meridian8\r", "Q"], loginInputSender.Inputs);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task AnswersBackToBackLoginPausesWithinOneSecond()
+    {
+        // Game X: "Who's Playing ... [Pause]" and "[Pause] - Delete messages? (Y/N) [N]" arrive in the same second.
+        // Dropping the second as a duplicate left members idle at login until the inactivity warning (2026-11-26).
+        var eventHub = new ProxyGameEventHub();
+        var statusStore = new AutonomousTestWorkerStatusStore();
+        var loginInputSender = new RecordingLoginInputSender();
+        using var worker = new AutonomousTestWorker(
+            "meridian",
+            "qwen3:8b",
+            new Uri("http://localhost:11434/"),
+            eventHub,
+            new RecordingSituationProvider(CreateEligibleSituation()),
+            new RecordingActionProvider(new AutonomousTestActionDecision(AutonomousTestAction.None, "No action.")),
+            new RecordingCommandSender(),
+            NullLogger<AutonomousTestWorker>.Instance,
+            statusStore: statusStore,
+            loginCredentialProvider: new FixedLoginCredentialProvider(
+                new AutonomousGameLoginCredentials("Meridian8", "X", "Secret42")),
+            loginInputSender: loginInputSender);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            DateTimeOffset observedAt = DateTimeOffset.UtcNow;
+            eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(observedAt, "Connected")));
+            foreach (var (offset, prompt) in new[]
+                     {
+                         (1, "BBSName"),
+                         (2, "ServerRegistration"),
+                         (3, "Menu"),
+                         (4, "Password"),
+                         (5, "Pause"),
+                         (6, "Pause")
+                     })
+            {
+                eventHub.TryPublish(new ProxySessionEvent(
+                    "meridian",
+                    new ProxyGameEvent(observedAt.AddMilliseconds(offset), "ServerPrompt", PromptSurface: prompt)));
+            }
+
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(20);
+            while (loginInputSender.Inputs.Count < 6 && DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(20);
+            }
+
+            Assert.Equal(["Meridian8\r", "X", "T\r", "Secret42\r", "\r", "\r"], loginInputSender.Inputs);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
     [Fact]
     public async Task RefreshesStaleShipStatusWithoutSpendingGameplayActionBudget()
     {
@@ -2624,7 +2768,7 @@ public sealed class AutonomousTestWorkerTests
             eventHub.TryPublish(new ProxySessionEvent(
                 "meridian",
                 new ProxyGameEvent(observedAt.AddMilliseconds(1), "ServerPrompt", PromptSurface: "Command")));
-            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(20);
             while (actionProvider.CallCount == 0 && DateTimeOffset.UtcNow < deadline)
             {
                 await Task.Delay(10);
@@ -2703,7 +2847,7 @@ public sealed class AutonomousTestWorkerTests
             eventHub.TryPublish(new ProxySessionEvent(
                 "meridian",
                 new ProxyGameEvent(observedAt.AddMilliseconds(1), "ServerPrompt", PromptSurface: "Command")));
-            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(20);
             while (commandSender.Commands.Count == 0 && DateTimeOffset.UtcNow < deadline)
             {
                 await Task.Delay(10);
@@ -2784,7 +2928,7 @@ public sealed class AutonomousTestWorkerTests
             eventHub.TryPublish(new ProxySessionEvent(
                 "meridian",
                 new ProxyGameEvent(observedAt.AddMilliseconds(1), "ServerPrompt", PromptSurface: "Command")));
-            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(20);
             while (commandSender.Commands.Count == 0 && DateTimeOffset.UtcNow < deadline)
             {
                 await Task.Delay(10);
@@ -2852,7 +2996,7 @@ public sealed class AutonomousTestWorkerTests
             eventHub.TryPublish(new ProxySessionEvent(
                 "meridian",
                 new ProxyGameEvent(observedAt.AddMilliseconds(1), "ServerPrompt", PromptSurface: "Command")));
-            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(20);
             while (commandSender.Commands.Count == 0 && DateTimeOffset.UtcNow < deadline)
             {
                 await Task.Delay(10);
@@ -2920,7 +3064,7 @@ public sealed class AutonomousTestWorkerTests
             eventHub.TryPublish(new ProxySessionEvent(
                 "meridian",
                 new ProxyGameEvent(observedAt.AddMilliseconds(1), "ServerPrompt", PromptSurface: "Command")));
-            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(20);
             while (commandSender.Commands.Count == 0 && DateTimeOffset.UtcNow < deadline)
             {
                 await Task.Delay(10);
@@ -2996,7 +3140,7 @@ public sealed class AutonomousTestWorkerTests
             eventHub.TryPublish(new ProxySessionEvent(
                 "meridian",
                 new ProxyGameEvent(observedAt.AddMilliseconds(1), "ServerPrompt", PromptSurface: "Command")));
-            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(20);
             while (commandSender.Commands.Count == 0 && DateTimeOffset.UtcNow < deadline)
             {
                 await Task.Delay(10);

@@ -46,6 +46,9 @@
     pause
     :getSector
     getWord CURRENTLINE $Sector 3
+    # The proxy refills SECTOR.PLANETCOUNT from the "Planets :" line, which follows the sector header: read it only
+    # once the display is complete (MTC 2026-11-26: the count read 0 at the header and the planets' fuel was skipped).
+    waitOn "Warps to Sector(s) :"
   end
 
   setVar $Location 0

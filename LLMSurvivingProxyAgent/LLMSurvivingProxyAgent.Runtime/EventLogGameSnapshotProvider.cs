@@ -99,7 +99,10 @@ public class EventLogGameSnapshotProvider :
                 await ReadCompleteEventLinesAsync(eventFile, cancellationToken);
             for (int lineIndex = 0; lineIndex < eventLogSnapshot.Lines.Count; lineIndex++)
             {
-                string line = eventLogSnapshot.Lines[lineIndex];
+                // A process or machine that dies mid-write leaves a run of NUL bytes in the log (observed 2026-11-26:
+                // 300 NULs in four members' logs after the 07:08 stop, and every later decision cycle failed on that
+                // line). The padding is not an event; strip it so the line is skipped or the record after it parses.
+                string line = eventLogSnapshot.Lines[lineIndex].Trim('\0');
                 cancellationToken.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(line))
                 {
@@ -394,13 +397,20 @@ public class EventLogGameSnapshotProvider :
                 FileShare.ReadWrite | FileShare.Delete,
                 bufferSize: 4096,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
-            if (stream.Length > int.MaxValue)
+            long fileLength = stream.Length;
+            // Presence, prompt and authentication restart at the latest connection, so only that connection's events are
+            // read. Parsing the whole day (70-126 MB, several hundred thousand JSON lines) on every capture pinned each
+            // agent process at a full core, and 50-90 s decision cycles let every Command prompt go stale before the
+            // move (observed 2026-11-26).
+            long startOffset = FindLastConnectionLineOffset(eventFile, fileLength);
+            if (fileLength - startOffset > int.MaxValue)
             {
                 throw new InvalidDataException(
                     $"Game event log '{eventFile}' is too large to read safely.");
             }
 
-            byte[] contents = new byte[(int)stream.Length];
+            stream.Seek(startOffset, SeekOrigin.Begin);
+            byte[] contents = new byte[(int)(fileLength - startOffset)];
             await stream.ReadExactlyAsync(contents, cancellationToken);
             bool complete = contents.Length == 0 ||
                 contents[^1] is (byte)'\n' or (byte)'\r';
@@ -426,7 +436,7 @@ public class EventLogGameSnapshotProvider :
                 lines.Add(line);
             }
 
-            return new EventLogFileSnapshot(lines, contents.LongLength);
+            return new EventLogFileSnapshot(lines, startOffset + contents.LongLength);
         }
 
         throw new InvalidOperationException("The game event log could not be read.");
@@ -583,8 +593,105 @@ public class EventLogGameSnapshotProvider :
     private static readonly byte[][] s_connectionMarkers =
     [
         "\"Kind\":3,"u8.ToArray(),
+        "\"Kind\":3}"u8.ToArray(),
         "\"Kind\":\"Connected\""u8.ToArray()
     ];
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long ScannedLength, long Offset)>
+        s_lastConnectionOffsets = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Byte offset of the line holding the file's last connection event (0 when there is none). The offset is cached
+    /// per file; a grown file is only scanned in its new bytes, backward from the end.
+    /// </summary>
+    private static long FindLastConnectionLineOffset(string eventFile, long length)
+    {
+        long scanFloor = 0;
+        long knownOffset = 0;
+        if (s_lastConnectionOffsets.TryGetValue(eventFile, out var cached) && cached.ScannedLength <= length)
+        {
+            if (cached.ScannedLength == length)
+            {
+                return cached.Offset;
+            }
+            scanFloor = Math.Max(0, cached.ScannedLength - 64); // a marker may straddle the old end
+            knownOffset = cached.Offset;
+        }
+
+        long found = -1;
+        try
+        {
+            using var stream = new FileStream(eventFile, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete, bufferSize: 1, FileOptions.RandomAccess);
+            const int ChunkSize = 1 << 20;
+            const int Overlap = 64;
+            byte[] buffer = new byte[ChunkSize + Overlap];
+            long chunkEnd = length;
+            while (found < 0 && chunkEnd > scanFloor)
+            {
+                long chunkStart = Math.Max(scanFloor, chunkEnd - ChunkSize);
+                int count = (int)(Math.Min(length, chunkEnd + Overlap) - chunkStart);
+                stream.Seek(chunkStart, SeekOrigin.Begin);
+                stream.ReadExactly(buffer, 0, count);
+                ReadOnlySpan<byte> span = buffer.AsSpan(0, count);
+                foreach (byte[] marker in s_connectionMarkers)
+                {
+                    int index = span.LastIndexOf(marker);
+                    if (index >= 0 && chunkStart + index > found)
+                    {
+                        found = chunkStart + index;
+                    }
+                }
+                if (found >= 0)
+                {
+                    // Back up to the start of that line.
+                    int lineStart = span[..(int)(found - chunkStart)].LastIndexOfAny((byte)'\n', (byte)'\r');
+                    if (lineStart >= 0)
+                    {
+                        found = chunkStart + lineStart + 1;
+                    }
+                    else if (chunkStart > 0)
+                    {
+                        // The line began before this chunk: find its start in the bytes before.
+                        long back = chunkStart;
+                        found = 0;
+                        byte[] single = new byte[4096];
+                        while (back > 0)
+                        {
+                            long from = Math.Max(0, back - single.Length);
+                            int n = (int)(back - from);
+                            stream.Seek(from, SeekOrigin.Begin);
+                            stream.ReadExactly(single, 0, n);
+                            int nl = single.AsSpan(0, n).LastIndexOfAny((byte)'\n', (byte)'\r');
+                            if (nl >= 0)
+                            {
+                                found = from + nl + 1;
+                                break;
+                            }
+                            back = from;
+                        }
+                    }
+                    else
+                    {
+                        found = 0;
+                    }
+                }
+                chunkEnd = chunkStart;
+            }
+        }
+        catch (IOException)
+        {
+            return knownOffset;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return knownOffset;
+        }
+
+        long offset = found >= 0 ? found : knownOffset;
+        s_lastConnectionOffsets[eventFile] = (length, offset);
+        return offset;
+    }
 
     private static bool ContainsConnectionEvent(string eventFile)
     {
