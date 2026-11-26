@@ -26,8 +26,87 @@ public sealed class SqliteAgentTeamStore(string connectionString) : IAgentTeamSt
             );
             CREATE INDEX IF NOT EXISTS ix_agent_team_status_updated
                 ON agent_team_status(team_id, updated_at);
+            CREATE TABLE IF NOT EXISTS agent_team_messages (
+                message_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                team_id TEXT NOT NULL COLLATE NOCASE,
+                from_agent_id TEXT NOT NULL COLLATE NOCASE,
+                to_agent_id TEXT NULL COLLATE NOCASE,
+                kind TEXT NOT NULL,
+                body TEXT NOT NULL,
+                sent_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_agent_team_messages_team
+                ON agent_team_messages(team_id, message_id);
             """;
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<long> PostMessageAsync(
+        string teamId,
+        string fromAgentId,
+        string? toAgentId,
+        string kind,
+        string body,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fromAgentId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        ArgumentNullException.ThrowIfNull(body);
+        if (teamId.Length > 64 || fromAgentId.Length > 64 || toAgentId is { Length: > 64 } || kind.Length > 64 || body.Length > 4000)
+        {
+            throw new ArgumentException("A team message exceeds its field limits.");
+        }
+
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO agent_team_messages (team_id, from_agent_id, to_agent_id, kind, body, sent_at)
+            VALUES ($teamId, $from, $to, $kind, $body, $sentAt);
+            SELECT last_insert_rowid();
+            """;
+        command.Parameters.AddWithValue("$teamId", teamId);
+        command.Parameters.AddWithValue("$from", fromAgentId);
+        command.Parameters.AddWithValue("$to", (object?)toAgentId ?? DBNull.Value);
+        command.Parameters.AddWithValue("$kind", kind);
+        command.Parameters.AddWithValue("$body", body);
+        command.Parameters.AddWithValue("$sentAt", DateTimeOffset.UtcNow.ToString("O"));
+        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+    }
+
+    public async Task<IReadOnlyList<AgentTeamMessage>> GetMessagesAsync(
+        string teamId,
+        long afterId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT message_id, team_id, from_agent_id, to_agent_id, kind, body, sent_at
+            FROM agent_team_messages
+            WHERE team_id = $teamId AND message_id > $afterId
+            ORDER BY message_id
+            LIMIT 500;
+            """;
+        command.Parameters.AddWithValue("$teamId", teamId);
+        command.Parameters.AddWithValue("$afterId", afterId);
+        var messages = new List<AgentTeamMessage>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            messages.Add(new AgentTeamMessage(
+                reader.GetInt64(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.GetString(4),
+                reader.GetString(5),
+                DateTimeOffset.Parse(reader.GetString(6), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)));
+        }
+        return messages;
     }
 
     public async Task UpsertStatusAsync(

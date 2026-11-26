@@ -1,0 +1,192 @@
+{
+  "batchId": "b20261115-0117-e109e0",
+  "generatedAt": "2026-11-20T11:40:24.3715382+00:00",
+  "baseProfile": "exiledTWGS  - Game X.json",
+  "goal": "TeamCorporation",
+  "parallel": 5,
+  "wallClockMinutes": 600,
+  "episodes": 5,
+  "stateCounts": {
+    "TimedOut": 3,
+    "Paused": 2
+  },
+  "completionRate": 0,
+  "shipLossRate": 0.8,
+  "medianNetWorthPerTurn": null,
+  "meanReward": -5029.883,
+  "decisionSources": {
+    "Policy": 48544,
+    "Pilot": 3782,
+    "PilotFallbackToPolicy": 164,
+    "PilotOverriddenByPolicy": 955
+  },
+  "verifiedStepRate": 0.928,
+  "funnel": [
+    {
+      "milestone": "ReachedStarDock",
+      "episodesReached": 5,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 63.99
+    },
+    {
+      "milestone": "DensityScanner",
+      "episodesReached": 5,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 205.65
+    },
+    {
+      "milestone": "FirstProfitableTrade",
+      "episodesReached": 5,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 25.02
+    },
+    {
+      "milestone": "HoloScanner",
+      "episodesReached": 5,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 285.52
+    },
+    {
+      "milestone": "MaxHolds",
+      "episodesReached": 3,
+      "reachedRate": 0.6,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 5759.78
+    },
+    {
+      "milestone": "MaxFighters",
+      "episodesReached": 1,
+      "reachedRate": 0.2,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 2095.29
+    },
+    {
+      "milestone": "MaxShields",
+      "episodesReached": 3,
+      "reachedRate": 0.6,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 5759.78
+    },
+    {
+      "milestone": "FullyUpgraded",
+      "episodesReached": 1,
+      "reachedRate": 0.2,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 2095.29
+    },
+    {
+      "milestone": "ShipPurchased",
+      "episodesReached": 5,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 77.61
+    },
+    {
+      "milestone": "PlanetColonized",
+      "episodesReached": 1,
+      "reachedRate": 0.2,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 512.47
+    },
+    {
+      "milestone": "TurnedEvil",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "SsmStarted",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    }
+  ],
+  "rows": [
+    {
+      "episodeId": "b20261115-0117-e109e0-01",
+      "agentId": "learner-e109e0-01",
+      "profileFileName": "exiledTWGS  - Game X - learner-e109e0-01.json",
+      "state": "TimedOut",
+      "segments": 4,
+      "steps": 16585,
+      "milestones": 7,
+      "totalReward": 12375.141,
+      "netWorthDelta": 13356620,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.068,
+      "shipLost": true,
+      "endReason": "The 600-minute wall-clock cap was reached."
+    },
+    {
+      "episodeId": "b20261115-0117-e109e0-02",
+      "agentId": "learner-e109e0-02",
+      "profileFileName": "exiledTWGS  - Game X - learner-e109e0-02.json",
+      "state": "TimedOut",
+      "segments": 4,
+      "steps": 11362,
+      "milestones": 10,
+      "totalReward": -49931.555,
+      "netWorthDelta": 78903411,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.071,
+      "shipLost": false,
+      "endReason": "The 600-minute wall-clock cap was reached."
+    },
+    {
+      "episodeId": "b20261115-0117-e109e0-03",
+      "agentId": "learner-e109e0-03",
+      "profileFileName": "exiledTWGS  - Game X - learner-e109e0-03.json",
+      "state": "TimedOut",
+      "segments": 5,
+      "steps": 16517,
+      "milestones": 7,
+      "totalReward": 10256.029,
+      "netWorthDelta": 12424610,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.073,
+      "shipLost": true,
+      "endReason": "The 600-minute wall-clock cap was reached."
+    },
+    {
+      "episodeId": "b20261115-0117-e109e0-04",
+      "agentId": "learner-e109e0-04",
+      "profileFileName": "exiledTWGS  - Game X - learner-e109e0-04.json",
+      "state": "Paused",
+      "segments": 4,
+      "steps": 6269,
+      "milestones": 5,
+      "totalReward": 1558.323,
+      "netWorthDelta": -7538,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.087,
+      "shipLost": true,
+      "endReason": null
+    },
+    {
+      "episodeId": "b20261115-0117-e109e0-05",
+      "agentId": "learner-e109e0-05",
+      "profileFileName": "exiledTWGS  - Game X - learner-e109e0-05.json",
+      "state": "Paused",
+      "segments": 2,
+      "steps": 2712,
+      "milestones": 5,
+      "totalReward": 592.645,
+      "netWorthDelta": -104862,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.036,
+      "shipLost": true,
+      "endReason": null
+    }
+  ]
+}

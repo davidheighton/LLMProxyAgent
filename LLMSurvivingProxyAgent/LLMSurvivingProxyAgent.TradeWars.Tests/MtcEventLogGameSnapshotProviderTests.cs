@@ -585,7 +585,7 @@ public sealed class EventLogGameSnapshotProviderTests
         var directory = CreateEventLogDirectory();
         try
         {
-            var observedAt = DateTimeOffset.UtcNow.AddSeconds(-31);
+            var observedAt = DateTimeOffset.UtcNow.AddSeconds(-61);
             WriteEvents(
                 directory,
                 ConnectionEvent(3, observedAt.AddSeconds(-1)),

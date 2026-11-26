@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using LLMSurvivingProxyAgent.Core;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -60,7 +61,10 @@ public sealed class AutonomousTestWorker(
     private const int MaximumTravelRouteHops = 40;
     private static readonly TimeSpan TravelBlockDuration = TimeSpan.FromMinutes(10);
     // After a refurb routine finishes, wait before another automatic one so trade loops past the port do not re-trigger it.
-    private static readonly TimeSpan RefurbRoutineCooldown = TimeSpan.FromMinutes(30);
+    // Two hours: a maxed Enterprise holding 5M is always past the 1M World Trade stop, so a 30-minute cooldown made it stop
+    // trading, tour the refurb ports, buy nothing and repeat (observed: no income for over an hour). StarDock re-arming
+    // runs separately (the outfit routine), so a long refurb cooldown does not leave ships under-armed.
+    private static readonly TimeSpan RefurbRoutineCooldown = TimeSpan.FromHours(2);
     private static readonly AutonomousRefurbUpgrade[] RefurbRoutineOrder =
     [
         AutonomousRefurbUpgrade.Fighters,
@@ -72,7 +76,9 @@ public sealed class AutonomousTestWorker(
         actionWatchdog ?? new AutonomousActionWatchdog();
     private static readonly TimeSpan MaximumCommandPromptAge = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan MaximumPromptRecoveryHeartbeatAge = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan MaximumSnapshotAge = TimeSpan.FromSeconds(30);
+    // 60s: session checks take ~8s each, and a busy agent's refresh-then-move took 34-51s, so a 30s limit made every
+    // move re-request status forever (observed: the corp's donor stuck in sector 18441 sending only "I" for 40 minutes).
+    private static readonly TimeSpan MaximumSnapshotAge = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ShipStatusRefreshRetryInterval = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan CimRefreshRetryInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan MovementVerificationGracePeriod = TimeSpan.FromSeconds(10);
@@ -181,6 +187,26 @@ public sealed class AutonomousTestWorker(
         var sessionState = new AutonomousTestSessionState();
         AutonomousGameLoginCredentials? loginCredentials =
             loginCredentialProvider?.GetCredentials(agentId);
+        // A corp member whose character already played (its trader name is on the corp bus) must never silently start
+        // over: observed, the server reported "You were not found in the player database" for a commissioned member
+        // and the login created a level-0 replacement. A missing character now blocks the login for a human to decide.
+        if (loginCredentials is { AllowNewCharacterCreation: true } &&
+            !string.IsNullOrWhiteSpace(teamId) && teamStore is not null)
+        {
+            try
+            {
+                IReadOnlyList<AgentTeamMessage> history = await teamStore.GetMessagesAsync(teamId, 0, stoppingToken).ConfigureAwait(false);
+                if (history.Any(message => message.Kind == "trader" &&
+                                           string.Equals(message.FromAgentId, agentId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    loginCredentials = loginCredentials with { AllowNewCharacterCreation = false };
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Could not read the team bus before login for agent {AgentId}.", agentId);
+            }
+        }
         if (loginCredentials is { AllowNewCharacterCreation: true })
         {
             loginCredentials = await EnsureNewCharacterIdentityAsync(
@@ -192,6 +218,7 @@ public sealed class AutonomousTestWorker(
             throw new InvalidOperationException(
                 "Autonomous game login credentials are configured without a terminal input sender.");
         }
+        _homePlanetName = string.IsNullOrWhiteSpace(loginCredentials?.HomePlanetName) ? null : loginCredentials.HomePlanetName;
 
         AutonomousExistingAccountLoginSession? loginSession = CreateLoginSession(loginCredentials);
         var loginFailed = false;
@@ -565,6 +592,7 @@ public sealed class AutonomousTestWorker(
                         continue;
                     }
 
+                    _loginFailureCount = 0;
                     statusStore?.SetActivity(agentId, "Login authenticated; checking live session");
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -580,7 +608,9 @@ public sealed class AutonomousTestWorker(
                         exception,
                         "Autonomous login stopped for agent {AgentId}; no account-creation or unsupported input was sent.",
                         agentId);
-                    if (episodeSupervisor is not null)
+                    // A transient login failure (the proxy still reconnecting, a menu redrawn twice during a restart)
+                    // is retried; observed: two of five corp members ended their episodes over one failed login.
+                    if (episodeSupervisor is not null && ++_loginFailureCount >= MaximumLoginFailures)
                     {
                         await EndManagedEpisodeAsync(
                                 agentId,
@@ -590,6 +620,8 @@ public sealed class AutonomousTestWorker(
                             .ConfigureAwait(false);
                         return;
                     }
+                    loginFailed = false;
+                    await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken).ConfigureAwait(false);
                     continue;
                 }
             }
@@ -1442,6 +1474,21 @@ public sealed class AutonomousTestWorker(
             await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
             sessionState.WorldTradeModeStarted = false;
             sessionState.ActiveScriptObjective = null;
+            if (!surface.Equals("Command", StringComparison.OrdinalIgnoreCase))
+            {
+                // The script left its question open; clear it now (this prompt is not revisited by the watchdog).
+                try
+                {
+                    await commandSender.SendAsync(
+                        currentAgentId,
+                        new GameCommandRequest(GameCommand.BackOutOfStalledMenu),
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    logger.LogWarning(exception, "Could not clear the prompt World Trade left for agent {AgentId}.", currentAgentId);
+                }
+            }
             statusStore?.SetActivity(
                 currentAgentId,
                 $"World Trade stopped: the {surface} prompt sat unanswered for {stalledFor.TotalSeconds:0} seconds");
@@ -1463,7 +1510,9 @@ public sealed class AutonomousTestWorker(
 
     // Sectors where an alien attacked, with the time until which they are avoided.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<int, DateTimeOffset> _combatSectors = new();
-    private static readonly TimeSpan CombatSectorAvoidDuration = TimeSpan.FromMinutes(30);
+    // Aliens roam, and a fled-from sector is often the only exit of the pocket the ship fled into (observed: two
+    // ships held 30 minutes in dead-end sectors 8205 and 1639); a short shun lets them leave once the alien moves on.
+    private static readonly TimeSpan CombatSectorAvoidDuration = TimeSpan.FromMinutes(12);
 
     private bool IsAvoidedSector(int sector) =>
         _serverAvoidedSectors.ContainsKey(sector) ||
@@ -1472,6 +1521,7 @@ public sealed class AutonomousTestWorker(
     private IReadOnlySet<int> GetRouteAvoidSectors(AutonomousTestSessionState sessionState)
     {
         var avoid = new HashSet<int>(sessionState.HostileSectors);
+        avoid.UnionWith(_team.AvoidSectors);
         avoid.UnionWith(_serverAvoidedSectors.Keys);
         DateTimeOffset now = DateTimeOffset.UtcNow;
         avoid.UnionWith(_combatSectors.Where(entry => entry.Value > now).Select(entry => entry.Key));
@@ -1518,16 +1568,24 @@ public sealed class AutonomousTestWorker(
 
     private const int CombatFighterReserve = 2_000;
     private const int CombatAttackRatio = 3;
-    private const int MaximumCombatRounds = 6;
-    private const int CaptureProbeFighters = 25;
-    private double _learnedLossPerKill = 1.43;
+    private const int MaximumCombatRounds = 20; // capture hunts finish in several small waves
+    // Game X alien ships with no fighters left absorbed 630 (Breen Scout) and 982 (Breen Tradeship) fighters in their
+    // force-shield before being destroyed; 100-fighter probes wear that shield down in about ten rounds so we can see
+    // whether a shieldless ship is captured instead of destroyed.
+    // Probing an empty ship with 100 fighters only made it warp out (Breen Scout Ripa Ciavon, twice); 2,500 clears the
+    // 630-982 force-shield and destroys it for the salvage and alignment.
+    private const int CaptureProbeFighters = 2_500;
+    // Observed on Game X Birds of Prey: 6,450 lost for 6,000 killed (1.075) and 5,697 for 5,027 (1.13).
+    private double _learnedLossPerKill = 1.1;
 
     private async Task ResolveCombatAsync(
         string currentAgentId,
         AutonomousTestSessionState sessionState,
         int? combatSector,
         TimeSpan promptAge,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CombatEncounterState? knownEncounter = null,
+        string? targetName = null)
     {
         if (gameScriptRunner is not IAutonomousCombatOperations combat)
         {
@@ -1536,12 +1594,14 @@ public sealed class AutonomousTestWorker(
             return;
         }
 
-        CombatEncounterState encounter = combat.ReadCombatEncounter(currentAgentId);
+        CombatEncounterState encounter = knownEncounter ?? combat.ReadCombatEncounter(currentAgentId);
         int ours = encounter.OurFighters ?? 0;
+        // A villain hunt has already vetted its target against the learned loss rate (observed: 22,428 fighters vs
+        // a Robber's 8,000 passed the hunt, then failed this 3x ambush margin and "fled" a fight never started).
         bool favorable =
             encounter.EnemyIsAlien &&
             encounter.TheirFighters is { } theirStart &&
-            ours >= CombatAttackRatio * theirStart + CombatFighterReserve;
+            (targetName is not null || ours >= CombatAttackRatio * theirStart + CombatFighterReserve);
         if (!favorable)
         {
             await FleeCombatAsync(currentAgentId, sessionState, combatSector, promptAge, cancellationToken)
@@ -1566,7 +1626,19 @@ public sealed class AutonomousTestWorker(
         for (int round = 1; round <= MaximumCombatRounds; round++)
         {
             int send;
-            if (theirs > 0)
+            if (theirs > 0 && targetName is not null)
+            {
+                // Hunting to capture: one overwhelming wave "obliterated" a Robber's Interceptor ("TOO excellent! You
+                // can't salvage anything from it!"). Kill about 90% of its fighters per wave, then finish in small
+                // waves so the capture phase (shield wear-down) gets a disabled ship rather than debris.
+                int leave = theirs > 100 ? Math.Max(1, theirs / 10) : 0;
+                send = Math.Max(1, (int)Math.Ceiling((theirs - leave) * _learnedLossPerKill));
+                if (theirs <= 100)
+                {
+                    send = Math.Max(1, (int)Math.Ceiling(theirs * _learnedLossPerKill * 0.8));
+                }
+            }
+            else if (theirs > 0)
             {
                 send = (int)Math.Ceiling(theirs * _learnedLossPerKill * 1.1);
             }
@@ -1586,18 +1658,37 @@ public sealed class AutonomousTestWorker(
                 break;
             }
 
-            CombatRoundResult result = await combat.AttackAlienAsync(currentAgentId, send, cancellationToken)
+            CombatRoundResult result = await combat.AttackAlienAsync(currentAgentId, send, cancellationToken, targetName)
                 .ConfigureAwait(false);
             totalSent += result.FightersSent;
             totalLost += result.FightersLost ?? 0;
-            totalKilled += result.EnemyFightersKilled ?? 0;
+            // Game X ship fights print only "You lost N fighter(s)" (no "You destroyed N enemy fighters"): a ship that
+            // was obliterated lost every fighter it had, and one that survived lost about lost / loss-per-kill. Observed:
+            // 7,722 sent at a Bird of Prey with 6,000 cost 6,450 (1.075 per kill) and the 1,272 spare fighters
+            // obliterated the ship, so capture waves must be sized from the real rate.
+            int? killedThisRound = result.EnemyFightersKilled ??
+                (result.EnemyDestroyed && theirs > 0 ? theirs
+                    : result.FightersLost is > 0 and { } lostOnly && theirs > 0 && !result.EnemyWarpedOut
+                        ? Math.Min(theirs, (int)Math.Round(lostOnly / _learnedLossPerKill))
+                        : null);
+            totalKilled += killedThisRound ?? 0;
             bounty += result.BountyCredits;
             experience += result.ExperienceGained;
             alignment += result.AlignmentChange;
             ours = result.FightersRemaining ?? ours - (result.FightersLost ?? result.FightersSent);
-            if (result.EnemyFightersKilled is > 0 and { } killed && result.FightersLost is { } lost)
+            // Learn only from exact counts: a reported kill, or an obliterated ship whose whole fleet is known.
+            int? exactKilled = result.EnemyFightersKilled ?? (result.EnemyDestroyed && theirs > 0 ? theirs : null);
+            if (exactKilled is > 0 and { } killed && result.FightersLost is { } lost &&
+                (result.EnemyFightersKilled is not null || lost < result.FightersSent) &&
+                // A displayed fleet can be long spent (a Breen fired its 8,000 away before we attacked; 982 lost
+                // "killed 8,000" drove the rate to 0.50): ignore implausibly cheap kills.
+                lost / (double)killed >= 0.75)
             {
-                _learnedLossPerKill = Math.Clamp(_learnedLossPerKill * 0.7 + lost / (double)killed * 0.3, 0.5, 5);
+                _learnedLossPerKill = Math.Clamp(_learnedLossPerKill * 0.5 + lost / (double)killed * 0.5, 0.8, 5);
+            }
+            if (result.EnemyFightersRemaining is null && killedThisRound is { } estimated && !result.EnemyDestroyed)
+            {
+                theirs = Math.Max(0, theirs - estimated);
             }
             if (lastShieldPercent is { } before && result.ShieldPercentBefore is { } after &&
                 lastCaptureShot is { } shot && before > after)
@@ -1672,6 +1763,1751 @@ public sealed class AutonomousTestWorker(
         }
     }
 
+    // ------------------------------------------------------------------------------------------------------------
+    // Villain hunting (Game X): the FedPolice refuse a commission until the trader "defeats more villains". Alien
+    // pilots with criminal ranks (Robber, Terrorist, Menace, ...) roam outside FedSpace; one met in our sector is
+    // attacked when our fighters cover its fighters at the learned loss rate with room to spare, and the usual
+    // wear-down then tries to capture its ship. Players ("Traders") and good-ranked aliens are never attacked.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static readonly string[] VillainRanks =
+    [
+        "Nuisance", "Menace", "Smuggler", "Robber", "Terrorist", "Pirate", "Infamous", "Notorious", "Dread",
+        "Galactic Scourge", "Enemy of", "Heinous Overlord", "Prime Evil", "Annoyance"
+    ];
+    private readonly Dictionary<string, DateTimeOffset> _villainAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, byte> _computerAvoidedSectors = new();
+    private DateTimeOffset _nextComputerAvoidAt;
+    private DateTimeOffset _nextFleeAt;
+    private DateTimeOffset _nextAttackRedisplayAt;
+
+    // Combat reflex: runs first in every decision cycle (before movement verification, CIM refreshes or trade
+    // planning), because those steps can take minutes. Observed on Game X: an Enterprise with 55,000 fighters warped
+    // into Ferengi Marauder Rospor (63,307 fighters) and sat through five waves (2,500 shields and 29,500 fighters lost)
+    // while the cycle waited on movement verification and a 2m40s CIM refresh; the flee reflex lived after them.
+    private bool _reflexFighting;
+    private DateTimeOffset _bareSelfOutfitAt;
+    private DateTimeOffset _nextWorldTradeNeedPeekAt;
+    private DateTimeOffset _nextWorldTradeStatusAt;
+    private DateTimeOffset _nextBoardUpdateAt;
+    private bool _corpEarner;
+    private static readonly TimeSpan MovementVerificationPause = TimeSpan.FromMinutes(3);
+    private (int From, DateTimeOffset At, IReadOnlyDictionary<int, IReadOnlyList<SectorAlien>> Aliens)? _lookAhead;
+
+    private async Task<AutonomousTestActionResult?> TryCombatReflexAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        CancellationToken cancellationToken)
+    {
+        if (!allowGameActions ||
+            gameScriptRunner is not IAutonomousCombatOperations combat ||
+            situation.Presence != GamePresenceState.Connected ||
+            situation.Authentication != GameAuthenticationState.Authenticated ||
+            situation.Snapshot is not { } snapshot ||
+            GameplayRewardCalculator.IsEscapePod(snapshot))
+        {
+            return null;
+        }
+
+        SectorAlienScan scan = combat.ReadSectorAliens(currentAgentId);
+        int ours = snapshot.Ship?.Fighters ?? 0;
+
+        // Shots from an attacker the last sector display does not show (it warped in afterwards, or no display is
+        // recent at all): redisplay the sector now so the next cycle can flee or fight (observed: Ferengi warships
+        // stripped two ships while the scan was empty, and a Breen fired 33 waves after a long CIM refresh).
+        // A display under 45 seconds old that already lists aliens is enough to act on: the attacker keeps firing after
+        // each redisplay, so "shot newer than display" alone looped (observed: three redisplays while a 3,000-fighter
+        // Breen Scout stripped 2,327 shields from an Enterprise with 16,622 fighters).
+        bool attackerShown = scan.Aliens.Count > 0 && DateTimeOffset.UtcNow - scan.SeenAt <= TimeSpan.FromSeconds(45);
+        if (scan.WeaponsWarningAt is { } shotAt &&
+            DateTimeOffset.UtcNow - shotAt < TimeSpan.FromSeconds(90) &&
+            shotAt > scan.SeenAt &&
+            !attackerShown &&
+            DateTimeOffset.UtcNow >= _nextAttackRedisplayAt)
+        {
+            _nextAttackRedisplayAt = DateTimeOffset.UtcNow.AddSeconds(10);
+            await commandSender.SendAsync(currentAgentId, new GameCommandRequest(GameCommand.DisplayCurrentSector), cancellationToken)
+                .ConfigureAwait(false);
+            statusStore?.SetActivity(currentAgentId, "Under fire from an unseen attacker; redisplaying the sector", situation);
+            // Act on the redisplay in this same cycle: a cycle takes ~7 seconds and a Breen Scout fired 14 waves
+            // (2,340 shields) and warped out before the next cycle's attack (observed 2026-11-17).
+            for (int attempt = 0; attempt < 6 && !attackerShown; attempt++)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false);
+                scan = combat.ReadSectorAliens(currentAgentId);
+                attackerShown = scan.Aliens.Count > 0 && DateTimeOffset.UtcNow - scan.SeenAt <= TimeSpan.FromSeconds(10);
+            }
+            if (!attackerShown)
+            {
+                return AutonomousTestActionResult.StatusRefreshSent;
+            }
+        }
+
+        // The latest sector display is the most current position (the snapshot can lag a move, or a game-forced flee).
+        if (scan.Sector is not { } sector || sector <= 0)
+        {
+            return null;
+        }
+
+        // Flee reflex. Observed on Game X: a Breen Interdictor Warship (92,293 fighters) arrived, announced
+        // "powering up weapons systems!", and destroyed a Constellation with 3,552 fighters one prompt later. An
+        // alien stronger than us in our sector (or one powering up weapons) means warp out now, to a sector that is
+        // neither avoided nor the alien's; the sector is shunned for half an hour and the corp is warned.
+        if (scan.Sector == sector &&
+            DateTimeOffset.UtcNow - scan.SeenAt <= TimeSpan.FromSeconds(60) &&
+            !scan.FederationSpace)
+        {
+            SectorAlien? threat = scan.Aliens
+                // Under fire, flee only what we cannot beat at the hunt's margin; a beatable attacker is fought back.
+                .Where(alien => alien.Fighters > ours ||
+                                scan.WeaponsWarningAt is { } warned && DateTimeOffset.UtcNow - warned < TimeSpan.FromSeconds(60) &&
+                                ours < (int)Math.Ceiling(alien.Fighters * _learnedLossPerKill * 1.3) + CombatFighterReserve)
+                .OrderByDescending(alien => alien.Fighters)
+                .FirstOrDefault();
+            if (threat is not null && DateTimeOffset.UtcNow >= _nextFleeAt)
+            {
+                _nextFleeAt = DateTimeOffset.UtcNow.AddSeconds(15);
+                _combatSectors[sector] = DateTimeOffset.UtcNow + CombatSectorAvoidDuration;
+                IReadOnlySet<int> avoid = GetRouteAvoidSectors(sessionState);
+                // Prefer a warp avoided for nothing; failing that, anything but known alien territory (observed: every
+                // warp was on a temporary threat list, the ship stayed beside a 70,000-fighter Terrorist and lost its
+                // shields).
+                // Look before leaping: a holo scan shows what waits in each exit (observed: a HoloShip fled a Terrorist
+                // straight into a Breen Scout and was destroyed). Exits holding an alien stronger than us are skipped.
+                var dangerous = new HashSet<int>();
+                if (snapshot.HoloScannerInstalled is not false)
+                {
+                    try
+                    {
+                        IReadOnlyDictionary<int, IReadOnlyList<SectorAlien>> holo = await combat.HoloScanAsync(currentAgentId, cancellationToken)
+                            .ConfigureAwait(false);
+                        foreach ((int holoSector, IReadOnlyList<SectorAlien> holoAliens) in holo)
+                        {
+                            if (holoAliens.Any(alien => alien.Fighters > ours / 2))
+                            {
+                                dangerous.Add(holoSector);
+                            }
+                        }
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        logger.LogWarning(exception, "Holo scan before fleeing failed for agent {AgentId}.", currentAgentId);
+                    }
+                }
+                int? escape = scan.Warps.Where(warp => !avoid.Contains(warp) && !dangerous.Contains(warp) && warp != sector).Cast<int?>().FirstOrDefault() ??
+                              scan.Warps.Where(warp => !_team.AvoidSectors.Contains(warp) && !dangerous.Contains(warp) && warp != sector).Cast<int?>().FirstOrDefault() ??
+                              scan.Warps.Where(warp => !_team.AvoidSectors.Contains(warp) && warp != sector).Cast<int?>().FirstOrDefault();
+                if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+                {
+                    try
+                    {
+                        await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        logger.LogWarning(exception, "Could not stop World Trade before fleeing for agent {AgentId}.", currentAgentId);
+                    }
+                    sessionState.WorldTradeModeStarted = false;
+                    sessionState.ActiveScriptObjective = null;
+                }
+                sessionState.Travel = null;
+                string threatText = $"{threat.Race} {threat.Rank} {threat.Name} ({threat.ShipType ?? "unknown ship"}, {threat.Fighters:N0} fighters)".Replace("  ", " ");
+                if (!string.IsNullOrWhiteSpace(teamId))
+                {
+                    await PostTeamAsync(currentAgentId, "threat", $"{sector}|{threatText}", cancellationToken).ConfigureAwait(false);
+                }
+                // A much stronger alien follows us warp by warp (observed: a Breen Interdictor Warship chased an Enterprise
+                // from 6434 to 8343 and took 19,900 fighters); TransWarp straight to StarDock's FedSpace when fuel is aboard.
+                if (threat.Fighters > ours * 3 / 2 &&
+                    _lastKnownStarDockSector is { } safeDock && safeDock != sector &&
+                    snapshot.FuelOre is > 0 &&
+                    gameScriptRunner is IAutonomousPlanetOperations jump)
+                {
+                    try
+                    {
+                        if (await jump.TransWarpAsync(currentAgentId, safeDock, cancellationToken).ConfigureAwait(false) == TransWarpOutcome.Arrived)
+                        {
+                            string jumped = $"TransWarped from sector {sector} to StarDock {safeDock}: {threatText} outguns our {ours:N0} fighters.";
+                            statusStore?.RecordDecision(currentAgentId, "Fled a stronger alien", "FleeAlienThreat", jumped, situation);
+                            await JournalCombatAsync(currentAgentId, jumped, cancellationToken).ConfigureAwait(false);
+                            return AutonomousTestActionResult.Handled;
+                        }
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        logger.LogWarning(exception, "TransWarp escape failed for agent {AgentId}; fleeing by warp.", currentAgentId);
+                    }
+                }
+                if (escape is { } escapeSector)
+                {
+                    try
+                    {
+                        await commandSender.SendAsync(
+                            currentAgentId,
+                            new GameCommandRequest(GameCommand.MoveToSector, escapeSector),
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (InvalidOperationException exception)
+                    {
+                        // Observed: after the holo scan the prompt was not yet the Command prompt and the move was
+                        // refused, leaving the ship under fire. Redraw the prompt and retry the flee next cycle.
+                        _nextFleeAt = DateTimeOffset.MinValue;
+                        logger.LogWarning(exception, "Flee move from sector {Sector} refused for agent {AgentId}; retrying.", sector, currentAgentId);
+                        await commandSender.SendAsync(currentAgentId, new GameCommandRequest(GameCommand.DisplayCurrentSector), cancellationToken)
+                            .ConfigureAwait(false);
+                        return AutonomousTestActionResult.StatusRefreshSent;
+                    }
+                    sessionState.PendingMovementTarget = escapeSector;
+                    sessionState.PendingMovementOrigin = sector;
+                    sessionState.PendingMovementSentAt = DateTimeOffset.UtcNow;
+                }
+                string fled = escape is { } fledTo
+                    ? $"Fled sector {sector} to {fledTo}: {threatText} outguns our {ours:N0} fighters."
+                    : $"No safe warp out of sector {sector} from {threatText}; staying put.";
+                statusStore?.RecordDecision(currentAgentId, "Fled a stronger alien", "FleeAlienThreat", fled, situation);
+                logger.LogWarning("Agent {AgentId}: {Fled}", currentAgentId, fled);
+                await JournalCombatAsync(currentAgentId, fled, cancellationToken).ConfigureAwait(false);
+                return AutonomousTestActionResult.Handled;
+            }
+        }
+
+        // Under fire by something we outgun: fight back now rather than after the rest of the cycle.
+        if (attackerShown && !_reflexFighting &&
+            scan.WeaponsWarningAt is { } firedAt && DateTimeOffset.UtcNow - firedAt < TimeSpan.FromSeconds(90))
+        {
+            _reflexFighting = true;
+            try
+            {
+                return await TryHuntVillainAsync(currentAgentId, sessionState, situation, sector, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                _reflexFighting = false;
+            }
+        }
+
+        return null;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Clearing stale avoids (user report 2026-11-25): sectors avoided for a roaming alien or a fight stayed avoided after
+    // they were empty, so routes kept detouring. An avoided adjacent sector that a recent density scan shows at normal
+    // density with no NavHaz (no big fighter stacks, no mines) AND the holo look-ahead shows empty is taken off the
+    // corp's list; the ship computer's avoid list is then cleared and the remaining avoids are re-added.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static readonly Regex DensityScanLine = new(
+        @"Sector\s*\(?\s*(?<sector>\d+)\s*\)?\s*==>\s*(?<density>[\d,]+)\s+Warps\s*:\s*\d+\s+NavHaz\s*:\s*(?<haz>\d+)%",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private const int SafeSectorMaximumDensity = 500;
+    private DateTimeOffset _nextAvoidClearAt;
+    private bool _computerAvoidRebuildPending;
+
+    private async Task<AutonomousTestActionResult?> TryClearSafeAvoidsAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int sector,
+        IAutonomousCombatOperations combat,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(teamId) ||
+            DateTimeOffset.UtcNow < _nextAvoidClearAt ||
+            !IsCommandPromptEligible(situation))
+        {
+            return null;
+        }
+        var cleared = new List<int>();
+        if (_lookAhead is { } holo && holo.From == sector && DateTimeOffset.UtcNow - holo.At < TimeSpan.FromMinutes(2))
+        {
+            IReadOnlySet<int> avoided = GetRouteAvoidSectors(sessionState);
+            foreach (ObservedGameText line in situation.RecentServerText)
+            {
+                if (DensityScanLine.Match(line.Text) is not { Success: true } scan ||
+                    !int.TryParse(scan.Groups["sector"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int scanned) ||
+                    !avoided.Contains(scanned) ||
+                    cleared.Contains(scanned) ||
+                    !long.TryParse(scan.Groups["density"].Value.Replace(",", string.Empty, StringComparison.Ordinal),
+                        NumberStyles.None, CultureInfo.InvariantCulture, out long density) ||
+                    density > SafeSectorMaximumDensity ||
+                    scan.Groups["haz"].Value != "0" ||
+                    !holo.Aliens.TryGetValue(scanned, out IReadOnlyList<SectorAlien>? present) ||
+                    present.Count > 0)
+                {
+                    continue;
+                }
+                cleared.Add(scanned);
+            }
+        }
+        foreach (int safe in cleared)
+        {
+            _team.AvoidSectors.Remove(safe);
+            _serverAvoidedSectors.TryRemove(safe, out _);
+            sessionState.HostileSectors.Remove(safe);
+            _combatSectors.TryRemove(safe, out _);
+            await PostTeamAsync(currentAgentId, "unavoid",
+                string.Create(CultureInfo.InvariantCulture, $"{safe}|density and holo scans show it clear"), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        bool needRebuild = cleared.Count > 0 || _computerAvoidRebuildPending;
+        if (!needRebuild)
+        {
+            return null;
+        }
+        _nextAvoidClearAt = DateTimeOffset.UtcNow.AddMinutes(10);
+        _computerAvoidRebuildPending = false;
+        if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+        {
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+        }
+        IReadOnlyList<string> reply = await combat.ClearAvoidedSectorsAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+        // Everything still dangerous goes back on the computer's list through the usual one-by-one re-add.
+        _computerAvoidedSectors.Clear();
+        _serverAvoidedSectors.Clear();
+        string text = (cleared.Count > 0
+                ? $"Cleared avoid on sector(s) {string.Join(", ", cleared)}: density and holo scans show them clear. "
+                : "A corp mate cleared avoids; ")
+            + $"Ship computer avoid list reset; {_team.AvoidSectors.Count} still-dangerous sector(s) will be re-added: "
+            + string.Join(" | ", reply.TakeLast(3));
+        return RecordPlanetStep(currentAgentId, situation, "Cleared stale avoids", "ClearAvoids", text);
+    }
+
+    private async Task<AutonomousTestActionResult?> TryHuntVillainAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        CancellationToken cancellationToken)
+    {
+        if (!allowGameActions ||
+            gameScriptRunner is not IAutonomousCombatOperations combat ||
+            currentSector is not { } sector ||
+            situation.Snapshot is not { } snapshot ||
+            GameplayRewardCalculator.IsEscapePod(snapshot))
+        {
+            return null;
+        }
+
+        // Trust the ship's own Info screen over the remembered state ("Interdictor ON : Yes|No").
+        if (IsInterdictorHunter(snapshot) &&
+            situation.RecentServerText
+                .Where(line => line.ObservedAt > _interdictorSetAt) // a line older than our last switch is stale
+                .Select(line => InterdictorInfoLine.Match(line.Text))
+                .LastOrDefault(match => match.Success) is { } shown)
+        {
+            _interdictorOn = string.Equals(shown.Groups["state"].Value, "Yes", StringComparison.OrdinalIgnoreCase);
+        }
+        // The interdictor ship hunts with its generator ON the whole time (user, 2026-11-26: a Maquis slipped away
+        // because it was only switched on at attack time). It goes OFF only for other work (World Trade start).
+        if (!_interdictorOn &&
+            !sessionState.WorldTradeModeStarted &&
+            IsInterdictorHunter(snapshot) &&
+            IsCommandPromptEligible(situation))
+        {
+            await SwitchInterdictorAsync(currentAgentId, snapshot, on: true, cancellationToken).ConfigureAwait(false);
+            if (_interdictorOn)
+            {
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+        }
+
+        if (await TryClearSafeAvoidsAsync(currentAgentId, sessionState, situation, sector, combat, cancellationToken)
+                .ConfigureAwait(false) is { } clearedResult)
+        {
+            return clearedResult;
+        }
+
+        // Alien territory (a race's defensive fighters, or mines that detonated on entry) is shared with the corp and
+        // put on the ship computer's avoid list, so neither our routes nor the game's course plots go back in.
+        // Observed: Vulcan sector 26991 (50,000 fighters, 125 mines) hit twice, Bajoran 3199 (26,572) once.
+        if (!string.IsNullOrWhiteSpace(teamId))
+        {
+            foreach (int hostile in combat.ReadHostileTerritorySectors(currentAgentId))
+            {
+                if (_team.AvoidSectors.Add(hostile))
+                {
+                    await PostTeamAsync(currentAgentId, "avoid", $"{hostile}|alien territory (defensive fighters or mines)", cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
+        }
+        if (_team.AvoidSectors.FirstOrDefault(avoid => !_computerAvoidedSectors.ContainsKey(avoid)) is > 0 and int pendingAvoid &&
+            DateTimeOffset.UtcNow >= _nextComputerAvoidAt)
+        {
+            if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+            {
+                await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                sessionState.WorldTradeModeStarted = false;
+                sessionState.ActiveScriptObjective = null;
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+            _nextComputerAvoidAt = DateTimeOffset.UtcNow.AddSeconds(20);
+            try
+            {
+                IReadOnlyList<string> avoided = await combat.SetAvoidSectorAsync(currentAgentId, pendingAvoid, cancellationToken)
+                    .ConfigureAwait(false);
+                _computerAvoidedSectors[pendingAvoid] = 0;
+                _serverAvoidedSectors[pendingAvoid] = 0;
+                return RecordPlanetStep(currentAgentId, situation, "Avoided sector set", "SetAvoidSector",
+                    $"Put alien-territory sector {pendingAvoid} on the ship computer's avoid list: " + string.Join(" | ", avoided.TakeLast(3)));
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                _computerAvoidedSectors[pendingAvoid] = 0; // Routes still avoid it; only the game's plots may not.
+                logger.LogWarning(exception, "Could not add sector {Sector} to the avoid list for agent {AgentId}.", pendingAvoid, currentAgentId);
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+        }
+
+        SectorAlienScan scan = combat.ReadSectorAliens(currentAgentId);
+        int ours = snapshot.Ship?.Fighters ?? 0;
+
+        if (await TryCombatReflexAsync(currentAgentId, sessionState, situation, cancellationToken).ConfigureAwait(false) is { } reflexResult)
+        {
+            return reflexResult;
+        }
+
+        if (scan.Sector != sector || scan.FederationSpace || DateTimeOffset.UtcNow - scan.SeenAt > TimeSpan.FromSeconds(45))
+        {
+            return null;
+        }
+
+        // An alien that is firing at us is a target whatever its rank (observed: a Ferengi Dreadnaught with 29,439
+        // fighters fired 47 waves at an Enterprise with 55,000 and took 25,000 of them unanswered). Fighting back
+        // with capture-sized waves is also the corp's chance to take an alien ship.
+        bool underFire = scan.WeaponsWarningAt is { } firedAt && DateTimeOffset.UtcNow - firedAt < TimeSpan.FromSeconds(90);
+        SectorAlien? target = scan.Aliens
+            .Where(alien => underFire || VillainRanks.Any(rank => alien.Rank.StartsWith(rank, StringComparison.OrdinalIgnoreCase)))
+            .Where(alien => !_villainAttempts.TryGetValue(alien.Name, out DateTimeOffset retryAt) || DateTimeOffset.UtcNow >= retryAt)
+            .Where(alien => ours >= (int)Math.Ceiling(alien.Fighters * _learnedLossPerKill * 1.3) + CombatFighterReserve)
+            .OrderBy(alien => alien.Fighters)
+            .FirstOrDefault();
+        if (target is null)
+        {
+            return await TryHuntReportedThreatAsync(currentAgentId, sessionState, situation, sector, snapshot, ours, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        _villainAttempts[target.Name] = DateTimeOffset.UtcNow.AddMinutes(10);
+        if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+        {
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+        }
+        statusStore?.SetActivity(currentAgentId,
+            $"Hunting villain {target.Rank} {target.Name} ({target.ShipType ?? target.Race}, {target.Fighters:N0} fighters) in sector {sector}",
+            situation);
+        try
+        {
+            // The hunter's interdictor is already on (it holds the target, so a hit that leaves it alive no longer lets
+            // it warp out); make sure for a hunter that just finished other work.
+            if (IsInterdictorHunter(snapshot))
+            {
+                await SwitchInterdictorAsync(currentAgentId, snapshot, on: true, cancellationToken).ConfigureAwait(false);
+            }
+            await ResolveCombatAsync(
+                currentAgentId,
+                sessionState,
+                sector,
+                TimeSpan.Zero,
+                cancellationToken,
+                new CombatEncounterState(ours, target.Fighters, $"{target.Rank} {target.Name}", target.ShipType, true),
+                target.Name).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(teamId))
+            {
+                await PostTeamAsync(currentAgentId, "villain",
+                    $"{sector}|{target.Race}|{target.Rank} {target.Name}|{target.ShipType}|{target.Fighters}", cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Villain attack on {Target} failed for agent {AgentId}.", target.Name, currentAgentId);
+            await JournalCombatAsync(currentAgentId, $"Villain attack on {target.Name} failed: {exception.Message}", cancellationToken)
+                .ConfigureAwait(false);
+        }
+        return AutonomousTestActionResult.StatusRefreshPending;
+    }
+
+    private bool _interdictorOn;
+    private DateTimeOffset _interdictorSetAt;
+
+    /// <summary>
+    /// Every ship-to-ship transport goes through here. Leaving a ship shuts its Interdictor Generator off (observed
+    /// 2026-11-26: "Interdictor ON : No" after a round trip, and a Vulcan Warp Sled warped out of the next attack), so
+    /// any accepted transport forgets the remembered ON state and the hunt switches it back on aboard the hunter.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> TransportToShipAsync(
+        IAutonomousPlanetOperations operations,
+        string currentAgentId,
+        string shipType,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<string> lines = await operations.TransportToShipAsync(currentAgentId, shipType, cancellationToken)
+            .ConfigureAwait(false);
+        if (lines.Any(line => line.Contains("Security code accepted", StringComparison.OrdinalIgnoreCase)))
+        {
+            _interdictorOn = false;
+        }
+        return lines;
+    }
+    private static readonly Regex InterdictorInfoLine = new(@"Interdictor ON\s*:\s*(?<state>Yes|No)\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Soyuz planet errand (user guidance 2026-11-26): the Soyuz cannot land on planets. At home its pilot transports
+    // into the parked Enterprise, lands to withdraw working funds from the citadel treasury and to take the fighters
+    // the farms built, drops those fighters into the sector, transports back into the Soyuz and picks them up there,
+    // leaving the home sector's guard.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private string _errandStage = "None";
+    private bool _errandWithdraw;
+    private DateTimeOffset _nextErrandAt;
+    private const long HunterLowCredits = 1_000_000;
+    private const long HunterWithdrawal = 3_000_000;
+    private const int SoyuzFullFighters = 128_000;
+    private const string ParkedLandingShipType = "Enterprise";
+
+    private async Task<AutonomousTestActionResult?> TryRunHunterPlanetErrandAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        CancellationToken cancellationToken)
+    {
+        if (!allowGameActions ||
+            string.IsNullOrWhiteSpace(teamId) ||
+            currentSector is not { } sector ||
+            situation.Snapshot is not { } snapshot ||
+            gameScriptRunner is not IAutonomousPlanetOperations planets ||
+            !IsCommandPromptEligible(situation))
+        {
+            return null;
+        }
+        try
+        {
+            switch (_errandStage)
+            {
+                case "None":
+                {
+                    if (!_flyingInterdictorHunter ||
+                        DateTimeOffset.UtcNow < _nextErrandAt ||
+                        snapshot.SynchronizedCredits is not { } credits)
+                    {
+                        return null;
+                    }
+                    bool needFunds = credits < HunterLowCredits;
+                    bool needFighters = snapshot.Ship?.Fighters is < SoyuzFullFighters;
+                    if (!needFunds && !needFighters)
+                    {
+                        return null;
+                    }
+                    int? resolvedHome = _team.HomeSector;
+                    if (resolvedHome is null &&
+                        await EnsureHomeSectorAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false) is { HomeSector: > 0 } ownHome)
+                    {
+                        resolvedHome = ownHome.HomeSector;
+                    }
+                    if (resolvedHome is not { } home)
+                    {
+                        return null;
+                    }
+                    if (sector != home)
+                    {
+                        return sessionState.Travel is null
+                            ? await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, home,
+                                "home", "Soyuz planet errand: the parked Enterprise does the landing.", cancellationToken).ConfigureAwait(false)
+                            : null;
+                    }
+                    _nextErrandAt = DateTimeOffset.UtcNow.AddHours(2);
+                    _errandWithdraw = needFunds;
+                    IReadOnlyList<string> boarded = await TransportToShipAsync(planets, currentAgentId, ParkedLandingShipType, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (!boarded.Any(line => line.Contains("Security code accepted", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return RecordPlanetStep(currentAgentId, situation, "Soyuz errand skipped", "TransportToShip",
+                            "No parked Enterprise to transport into at home: " + string.Join(" | ", boarded.TakeLast(4)));
+                    }
+                    _errandStage = "Work";
+                    return RecordPlanetStep(currentAgentId, situation, "Transported into the parked Enterprise", "TransportToShip",
+                        $"Soyuz errand: aboard the Enterprise to land ({(needFunds ? "treasury funds and " : string.Empty)}farm fighters).");
+                }
+                case "Work":
+                {
+                    var notes = new List<string>();
+                    int taken = 0;
+                    foreach (string planetName in CitadelPlanetNames)
+                    {
+                        bool landed = false;
+                        try
+                        {
+                            await planets.LandOnPlanetAsync(currentAgentId, planetName, cancellationToken).ConfigureAwait(false);
+                            landed = true;
+                            if (_errandWithdraw && string.Equals(planetName, TreasuryPlanetName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                IReadOnlyList<string> withdrawn = await planets.WithdrawCitadelTreasuryAsync(currentAgentId, HunterWithdrawal, cancellationToken)
+                                    .ConfigureAwait(false);
+                                notes.Add($"withdrew {HunterWithdrawal:N0} ({string.Join(" | ", withdrawn.Where(line => line.Contains("Treasury has", StringComparison.OrdinalIgnoreCase)).TakeLast(1))})");
+                            }
+                            int reserve = string.Equals(planetName, TreasuryPlanetName, StringComparison.OrdinalIgnoreCase)
+                                ? TreasuryPlanetDefence
+                                : PlanetFighterReserve;
+                            int got = await planets.TakePlanetFightersAsync(currentAgentId, reserve, cancellationToken).ConfigureAwait(false);
+                            taken += got;
+                            notes.Add($"{planetName} {got:N0} fighters");
+                            await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                            landed = false;
+                        }
+                        catch (Exception exception) when (exception is not OperationCanceledException)
+                        {
+                            notes.Add($"{planetName} failed: {exception.Message}");
+                            if (landed)
+                            {
+                                try
+                                {
+                                    await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                                }
+                                catch (Exception leaveException) when (leaveException is not OperationCanceledException)
+                                {
+                                    logger.LogWarning(leaveException, "Could not leave {Planet} during the Soyuz errand for agent {AgentId}.", planetName, currentAgentId);
+                                }
+                            }
+                        }
+                    }
+                    _errandStage = "Drop";
+                    return RecordPlanetStep(currentAgentId, situation, "Planet work done in the Enterprise", "PlanetFighters",
+                        $"Took {taken:N0} farm fighters; " + string.Join("; ", notes));
+                }
+                case "Drop":
+                {
+                    int inSector = await planets.SetSectorFightersAsync(currentAgentId, 1, depositAll: true, cancellationToken).ConfigureAwait(false);
+                    _errandStage = "Back";
+                    return RecordPlanetStep(currentAgentId, situation, "Enterprise fighters dropped at home", "DropFighters",
+                        $"{inSector:N0} fighters now in the home sector for the Soyuz to collect.");
+                }
+                case "Back":
+                {
+                    IReadOnlyList<string> back = await TransportToShipAsync(planets, currentAgentId, SoyuzShipType, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (!back.Any(line => line.Contains("Security code accepted", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        // Stay in this stage and retry next cycle: the pilot must get back into the Soyuz.
+                        return RecordPlanetStep(currentAgentId, situation, "Soyuz transport retry", "TransportToShip",
+                            "Transport back into the Soyuz did not confirm: " + string.Join(" | ", back.TakeLast(4)));
+                    }
+                    _errandStage = "Pickup"; // The transport reset the interdictor state; the hunt turns it back on.
+                    return RecordPlanetStep(currentAgentId, situation, "Back aboard the Soyuz", "TransportToShip",
+                        "Back aboard the Soyuz to collect the fighters.");
+                }
+                case "Pickup":
+                {
+                    int left = await planets.SetSectorFightersAsync(currentAgentId, HomeSectorFighterGuard, depositAll: false, cancellationToken)
+                        .ConfigureAwait(false);
+                    _errandStage = "None";
+                    return RecordPlanetStep(currentAgentId, situation, "Soyuz collected the fighters", "TakeFighters",
+                        $"Soyuz took the fighters from the home sector; {left:N0} stay on guard.");
+                }
+                default:
+                    _errandStage = "None";
+                    return null;
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Soyuz planet errand stage {Stage} failed for agent {AgentId}.", _errandStage, currentAgentId);
+            // Never leave the pilot stranded in the Enterprise: drop what it carries and head back to the Soyuz.
+            _errandStage = _errandStage switch
+            {
+                "Work" => "Drop",
+                "Drop" => "Back",
+                "Pickup" => "None",
+                _ => _errandStage
+            };
+            statusStore?.SetActivity(currentAgentId, $"Soyuz errand step failed: {exception.Message}", situation);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+    }
+
+    // The corp's interdictor ship (the Soyuz Destroyer) is its hunter.
+    private bool IsInterdictorHunter(GameSnapshot snapshot) =>
+        snapshot.Ship?.ShipType is { } type &&
+        type.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) &&
+        !_shipTypesWithoutInterdictor.Contains(type) &&
+        !GameplayRewardCalculator.IsEscapePod(snapshot);
+    private readonly HashSet<string> _shipTypesWithoutInterdictor = new(StringComparer.OrdinalIgnoreCase);
+
+    private async Task SwitchInterdictorAsync(string currentAgentId, GameSnapshot snapshot, bool on, CancellationToken cancellationToken)
+    {
+        if (gameScriptRunner is not IAutonomousCombatOperations combat ||
+            snapshot.Ship?.ShipType is not { } shipType ||
+            _shipTypesWithoutInterdictor.Contains(shipType) ||
+            on == _interdictorOn)
+        {
+            return;
+        }
+        bool? state = await combat.SetInterdictorAsync(currentAgentId, on, cancellationToken).ConfigureAwait(false);
+        _interdictorSetAt = DateTimeOffset.UtcNow;
+        if (state is null)
+        {
+            _shipTypesWithoutInterdictor.Add(shipType);
+            _interdictorOn = false;
+            return;
+        }
+        _interdictorOn = state.Value;
+        await JournalCombatAsync(currentAgentId, $"Interdictor Generator {(state.Value ? "ON: hunting" : "OFF: other work")} ({shipType}).",
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Alignment farm (Game X): the FedPolice refuse a commission until alignment is high (about 1,000). Creating a
+    // planet is +10 alignment and +25 experience (observed), destroying one is -1. Members with credits to spare buy
+    // Genesis torpedoes at StarDock and launch corporate planets in quiet sectors, keeping every one of them. The
+    // home planet farm is left to its own routine.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private const int AlignmentFarmTarget = CommissionMinimumAlignment;
+    private const long AlignmentFarmMinimumCredits = 250_000;
+    private const long AlignmentFarmReserveCredits = 170_000;
+    private const long GenesisTorpedoCost = 40_000;
+    private const int AlignmentFarmPlanetsPerSector = 3;
+    private DateTimeOffset _alignmentFarmBlockedUntil;
+    private DateTimeOffset _alignmentWorldTradeStopAt;
+    private int _alignmentGenesisAboard;
+    private DateTimeOffset _alignmentGenesisCountedAt;
+    private int _alignmentPlanetSequence;
+    private DateTimeOffset _alignmentTripAt;
+
+    private async Task<AutonomousTestActionResult?> TryFarmAlignmentAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        int? starDockSector,
+        CancellationToken cancellationToken)
+    {
+        if (!allowGameActions ||
+            string.IsNullOrWhiteSpace(teamId) ||
+            gameScriptRunner is not IAutonomousPlanetOperations planets ||
+            currentSector is not { } sector ||
+            starDockSector is not { } dock ||
+            situation.Snapshot is not { SynchronizedCredits: { } credits } snapshot ||
+            GameplayRewardCalculator.IsEscapePod(snapshot) ||
+            snapshot.Alignment is not { } alignment ||
+            // Past the commission line the farm continues for experience: each planet is +25, and the Enterprise needs
+            // 4,096 (trading alone earned a commissioned member about 25 an hour).
+            alignment >= AlignmentFarmTarget && snapshot.Experience is not < EnterpriseMinimumExperience ||
+            DateTimeOffset.UtcNow < _alignmentFarmBlockedUntil)
+        {
+            return null;
+        }
+
+        // Rescues come first: a corp mate in a pod needs the credits this would spend on torpedoes.
+        if (_team.Needs.Any(need => DateTimeOffset.UtcNow - need.Value.At < TimeSpan.FromMinutes(40) &&
+                                    !_team.NeedAmounts.ContainsKey(need.Key) && // pods ask with no amount
+                                    !string.Equals(need.Key, currentAgentId, StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
+        PlanetCargoCounts cargo = planets.GetPlanetCargo(currentAgentId);
+        if (cargo.ObservedAt is { } seenAt && seenAt > _alignmentGenesisCountedAt && cargo.GenesisTorpedoes is { } aboard)
+        {
+            _alignmentGenesisAboard = aboard;
+            _alignmentGenesisCountedAt = seenAt;
+        }
+
+        bool atDock = sector == dock;
+        bool wantsToBuy = atDock && _alignmentGenesisAboard == 0 && credits >= AlignmentFarmMinimumCredits;
+        int planetsHere = _alignmentGenesisAboard > 0 && !atDock ? planets.GetPlanetsInCurrentSector(currentAgentId, sector).Count : 0;
+        bool canLaunchHere =
+            _alignmentGenesisAboard > 0 &&
+            !atDock &&
+            sector > 10 &&
+            sector != _home?.HomeSector &&
+            sector != _home?.GateSector &&
+            !GetRouteAvoidSectors(sessionState).Contains(sector) &&
+            planetsHere < AlignmentFarmPlanetsPerSector;
+        // Go and buy torpedoes: with top-ups skipped below the commission line, nothing else brings an armed member
+        // to StarDock any more (observed: 300k+ members farmed no planets for half an hour).
+        if (!wantsToBuy && !canLaunchHere &&
+            !atDock &&
+            _alignmentGenesisAboard == 0 &&
+            // Same line as growth funding (250k), so no member falls in a gap where neither applies (observed: 289k
+            // idled an hour without torpedoes or funds).
+            credits >= AlignmentFarmMinimumCredits &&
+            sessionState.Travel is null &&
+            DateTimeOffset.UtcNow >= _alignmentTripAt)
+        {
+            if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+            {
+                await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                sessionState.WorldTradeModeStarted = false;
+                sessionState.ActiveScriptObjective = null;
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+            _alignmentTripAt = DateTimeOffset.UtcNow.AddMinutes(20);
+            return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, dock,
+                "StarDock", "Buy Genesis torpedoes to raise alignment by creating planets.", cancellationToken).ConfigureAwait(false);
+        }
+        if (!wantsToBuy && !canLaunchHere)
+        {
+            return null;
+        }
+
+        // Buying and launching need the Command prompt; World Trade is stopped for it, at most every 5 minutes.
+        if (sessionState.WorldTradeModeStarted)
+        {
+            if (DateTimeOffset.UtcNow < _alignmentWorldTradeStopAt || gameScriptRunner is null)
+            {
+                return null;
+            }
+            _alignmentWorldTradeStopAt = DateTimeOffset.UtcNow.AddMinutes(5);
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+
+        try
+        {
+            if (wantsToBuy)
+            {
+                int affordable = (int)Math.Clamp((credits - AlignmentFarmReserveCredits) / GenesisTorpedoCost, 1, 10);
+                int bought = await planets.BuyStarDockHardwareAsync(currentAgentId, StarDockHardware.GenesisTorpedo, affordable, cancellationToken)
+                    .ConfigureAwait(false);
+                _alignmentGenesisAboard += bought;
+                _alignmentGenesisCountedAt = DateTimeOffset.UtcNow;
+                if (bought == 0)
+                {
+                    _alignmentFarmBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
+                }
+                return RecordPlanetStep(currentAgentId, situation, "Genesis bought for alignment", "BuyStarDockHardware",
+                    $"Bought {bought} Genesis torpedo(es) to raise alignment (now {alignment}) by creating planets.");
+            }
+
+            _alignmentPlanetSequence++;
+            string name = $"Meridian {currentAgentId[^2..]}-{DateTimeOffset.UtcNow:HHmm}-{_alignmentPlanetSequence}";
+            char? planetClass = await planets.LaunchGenesisTorpedoAsync(currentAgentId, name, corporate: true, cancellationToken)
+                .ConfigureAwait(false);
+            _alignmentGenesisAboard = Math.Max(0, _alignmentGenesisAboard - 1);
+            _alignmentGenesisCountedAt = DateTimeOffset.UtcNow;
+            string launched = $"Created corporate planet '{name}' (Class {planetClass?.ToString() ?? "?"}) in sector {sector} for alignment (was {alignment}).";
+            if (agentStore is not null)
+            {
+                await agentStore.AppendJournalEntryAsync(currentAgentId,
+                    new AgentJournalEntry(DateTimeOffset.UtcNow, "AlignmentFarm", launched), cancellationToken).ConfigureAwait(false);
+            }
+            return RecordPlanetStep(currentAgentId, situation, "Planet created for alignment", "LaunchGenesisTorpedo", launched);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _alignmentFarmBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(10);
+            logger.LogWarning(exception, "Alignment farm step failed for agent {AgentId}.", currentAgentId);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Home port upgrades (the user's preferred alignment source): upgrading a port where the corp has planets earns
+    // experience and alignment and grows the market for planet output. The home port's products are upgraded in
+    // the order that serves the farm: what it buys of Organics and Equipment (planet output to sell), then Fuel Ore
+    // (bought out for the planets), then the rest. Each pass spends a bounded budget and journals the reply, so the
+    // per-unit reward is learned from the game text.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private const long PortUpgradeMinimumCredits = 600_000;
+    private const long PortUpgradeReserveCredits = 400_000;
+    private const long PortUpgradeMaximumBudget = 300_000;
+    private static readonly int[] PortUnitCost = [0, 300, 500, 1_000];
+    private DateTimeOffset _portUpgradeBlockedUntil;
+    private bool _bankProbed;
+    private DateTimeOffset _enterpriseTripAt;
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Personal savings (user guidance): every agent has its own Galactic Bank account at StarDock that only it can
+    // use, so each keeps its account as full as it can; it is how a pod or a broke agent recovers on its own. Shared
+    // corp money belongs on a defended citadel planet instead. Bank menu (observed): D deposit, E examine balance,
+    // T transfer, W withdraw. The balance and any maximum are read from the game's replies and journaled.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private const long BankWorkingCash = 350_000;
+    private const long BankMinimumDeposit = 50_000;
+    private const long SavingsWithdrawal = 150_000;
+    private static readonly Regex BankNumber = new(@"(?<n>\d{1,3}(?:,\d{3})+|\d+)", RegexOptions.Compiled);
+    private long? _bankBalance;
+    private long? _bankMaximum = 500_000; // Game X: "you may not have more than 500,000 credits in your account".
+    private DateTimeOffset _bankBlockedUntil;
+
+    private static long? LastBankNumber(IEnumerable<string> lines, params string[] keywords) =>
+        lines.Where(line => keywords.Any(keyword => line.Contains(keyword, StringComparison.OrdinalIgnoreCase)))
+            .Select(line => BankNumber.Matches(line).Select(match => long.Parse(match.Groups["n"].Value.Replace(",", ""), CultureInfo.InvariantCulture)).ToArray())
+            .Where(numbers => numbers.Length > 0)
+            .Select(numbers => (long?)numbers.Max())
+            .LastOrDefault();
+
+    private async Task<long?> ReadBankBalanceAsync(string currentAgentId, IAutonomousPlanetOperations bank, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<string> examined = await bank.UseGalacticBankAsync(currentAgentId, "E", null, cancellationToken).ConfigureAwait(false);
+        string[] after = examined.SkipWhile(line => !line.Contains("? E", StringComparison.OrdinalIgnoreCase)).Skip(1)
+            .TakeWhile(line => !line.Contains("<Galactic Bank>", StringComparison.OrdinalIgnoreCase)).ToArray();
+        _bankBalance = LastBankNumber(after, "balance", "account", "credits") ?? _bankBalance;
+        if (agentStore is not null)
+        {
+            await agentStore.AppendJournalEntryAsync(currentAgentId,
+                new AgentJournalEntry(DateTimeOffset.UtcNow, "GalacticBank", "Balance: " + string.Join(" | ", after)), cancellationToken).ConfigureAwait(false);
+        }
+        return _bankBalance;
+    }
+
+    private async Task<AutonomousTestActionResult?> TryBankSavingsAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        int? starDockSector,
+        CancellationToken cancellationToken)
+    {
+        if (!allowGameActions ||
+            string.IsNullOrWhiteSpace(teamId) ||
+            starDockSector is not { } dock ||
+            currentSector != dock ||
+            sessionState.WorldTradeModeStarted ||
+            gameScriptRunner is not IAutonomousPlanetOperations bank ||
+            situation.Snapshot is not { SynchronizedCredits: { } credits } snapshot ||
+            GameplayRewardCalculator.IsEscapePod(snapshot) ||
+            credits < BankWorkingCash + BankMinimumDeposit ||
+            DateTimeOffset.UtcNow < _bankBlockedUntil ||
+            // Commissioned, experienced enough, but still in a Constellation: the money is for the Enterprise.
+            snapshot.Alignment is >= CommissionMinimumAlignment &&
+            snapshot.Experience is >= EnterpriseMinimumExperience &&
+            snapshot.Ship?.ShipType?.Contains("Constellation", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            return null;
+        }
+
+        _bankBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(20);
+        try
+        {
+            long deposit = credits - BankWorkingCash;
+            if (_bankMaximum is { } maximum && _bankBalance is { } balance)
+            {
+                deposit = Math.Min(deposit, Math.Max(0, maximum - balance));
+            }
+            if (deposit < BankMinimumDeposit)
+            {
+                return null;
+            }
+            IReadOnlyList<string> deposited = await bank.UseGalacticBankAsync(currentAgentId, "D", deposit, cancellationToken)
+                .ConfigureAwait(false);
+            string[] reply = deposited.SkipWhile(line => !line.Contains("? D", StringComparison.OrdinalIgnoreCase)).ToArray();
+            // A deposit question that names a limit ("max", "up to") teaches the account maximum.
+            if (LastBankNumber(reply, "max", "up to", "limit") is { } limit && limit > 0)
+            {
+                _bankMaximum = limit + (_bankBalance ?? 0);
+            }
+            long? balanceNow = await ReadBankBalanceAsync(currentAgentId, bank, cancellationToken).ConfigureAwait(false);
+            string summary = $"Deposited {deposit:N0} of {credits:N0} credits (keeping {BankWorkingCash:N0}); balance now {balanceNow?.ToString("N0", CultureInfo.InvariantCulture) ?? "?"}: " +
+                string.Join(" | ", reply.TakeLast(6));
+            if (agentStore is not null)
+            {
+                await agentStore.AppendJournalEntryAsync(currentAgentId,
+                    new AgentJournalEntry(DateTimeOffset.UtcNow, "GalacticBank", summary), cancellationToken).ConfigureAwait(false);
+            }
+            RecordPlanetStep(currentAgentId, situation, "Savings deposited", "BankDeposit", summary);
+            return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _bankBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(60);
+            logger.LogWarning(exception, "Bank deposit failed for agent {AgentId}.", currentAgentId);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+    }
+
+    /// <summary>
+    /// After a bank deposit or withdrawal the snapshot's credits are stale; the next routine must not plan with them
+    /// (observed: 278k banked, then a top-up budgeted from the old 628k spent the ship down to 49 credits and the
+    /// agent withdrew its savings straight back).
+    /// </summary>
+    private async Task<AutonomousTestActionResult> RefreshAfterBankAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        CancellationToken cancellationToken)
+    {
+        await commandSender.SendAsync(
+            currentAgentId,
+            new GameCommandRequest(GameCommand.RequestShipInformation),
+            cancellationToken).ConfigureAwait(false);
+        sessionState.PendingShipStatusRefreshSentAt = DateTimeOffset.UtcNow;
+        return AutonomousTestActionResult.StatusRefreshSent;
+    }
+
+    private async Task<AutonomousTestActionResult?> TryWithdrawSavingsAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        long credits,
+        CancellationToken cancellationToken,
+        long wanted = SavingsWithdrawal,
+        string purpose = "to recover")
+    {
+        if (!allowGameActions ||
+            gameScriptRunner is not IAutonomousPlanetOperations bank ||
+            DateTimeOffset.UtcNow < _bankWithdrawBlockedUntil)
+        {
+            return null;
+        }
+
+        _bankWithdrawBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
+        try
+        {
+            long? balance = await ReadBankBalanceAsync(currentAgentId, bank, cancellationToken).ConfigureAwait(false);
+            if (balance is not > 0)
+            {
+                return null; // Nothing saved: the corp rescue takes over.
+            }
+            long amount = Math.Min(balance.Value, wanted);
+            IReadOnlyList<string> withdrawn = await bank.UseGalacticBankAsync(currentAgentId, "W", amount, cancellationToken)
+                .ConfigureAwait(false);
+            _bankBalance = balance - amount;
+            string summary = $"Withdrew {amount:N0} of {balance:N0} saved credits {purpose} (had {credits:N0}): " +
+                string.Join(" | ", withdrawn.SkipWhile(line => !line.Contains("? W", StringComparison.OrdinalIgnoreCase)).TakeLast(5));
+            if (agentStore is not null)
+            {
+                await agentStore.AppendJournalEntryAsync(currentAgentId,
+                    new AgentJournalEntry(DateTimeOffset.UtcNow, "GalacticBank", summary), cancellationToken).ConfigureAwait(false);
+            }
+            RecordPlanetStep(currentAgentId, situation, "Savings withdrawn", "BankWithdraw", summary);
+            return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Bank withdrawal failed for agent {AgentId}.", currentAgentId);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+    }
+
+    private DateTimeOffset _bankWithdrawBlockedUntil;
+    private readonly HashSet<(int Sector, int Product)> _portProductsMaxed = [];
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Home citadel (user guidance, 2026-11-25): citadels on the home planets and their upgrades unlock planetary
+    // trade and planetary TransWarp (and, in TW2002, an Interdictor at the top level). The corp leader goes home
+    // every 90 minutes, lands on the Class M farm and builds or upgrades its citadel; the game's replies are
+    // journaled verbatim so its costs and prompts are learned.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static readonly string[] CitadelPlanetNames = ["Farm 2", "Farm 3", "Farm 5"];
+    private DateTimeOffset _nextCitadelWorkAt;
+
+    private async Task<AutonomousTestActionResult?> TryWorkHomeCitadelAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        CancellationToken cancellationToken)
+    {
+        // The Soyuz cannot land on planets (user, 2026-11-26); planet work is done by ships that can.
+        if (_flyingInterdictorHunter)
+        {
+            return null;
+        }
+        if (!allowGameActions ||
+            string.IsNullOrWhiteSpace(teamId) ||
+            !string.Equals(_team.Leader, currentAgentId, StringComparison.OrdinalIgnoreCase) ||
+            currentSector is not { } sector ||
+            DateTimeOffset.UtcNow < _nextCitadelWorkAt ||
+            situation.Snapshot is not { } snapshot ||
+            GameplayRewardCalculator.IsEscapePod(snapshot) ||
+            snapshot.Ship?.Fighters is < 10_000 ||
+            gameScriptRunner is not IAutonomousPlanetOperations planets ||
+            !IsCommandPromptEligible(situation))
+        {
+            return null;
+        }
+        // The team's home comes from an old bus message that a restart may not replay; the saved home is the same.
+        int? resolvedHome = _team.HomeSector;
+        if (resolvedHome is null &&
+            await EnsureHomeSectorAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false) is { HomeSector: > 0 } ownHome)
+        {
+            resolvedHome = ownHome.HomeSector;
+        }
+        if (resolvedHome is not { } home)
+        {
+            return null;
+        }
+        if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+        {
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+            sessionState.LastWorldTradeAttemptSector = null;
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        if (sector != home)
+        {
+            return sessionState.Travel is null
+                ? await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, home,
+                    "home", "Build or upgrade the home planet's citadel.", cancellationToken).ConfigureAwait(false)
+                : null;
+        }
+
+        _nextCitadelWorkAt = DateTimeOffset.UtcNow.AddMinutes(90);
+        var log = new List<string>();
+        foreach (string planetName in CitadelPlanetNames)
+        {
+            try
+            {
+                PlanetReport report = await planets.LandOnPlanetAsync(currentAgentId, planetName, cancellationToken).ConfigureAwait(false);
+                IReadOnlyList<string> reply = await planets.BuildOrUpgradeCitadelAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                string text = $"Planet #{report.PlanetNumber} '{report.Name}' (Class {report.ClassLetter}): " + string.Join(" | ", reply.TakeLast(25));
+                log.Add(text);
+                // The game lists what is missing ("You need 300 units of Fuel Ore to build a citadel."): ferry it from
+                // the home farm that makes it (Farm 3 Fuel Ore, Farm 5 Organics) to this planet.
+                foreach (string line in reply)
+                {
+                    Match missing = CitadelMissingProductLine.Match(line);
+                    if (!missing.Success ||
+                        !int.TryParse(missing.Groups["n"].Value.Replace(",", string.Empty, StringComparison.Ordinal),
+                            NumberStyles.None, CultureInfo.InvariantCulture, out int needed))
+                    {
+                        continue;
+                    }
+                    PlanetProduct product = missing.Groups["product"].Value.StartsWith("Fuel", StringComparison.OrdinalIgnoreCase)
+                        ? PlanetProduct.FuelOre
+                        : missing.Groups["product"].Value.StartsWith("Org", StringComparison.OrdinalIgnoreCase)
+                            ? PlanetProduct.Organics
+                            : PlanetProduct.Equipment;
+                    string? source = product switch
+                    {
+                        PlanetProduct.FuelOre => "Farm 3",
+                        PlanetProduct.Organics => "Farm 5",
+                        _ => null
+                    };
+                    if (source is null || string.Equals(source, planetName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    log.Add(await FerryPlanetProductAsync(planets, currentAgentId, product, needed, source, planetName,
+                        cancellationToken).ConfigureAwait(false));
+                }
+                if (agentStore is not null)
+                {
+                    await agentStore.AppendJournalEntryAsync(currentAgentId,
+                        new AgentJournalEntry(DateTimeOffset.UtcNow, "Citadel", text.Length <= 3000 ? text : text[..3000]),
+                        cancellationToken).ConfigureAwait(false);
+                }
+                // One planet per visit while the costs are being learned; the Class M farm comes first.
+                break;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Citadel work on {Planet} failed for agent {AgentId}.", planetName, currentAgentId);
+                log.Add($"{planetName}: {exception.Message}");
+                try
+                {
+                    await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception leaveException) when (leaveException is not OperationCanceledException)
+                {
+                    logger.LogWarning(leaveException, "Could not leave the planet after citadel work for agent {AgentId}.", currentAgentId);
+                }
+            }
+        }
+        string summary = string.Join(" || ", log);
+        await PostTeamAsync(currentAgentId, "citadel", summary.Length <= 400 ? summary : summary[..400], cancellationToken).ConfigureAwait(false);
+        return RecordPlanetStep(currentAgentId, situation, "Worked the home citadel", "Citadel",
+            summary.Length <= 300 ? summary : summary[..300]);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Home fighters (user guidance: farm planets are for building fighters). StarDock sells only a few thousand
+    // fighters per visit (observed 2026-11-25: three re-arms left a member at 250 fighters with 348k credits), so an
+    // under-armed Enterprise flies home and takes what the farms have built, leaving a defence on each planet.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private const int HomeFighterCollectBelow = 45_000;
+    private const int PlanetFighterReserve = 2_000;
+    private const int BareHullFighters = 2_000;
+    private const int BarePlanetFighterReserve = 200;
+    private DateTimeOffset _nextFighterCollectAt;
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Citadel treasury (user guidance: spare cash earns interest in a citadel's treasury, which must be well
+    // defended). A member holding far more than it needs flies home, brings the citadel planet's defence up to
+    // 10,000 fighters from its own (keeping 45,000 aboard), and deposits everything above a 10M working reserve
+    // (enough for ten 1M arms gifts to corp mates).
+    // ------------------------------------------------------------------------------------------------------------
+
+    private const long TreasuryDepositAbove = 20_000_000;
+    private const long TreasuryWorkingReserve = 10_000_000;
+    private const int TreasuryPlanetDefence = 10_000;
+    private const int TreasuryShipKeepsFighters = 45_000;
+    private const string TreasuryPlanetName = "Farm 2";
+    private DateTimeOffset _nextTreasuryDepositAt;
+
+    private async Task<AutonomousTestActionResult?> TryBankInCitadelAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        CancellationToken cancellationToken)
+    {
+        // The Soyuz cannot land on planets (user, 2026-11-26); planet work is done by ships that can.
+        if (_flyingInterdictorHunter)
+        {
+            return null;
+        }
+        if (!allowGameActions ||
+            string.IsNullOrWhiteSpace(teamId) ||
+            currentSector is not { } sector ||
+            DateTimeOffset.UtcNow < _nextTreasuryDepositAt ||
+            situation.Snapshot is not { SynchronizedCredits: { } credits } snapshot ||
+            credits < TreasuryDepositAbove ||
+            GameplayRewardCalculator.IsEscapePod(snapshot) ||
+            gameScriptRunner is not IAutonomousPlanetOperations planets ||
+            !IsCommandPromptEligible(situation))
+        {
+            return null;
+        }
+        int? resolvedHome = _team.HomeSector;
+        if (resolvedHome is null &&
+            await EnsureHomeSectorAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false) is { HomeSector: > 0 } ownHome)
+        {
+            resolvedHome = ownHome.HomeSector;
+        }
+        if (resolvedHome is not { } home)
+        {
+            return null;
+        }
+        if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+        {
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+            sessionState.LastWorldTradeAttemptSector = null;
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        if (sector != home)
+        {
+            return sessionState.Travel is null
+                ? await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, home,
+                    "home", "Deposit spare credits in the home citadel's treasury.", cancellationToken).ConfigureAwait(false)
+                : null;
+        }
+
+        _nextTreasuryDepositAt = DateTimeOffset.UtcNow.AddHours(2);
+        long deposit = credits - TreasuryWorkingReserve;
+        int shipFighters = snapshot.Ship?.Fighters ?? 0;
+        string detail;
+        bool landed = false;
+        try
+        {
+            await planets.LandOnPlanetAsync(currentAgentId, TreasuryPlanetName, cancellationToken).ConfigureAwait(false);
+            landed = true;
+            int left = await planets.LeavePlanetFightersAsync(currentAgentId, TreasuryPlanetDefence,
+                Math.Max(0, shipFighters - TreasuryShipKeepsFighters), cancellationToken).ConfigureAwait(false);
+            if (left < 0)
+            {
+                // User rule: the treasury must be well defended; no deposit into an undefended citadel.
+                await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                landed = false;
+                _nextTreasuryDepositAt = DateTimeOffset.UtcNow.AddMinutes(45);
+                detail = $"Did not deposit: {TreasuryPlanetName} could not be brought to {TreasuryPlanetDefence:N0} fighters.";
+            }
+            else
+            {
+                IReadOnlyList<string> reply = await planets.DepositCitadelTreasuryAsync(currentAgentId, deposit, cancellationToken)
+                    .ConfigureAwait(false);
+                await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                landed = false;
+                detail = $"Left {left:N0} fighters on {TreasuryPlanetName} and deposited {deposit:N0} credits: " +
+                    string.Join(" | ", reply.TakeLast(6));
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Citadel treasury deposit failed for agent {AgentId}.", currentAgentId);
+            detail = $"Treasury deposit failed: {exception.Message}";
+            if (landed)
+            {
+                try
+                {
+                    await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception leaveException) when (leaveException is not OperationCanceledException)
+                {
+                    logger.LogWarning(leaveException, "Could not leave the planet after the treasury visit for agent {AgentId}.", currentAgentId);
+                }
+            }
+        }
+        if (agentStore is not null)
+        {
+            await agentStore.AppendJournalEntryAsync(currentAgentId,
+                new AgentJournalEntry(DateTimeOffset.UtcNow, "Treasury", detail.Length <= 3000 ? detail : detail[..3000]),
+                cancellationToken).ConfigureAwait(false);
+        }
+        await PostTeamAsync(currentAgentId, "treasury", detail.Length <= 400 ? detail : detail[..400], cancellationToken).ConfigureAwait(false);
+        return RecordPlanetStep(currentAgentId, situation, "Banked spare credits in the citadel", "Treasury",
+            detail.Length <= 300 ? detail : detail[..300]);
+    }
+
+    private async Task<AutonomousTestActionResult?> TryCollectHomeFightersAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        CancellationToken cancellationToken)
+    {
+        // The Soyuz cannot land on planets (user, 2026-11-26); planet work is done by ships that can.
+        if (_flyingInterdictorHunter)
+        {
+            return null;
+        }
+        if (!allowGameActions ||
+            string.IsNullOrWhiteSpace(teamId) ||
+            currentSector is not { } sector ||
+            DateTimeOffset.UtcNow < _nextFighterCollectAt ||
+            situation.Snapshot is not { } snapshot ||
+            GameplayRewardCalculator.IsEscapePod(snapshot) ||
+            // A ship with no scanner cannot cross unexplored sectors (observed: a scanner-less shuttle retried a blocked
+            // move home twice a second); it upgrades its ship first.
+            !(snapshot.HoloScannerInstalled == true || snapshot.DensityScannerInstalled == true) ||
+            snapshot.Ship?.Fighters is not { } fighters ||
+            // An under-armed Enterprise, or any nearly bare hull (observed: a 250-fighter ship fled every alien for an
+            // hour because StarDock had no fighters left to sell).
+            !(fighters < BareHullFighters ||
+              snapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true &&
+              fighters < HomeFighterCollectBelow) ||
+            gameScriptRunner is not IAutonomousPlanetOperations planets ||
+            !IsCommandPromptEligible(situation))
+        {
+            return null;
+        }
+        // Only the leader reliably has the team's home after a restart (it comes from an old bus message); every member
+        // has the same home saved in its own configuration (observed: 03 waited at StarDock instead of collecting).
+        int? resolvedHome = _team.HomeSector;
+        if (resolvedHome is null &&
+            await EnsureHomeSectorAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false) is { HomeSector: > 0 } ownHome)
+        {
+            resolvedHome = ownHome.HomeSector;
+        }
+        if (resolvedHome is not { } home)
+        {
+            return null;
+        }
+        if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+        {
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+            sessionState.LastWorldTradeAttemptSector = null;
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        if (sector != home)
+        {
+            return sessionState.Travel is null
+                ? await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, home,
+                    "home", "Collect the fighters the home farms have built.", cancellationToken).ConfigureAwait(false)
+                : null;
+        }
+
+        _nextFighterCollectAt = DateTimeOffset.UtcNow.AddMinutes(60);
+        int total = 0;
+        var notes = new List<string>();
+        foreach (string planetName in CitadelPlanetNames)
+        {
+            bool landed = false;
+            try
+            {
+                await planets.LandOnPlanetAsync(currentAgentId, planetName, cancellationToken).ConfigureAwait(false);
+                landed = true;
+                // The treasury planet keeps its full guard: collecting must never strip the citadel's defence.
+                int reserve = string.Equals(planetName, TreasuryPlanetName, StringComparison.OrdinalIgnoreCase)
+                    ? TreasuryPlanetDefence
+                    : fighters < BareHullFighters ? BarePlanetFighterReserve : PlanetFighterReserve;
+                int taken = await planets.TakePlanetFightersAsync(currentAgentId, reserve, cancellationToken)
+                    .ConfigureAwait(false);
+                await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                landed = false;
+                total += taken;
+                notes.Add($"{planetName} {taken:N0}");
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Taking fighters from {Planet} failed for agent {AgentId}.", planetName, currentAgentId);
+                notes.Add($"{planetName} failed: {exception.Message}");
+                if (landed)
+                {
+                    try
+                    {
+                        await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception leaveException) when (leaveException is not OperationCanceledException)
+                    {
+                        logger.LogWarning(leaveException, "Could not leave the planet after taking fighters for agent {AgentId}.", currentAgentId);
+                    }
+                }
+            }
+        }
+        return RecordPlanetStep(currentAgentId, situation, "Collected fighters from the home farms", "PlanetFighters",
+            $"Took {total:N0} fighters (had {fighters:N0}): " + string.Join("; ", notes));
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Class 0 ports (user guidance 2026-11-25): Sol, Rylos and Alpha Centauri sell fighters, shields and holds too, so
+    // an under-armed ship is not limited to StarDock's few thousand fighters per visit. Members share every Class 0
+    // port they see; one that is short on fighters while StarDock is on cooldown re-arms at one it has not used lately.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static readonly Regex ClassZeroPortLine = new(@"^\s*Ports\s*:\s*(?<name>[^,]+),\s*Class 0\b", RegexOptions.Compiled);
+    private readonly Dictionary<int, DateTimeOffset> _classZeroVisitedAt = [];
+    private static readonly TimeSpan ClassZeroRevisitAfter = TimeSpan.FromMinutes(45);
+    private const long ClassZeroMinimumCredits = 400_000;
+
+    private async Task ShareClassZeroPortsAsync(string currentAgentId, GameSituationReport situation, CancellationToken cancellationToken)
+    {
+        // Ports this member's map already knows (user: the member that found Rylos and Alpha should share them).
+        if (gameWorldProvider is not null)
+        {
+            foreach ((int knownSector, string knownName) in await gameWorldProvider.GetClassZeroPortsAsync(cancellationToken)
+                         .ConfigureAwait(false))
+            {
+                if (_team.ClassZeroPorts.TryAdd(knownSector, knownName))
+                {
+                    await PostTeamAsync(currentAgentId, "class0",
+                        string.Create(CultureInfo.InvariantCulture, $"{knownSector}|{knownName}"), cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        int? displayedSector = null;
+        foreach (ObservedGameText line in situation.RecentServerText)
+        {
+            if (SectorHeaderLine.Match(line.Text) is { Success: true } header &&
+                int.TryParse(header.Groups["sector"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int headerSector))
+            {
+                displayedSector = headerSector;
+                continue;
+            }
+            if (displayedSector is { } portSector &&
+                ClassZeroPortLine.Match(line.Text) is { Success: true } port &&
+                !_team.ClassZeroPorts.ContainsKey(portSector))
+            {
+                string name = port.Groups["name"].Value.Trim();
+                _team.ClassZeroPorts[portSector] = name;
+                await PostTeamAsync(currentAgentId, "class0",
+                    string.Create(CultureInfo.InvariantCulture, $"{portSector}|{name}"), cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task<AutonomousTestActionResult?> TryRearmAtClassZeroPortAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        CancellationToken cancellationToken)
+    {
+        if (!allowGameActions ||
+            string.IsNullOrWhiteSpace(teamId) ||
+            currentSector is not { } sector ||
+            // Only while StarDock is on its re-arm cooldown, i.e. right after StarDock sold what it had.
+            DateTimeOffset.UtcNow >= _outfitBlockedUntil ||
+            situation.Snapshot is not { SynchronizedCredits: { } credits } snapshot ||
+            credits < ClassZeroMinimumCredits ||
+            GameplayRewardCalculator.IsEscapePod(snapshot) ||
+            snapshot.Ship?.ShipType is not { } shipType ||
+            snapshot.Ship?.Fighters is not { } fighters ||
+            gameScriptRunner is not IAutonomousPlanetOperations shipyard ||
+            !IsCommandPromptEligible(situation))
+        {
+            return null;
+        }
+        int maximumFighters = shipType.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) ? 130_000
+            : shipType.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) ? 55_000
+            : 0;
+        if (maximumFighters == 0 || fighters >= maximumFighters - 2_000)
+        {
+            return null;
+        }
+        int? portSector = _team.ClassZeroPorts.Keys
+            .Where(candidate => !_classZeroVisitedAt.TryGetValue(candidate, out DateTimeOffset visited) ||
+                                DateTimeOffset.UtcNow - visited >= ClassZeroRevisitAfter)
+            .OrderBy(candidate => candidate == sector ? 0 : 1)
+            .Select(candidate => (int?)candidate)
+            .FirstOrDefault();
+        if (portSector is not { } target)
+        {
+            return null;
+        }
+        if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+        {
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        if (sector != target)
+        {
+            return sessionState.Travel is null
+                ? await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, target,
+                    _team.ClassZeroPorts[target], "Re-arm at a Class 0 port: StarDock is out of fighters.", cancellationToken)
+                    .ConfigureAwait(false)
+                : null;
+        }
+
+        _classZeroVisitedAt[target] = DateTimeOffset.UtcNow;
+        long budget = Math.Max(1, credits - OutfitRichReserve);
+        IReadOnlyList<string> armed = await shipyard
+            .BuyStarDockDefensesAsync(currentAgentId, budget, cancellationToken, includeHolds: false, classZeroPort: true)
+            .ConfigureAwait(false);
+        string text = $"Re-armed at Class 0 port {_team.ClassZeroPorts[target]} (sector {target}, budget {budget:N0}, had {fighters:N0} fighters): " +
+                      string.Join(" | ", armed.Where(line => line.Contains("fighters", StringComparison.OrdinalIgnoreCase) ||
+                                                             line.Contains("You have", StringComparison.OrdinalIgnoreCase)).TakeLast(4));
+        await SaveShipUpgradeAsync(currentAgentId, cancellationToken, text).ConfigureAwait(false);
+        return RecordPlanetStep(currentAgentId, situation, "Re-armed at a Class 0 port", "BuyDefenses", text);
+    }
+
+    private static readonly Regex CitadelMissingProductLine = new(
+        @"You need (?<n>[\d,]+) units of (?<product>Fuel Ore|Organics|Equipment)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    // From the Command prompt in the home sector: take product from the farm that makes it and leave it on the target
+    // planet, one hold load per trip (a few trips at most); ends at the Command prompt.
+    private async Task<string> FerryPlanetProductAsync(
+        IAutonomousPlanetOperations planets,
+        string agentId,
+        PlanetProduct product,
+        int needed,
+        string sourcePlanet,
+        string targetPlanet,
+        CancellationToken cancellationToken)
+    {
+        int delivered = 0;
+        string note = string.Empty;
+        for (int trip = 0; trip < 4 && delivered < needed; trip++)
+        {
+            bool landed = false;
+            try
+            {
+                await planets.LandOnPlanetAsync(agentId, sourcePlanet, cancellationToken).ConfigureAwait(false);
+                landed = true;
+                int taken = await planets.MovePlanetProductAsync(agentId, product, take: true, needed - delivered,
+                    cancellationToken).ConfigureAwait(false);
+                await planets.LeavePlanetAsync(agentId, cancellationToken).ConfigureAwait(false);
+                landed = false;
+                if (taken <= 0)
+                {
+                    note = $" ({sourcePlanet} offered none: empty planet or full holds)";
+                    break;
+                }
+                await planets.LandOnPlanetAsync(agentId, targetPlanet, cancellationToken).ConfigureAwait(false);
+                landed = true;
+                int left = await planets.MovePlanetProductAsync(agentId, product, take: false, taken,
+                    cancellationToken).ConfigureAwait(false);
+                await planets.LeavePlanetAsync(agentId, cancellationToken).ConfigureAwait(false);
+                landed = false;
+                delivered += left;
+                if (left <= 0)
+                {
+                    note = $" ({targetPlanet} accepted none)";
+                    break;
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Ferrying {Product} to {Planet} failed for agent {AgentId}.", product, targetPlanet, agentId);
+                note = $" (failed: {exception.Message})";
+                if (landed)
+                {
+                    try
+                    {
+                        await planets.LeavePlanetAsync(agentId, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception leaveException) when (leaveException is not OperationCanceledException)
+                    {
+                        logger.LogWarning(leaveException, "Could not leave the planet after ferrying for agent {AgentId}.", agentId);
+                    }
+                }
+                break;
+            }
+        }
+        string summary = $"Ferried {delivered:N0}/{needed:N0} {product} from {sourcePlanet} to {targetPlanet}{note}";
+        if (agentStore is not null)
+        {
+            await agentStore.AppendJournalEntryAsync(agentId,
+                new AgentJournalEntry(DateTimeOffset.UtcNow, "Citadel", summary), cancellationToken).ConfigureAwait(false);
+        }
+        return summary;
+    }
+
+    private async Task<AutonomousTestActionResult?> TryUpgradeHomePortAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        CancellationToken cancellationToken)
+    {
+        if (!allowGameActions ||
+            string.IsNullOrWhiteSpace(teamId) ||
+            _home is not { HomeSector: > 0 } home ||
+            currentSector is not { } portSector ||
+            gameScriptRunner is not IAutonomousPlanetOperations planets ||
+            gameWorldProvider is null ||
+            situation.Snapshot is not { SynchronizedCredits: { } credits } snapshot ||
+            GameplayRewardCalculator.IsEscapePod(snapshot) ||
+            credits < PortUpgradeMinimumCredits ||
+            DateTimeOffset.UtcNow < _portUpgradeBlockedUntil)
+        {
+            return null;
+        }
+
+        int? portClass = await gameWorldProvider.GetPortClassAsync(portSector, cancellationToken).ConfigureAwait(false);
+        if (portSector != home.HomeSector)
+        {
+            // Inside the home bubble (within 3 hops of home, not through the gate), SBB, SxB (SSB) and BBB ports are
+            // worth building up too (user guidance: SBB first).
+            if (portClass is not (3 or 4 or 8) || portSector == home.GateSector)
+            {
+                return null;
+            }
+            IReadOnlyList<int> toHome = await gameWorldProvider.GetRouteAvoidingAsync(
+                portSector, home.HomeSector, new HashSet<int>(), cancellationToken).ConfigureAwait(false);
+            if (toHome.Count is < 2 or > 4 || toHome.Contains(home.GateSector))
+            {
+                return null;
+            }
+        }
+        string pattern = portClass switch
+        {
+            1 => "BBS", 2 => "BSB", 3 => "SBB", 4 => "SSB", 5 => "SBS", 6 => "BSS", 7 => "SSS", 8 => "BBB", _ => "???"
+        };
+        // 1 Fuel Ore, 2 Organics, 3 Equipment: bought Organics/Equipment first, then sold Fuel Ore, then the rest.
+        int[] order = new[] { 2, 3, 1 }.Where(product => pattern[product - 1] == 'B')
+            .Concat(pattern[0] == 'S' ? [1] : [])
+            .Concat([1, 2, 3])
+            .Distinct()
+            .Where(product => !_portProductsMaxed.Contains((portSector, product)))
+            .ToArray();
+        if (order.Length == 0)
+        {
+            return null;
+        }
+
+        if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+        {
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+
+        int product = order[0];
+        long budget = Math.Min(PortUpgradeMaximumBudget, credits - PortUpgradeReserveCredits);
+        int units = (int)Math.Max(1, budget / PortUnitCost[product]);
+        _portUpgradeBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(20);
+        try
+        {
+            PortUpgradeResult upgrade = await planets.UpgradePortAsync(currentAgentId, product, units, cancellationToken)
+                .ConfigureAwait(false);
+            if (upgrade.NoPort)
+            {
+                _portUpgradeBlockedUntil = DateTimeOffset.UtcNow.AddHours(6);
+            }
+            else if (upgrade.MaximumUnits is 0 || upgrade.UnitsInvested >= upgrade.MaximumUnits)
+            {
+                _portProductsMaxed.Add((portSector, product));
+            }
+            string productName = product switch { 1 => "Fuel Ore", 2 => "Organics", _ => "Equipment" };
+            string summary =
+                $"Port in sector {portSector} ({pattern}) {productName}: invested {upgrade.UnitsInvested} of max {upgrade.MaximumUnits?.ToString(CultureInfo.InvariantCulture) ?? "?"} units " +
+                $"(about {upgrade.UnitsInvested * (long)PortUnitCost[product]:N0} credits) at alignment {snapshot.Alignment}: " +
+                string.Join(" | ", upgrade.Lines.Where(line =>
+                    line.Contains("receive", StringComparison.OrdinalIgnoreCase) ||
+                    line.Contains("alignment", StringComparison.OrdinalIgnoreCase) ||
+                    line.Contains("upgraded", StringComparison.OrdinalIgnoreCase) ||
+                    line.Contains("construction", StringComparison.OrdinalIgnoreCase) ||
+                    line.Contains("credits", StringComparison.OrdinalIgnoreCase)).TakeLast(5));
+            if (agentStore is not null)
+            {
+                await agentStore.AppendJournalEntryAsync(currentAgentId,
+                    new AgentJournalEntry(DateTimeOffset.UtcNow, "PortUpgrade", summary), cancellationToken).ConfigureAwait(false);
+            }
+            await PostTeamAsync(currentAgentId, "port", $"{portSector}|{pattern}|{productName}|{upgrade.UnitsInvested}", cancellationToken)
+                .ConfigureAwait(false);
+            return RecordPlanetStep(currentAgentId, situation, "Home port upgraded", "UpgradePort", summary);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _portUpgradeBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
+            logger.LogWarning(exception, "Home port upgrade failed for agent {AgentId}.", currentAgentId);
+            await JournalCombatAsync(currentAgentId, $"Home port upgrade failed: {exception.Message}", cancellationToken)
+                .ConfigureAwait(false);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Proactive hunting (goal: capture alien ships). A strong ship (20,000+ fighters, 1,000+ shields) flies to an
+    // alien a corp mate reported in the last 10 minutes ("threat" posts carry the sector and fighter count) when it
+    // can beat it at the hunt margin; on arrival the normal hunt/fight-back engages with capture-sized waves.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private readonly Dictionary<int, DateTimeOffset> _huntedSectors = [];
+
+    private async Task<AutonomousTestActionResult?> TryHuntReportedThreatAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int sector,
+        GameSnapshot snapshot,
+        int ours,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(teamId) ||
+            ours < 20_000 ||
+            snapshot.Shields is < 1_000 ||
+            sessionState.Travel is not null)
+        {
+            return null;
+        }
+
+        var quarry = _team.Threats
+            .Where(threat => DateTimeOffset.UtcNow - threat.Value.At < TimeSpan.FromMinutes(10) &&
+                             threat.Key != sector &&
+                             threat.Key > 10 &&
+                             !_team.AvoidSectors.Contains(threat.Key) &&
+                             !(_huntedSectors.TryGetValue(threat.Key, out DateTimeOffset huntedAt) &&
+                               DateTimeOffset.UtcNow - huntedAt < TimeSpan.FromMinutes(15)) &&
+                             ours >= (int)Math.Ceiling(threat.Value.Fighters * _learnedLossPerKill * 1.3) + CombatFighterReserve)
+            .OrderByDescending(threat => threat.Value.At)
+            .Select(threat => (Sector: threat.Key, threat.Value.Fighters, threat.Value.Text))
+            .FirstOrDefault();
+        if (quarry.Sector == 0)
+        {
+            return null;
+        }
+
+        _huntedSectors[quarry.Sector] = DateTimeOffset.UtcNow;
+        _combatSectors.TryRemove(quarry.Sector, out _); // the report shunned it for everyone; the hunter goes in
+        if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+        {
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+        }
+        statusStore?.SetActivity(currentAgentId,
+            $"Hunting a reported alien in sector {quarry.Sector} ({quarry.Fighters:N0} fighters): {quarry.Text}", situation);
+        return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, quarry.Sector,
+            "hunt", $"Hunt the alien a corp mate reported: {quarry.Text}", cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task JournalCombatAsync(string currentAgentId, string message, CancellationToken cancellationToken)
     {
         if (agentStore is null)
@@ -1726,6 +3562,13 @@ public sealed class AutonomousTestWorker(
     /// True while the last refurb found nothing worth buying with the budget (its cooldown is active). Credits above
     /// the refurb threshold are then free for World Trade instead of being held for a refurb that cannot use them.
     /// </summary>
+    // Game X Enterprise maxima are 55,000 fighters and 2,500 shields; a few lost to debris (2,480 shields) sent a 5M
+    // Enterprise touring refurb ports for 20 shields after every restart. Near the top, keep trading; the StarDock
+    // outfit routine still tops it up when it docks.
+    private static bool IsNearlyMaxedForRefurb(GameSnapshot? snapshot) =>
+        // Shields may be absent from World Trade's partial snapshots (only an observed low value counts against it).
+        snapshot?.Ship?.Fighters is >= 50_000 && snapshot.Shields is not < 2_000;
+
     private bool IsRefurbBudgetIdle(AutonomousTestSessionState sessionState) =>
         sessionState.RefurbRoutineCompletedAt is { } completedAt &&
         DateTimeOffset.UtcNow - completedAt < RefurbRoutineCooldown &&
@@ -1741,7 +3584,11 @@ public sealed class AutonomousTestWorker(
     private const int PlanetFerriesPerBatch = 4;
     private const int MinimumColonistHolds = 20;
     private const int MaximumTransWarpFuelHolds = 30;
-    private const long PlanetColonistTargetThousands = 500;
+    // User guidance (2026-11-25): the farms were left at ~500 thousand colonists, far below what they can hold, so
+    // product and fighter output stayed small. Fill each to 3 million (production and fighters scale with colonists).
+    // Now only a safety cap: each farm is filled until its daily output stops rising (overpopulation lowers it), which
+    // RoleSaturated records; planet fighter production has to outpace StarDock's few thousand per visit (user, 2026-11-25).
+    private const long PlanetColonistTargetThousands = 20_000;
     private const long PlanetWorkMinimumCredits = AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits;
     private static readonly TimeSpan PlanetColonizeBreak = TimeSpan.FromMinutes(20);
     private static readonly TimeSpan PlanetFailureBackoff = TimeSpan.FromMinutes(15);
@@ -1760,6 +3607,10 @@ public sealed class AutonomousTestWorker(
         public int NameSequence { get; set; }
         public Dictionary<PlanetProduct, string> Roles { get; } = [];
         public Dictionary<PlanetProduct, long> RoleColonists { get; } = [];
+        // User guidance (2026-11-25): colonise only to the most productive level; past it overpopulation lowers output.
+        // The last landing's (colonists, daily product) per farm, and the farms whose output stopped rising.
+        public Dictionary<PlanetProduct, (long Colonists, long Daily)> RoleLastOutput { get; } = [];
+        public HashSet<PlanetProduct> RoleSaturated { get; } = [];
         public Dictionary<PlanetProduct, char> Targets { get; } = new()
         {
             [PlanetProduct.FuelOre] = 'L',
@@ -1788,18 +3639,26 @@ public sealed class AutonomousTestWorker(
         public bool CreationPending => PlanetRoles.Any(role => !Roles.ContainsKey(role));
 
         public bool ColonizePending =>
-            Roles.Keys.Any(role => RoleColonists.GetValueOrDefault(role) < PlanetColonistTargetThousands) &&
+            Roles.Keys.Any(role => !RoleSaturated.Contains(role) &&
+                                   RoleColonists.GetValueOrDefault(role) < PlanetColonistTargetThousands) &&
             DateTimeOffset.UtcNow >= ColonizeBreakUntil;
     }
 
     private readonly PlanetFarmState _planetFarm = new();
+    private DateTimeOffset _planetWorldTradeStopAt;
     private bool _policeHqProbed;
+    private int _loginFailureCount;
+    private const int MaximumLoginFailures = 5;
+    private DateTimeOffset _nextCommissionApplyAt;
+    private const int CommissionMinimumAlignment = 501;
+    private const int EnterpriseMinimumExperience = 4_096; // "Ensign Class StarShip: 4,096 Exp. Required".
 
     private bool IsPlanetWorkPending() =>
+        !_flyingInterdictorHunter &&
         _home is not null &&
         gameScriptRunner is IAutonomousPlanetOperations &&
         DateTimeOffset.UtcNow >= _planetFarm.BlockedUntil &&
-        (_planetFarm.CreationPending || _planetFarm.ColonizePending ||
+        (_planetFarm.CreationPending || _planetFarm.ColonizePending && !_corpEarner ||
          _planetFarm.PendingInspection is not null || _planetFarm.ColonistsAboard > 0);
 
     private async Task LoadPlanetFarmAsync(string currentAgentId, CancellationToken cancellationToken)
@@ -1837,6 +3696,18 @@ public sealed class AutonomousTestWorker(
                 long.TryParse(colonists, NumberStyles.None, CultureInfo.InvariantCulture, out long count))
             {
                 _planetFarm.RoleColonists[role] = count;
+            }
+            if (agent.Configuration.TryGetValue($"Planets:Saturated:{role}", out string? saturated) &&
+                bool.TryParse(saturated, out bool isSaturated) && isSaturated)
+            {
+                _planetFarm.RoleSaturated.Add(role);
+            }
+            if (agent.Configuration.TryGetValue($"Planets:LastOutput:{role}", out string? lastOutput) &&
+                lastOutput.Split('|') is [var lastColonists, var lastDaily] &&
+                long.TryParse(lastColonists, NumberStyles.None, CultureInfo.InvariantCulture, out long outputColonists) &&
+                long.TryParse(lastDaily, NumberStyles.None, CultureInfo.InvariantCulture, out long outputDaily))
+            {
+                _planetFarm.RoleLastOutput[role] = (outputColonists, outputDaily);
             }
         }
         _homeBeaconDeployed |= agent.Configuration.TryGetValue("Home:Beacon", out string? beacon) &&
@@ -1881,6 +3752,12 @@ public sealed class AutonomousTestWorker(
                 }
                 agent.Configuration[$"Planets:Colonists:{role}"] =
                     _planetFarm.RoleColonists.GetValueOrDefault(role).ToString(CultureInfo.InvariantCulture);
+                agent.Configuration[$"Planets:Saturated:{role}"] = _planetFarm.RoleSaturated.Contains(role) ? "true" : "false";
+                if (_planetFarm.RoleLastOutput.TryGetValue(role, out var lastOut))
+                {
+                    agent.Configuration[$"Planets:LastOutput:{role}"] =
+                        string.Create(CultureInfo.InvariantCulture, $"{lastOut.Colonists}|{lastOut.Daily}");
+                }
             }
             agent.Configuration["Planets:NameSequence"] = _planetFarm.NameSequence.ToString(CultureInfo.InvariantCulture);
             agent.Configuration["Home:Beacon"] = _homeBeaconDeployed ? "true" : "false";
@@ -1937,12 +3814,36 @@ public sealed class AutonomousTestWorker(
         bool movementEnabled,
         CancellationToken cancellationToken)
     {
+        // The Soyuz cannot land on planets (user, 2026-11-26); planet work is done by ships that can.
+        if (_flyingInterdictorHunter)
+        {
+            return null;
+        }
         _planetFarm.WantsEmptyHolds = false;
         if (sessionState.Travel is { } arrivingTravel && currentSector == arrivingTravel.Destination.Sector)
         {
             // Arrived: the travel step would only clear the plan later in this cycle, after the trade plan had
             // already moved the ship away again (observed: an endless home-and-back loop).
             sessionState.Travel = null;
+        }
+        // World Trade never yields on its own: planet work with something to do stops it (at most every 10 minutes,
+        // so a routine that cannot progress does not starve trading). Observed on Game X: two Genesis torpedoes
+        // bought, the ship flown home, then World Trade traded straight past the launch for half an hour.
+        if (allowGameActions &&
+            sessionState.WorldTradeModeStarted &&
+            gameScriptRunner is not null &&
+            DateTimeOffset.UtcNow >= _planetWorldTradeStopAt &&
+            IsPlanetWorkPending() &&
+            situation.Snapshot is { SynchronizedCredits: { } wtCredits } &&
+            (_planetFarm.PendingInspection is not null ||
+             _planetFarm.ColonistsAboard > 0 || wtCredits >= PlanetWorkMinimumCredits))
+        {
+            _planetWorldTradeStopAt = DateTimeOffset.UtcNow.AddMinutes(10);
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+            statusStore?.SetActivity(currentAgentId, "Stopped World Trade for pending planet work", situation);
+            return AutonomousTestActionResult.StatusRefreshPending;
         }
         if (!allowGameActions ||
             !movementEnabled ||
@@ -1969,7 +3870,7 @@ public sealed class AutonomousTestWorker(
         bool inspecting = _planetFarm.PendingInspection is not null;
         bool carryingColonists = _planetFarm.ColonistsAboard > 0;
         bool creating = _planetFarm.CreationPending;
-        bool colonizing = !creating && _planetFarm.ColonizePending;
+        bool colonizing = !creating && _planetFarm.ColonizePending && !_corpEarner;
         if (!inspecting && !carryingColonists && !creating && !colonizing)
         {
             return null;
@@ -2053,13 +3954,35 @@ public sealed class AutonomousTestWorker(
                         "home", "Carry the colonists home to the farm planets.", cancellationToken).ConfigureAwait(false);
                 }
 
+                // Farms still gaining output first; if every farm has peaked, the least crowded takes the load.
                 PlanetProduct target = _planetFarm.Roles.Keys
-                    .OrderBy(role => _planetFarm.RoleColonists.GetValueOrDefault(role))
+                    .OrderBy(role => _planetFarm.RoleSaturated.Contains(role) ? 1 : 0)
+                    .ThenBy(role => _planetFarm.RoleColonists.GetValueOrDefault(role))
                     .First();
                 string name = _planetFarm.Roles[target];
                 landedOn = name;
                 PlanetReport report = await planets.LandOnPlanetAsync(currentAgentId, name, cancellationToken)
                     .ConfigureAwait(false);
+                if (report.Row(target) is { } nowRow)
+                {
+                    bool peaked = _planetFarm.RoleLastOutput.TryGetValue(target, out var last) &&
+                                  nowRow.ColonistsThousands > last.Colonists &&
+                                  nowRow.DailyProduct <= last.Daily;
+                    _planetFarm.RoleLastOutput[target] = (nowRow.ColonistsThousands, nowRow.DailyProduct);
+                    if (peaked && !_planetFarm.RoleSaturated.Contains(target))
+                    {
+                        // More colonists, no more output: this farm is at its most productive size. Keep the colonists
+                        // aboard for a farm that still grows.
+                        _planetFarm.RoleSaturated.Add(target);
+                        await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                        landedOn = null;
+                        string peakText =
+                            $"'{name}' ({target}) peaked: {nowRow.ColonistsThousands:N0} thousand colonists make {nowRow.DailyProduct:N0}/day " +
+                            $"(was {last.Daily:N0}/day at {last.Colonists:N0} thousand); no more colonists go there.";
+                        await SavePlanetFarmAsync(currentAgentId, "PlanetColonists", peakText, cancellationToken).ConfigureAwait(false);
+                        return RecordPlanetStep(currentAgentId, situation, "Farm at its most productive size", "PlanetPeak", peakText);
+                    }
+                }
                 await planets.LeaveColonistsAsync(currentAgentId, target, cancellationToken).ConfigureAwait(false);
                 await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
                 landedOn = null;
@@ -2077,6 +4000,7 @@ public sealed class AutonomousTestWorker(
                 string outcome =
                     $"Delivered {delivered} colonist groups to '{name}' ({target}); it now has about {_planetFarm.RoleColonists[target]:N0} thousand.";
                 await SavePlanetFarmAsync(currentAgentId, "PlanetColonists", outcome, cancellationToken).ConfigureAwait(false);
+                episodeSupervisor?.ReportMilestone(EpisodeMilestone.PlanetColonized, outcome);
                 return RecordPlanetStep(currentAgentId, situation, "Colonists delivered", "LeaveColonists", outcome);
             }
 
@@ -2278,9 +4202,14 @@ public sealed class AutonomousTestWorker(
             target <= 10 ||
             target == situation.Snapshot?.CurrentSector ||
             gameWorldProvider is not null && label == "StarDock" ||
+            // Any trip to StarDock (a donor flying to fund a mate is labelled "pod") can TransWarp to its beacon
+            // (observed: the 7M donor crawled back from sector 18441 for half an hour by normal warps).
+            target == _lastKnownStarDockSector ||
             _home is { HomeSector: var homeSector } && target == homeSector && _homeBeaconDeployed;
+        string? shipClass = EpisodeGoalEvaluator.ShipClassOf(situation.Snapshot?.Ship?.ShipType);
         if (gameScriptRunner is IAutonomousPlanetOperations warp &&
             beaconTarget &&
+            !(shipClass is not null && string.Equals(shipClass, _noTransWarpDriveShipClass, StringComparison.OrdinalIgnoreCase)) &&
             DateTimeOffset.UtcNow >= _transWarpFuelShortUntil &&
             situation.Snapshot is { } snapshot)
         {
@@ -2317,6 +4246,10 @@ public sealed class AutonomousTestWorker(
                         case TransWarpOutcome.NotEnoughFuel:
                             _transWarpFuelShortUntil = DateTimeOffset.UtcNow.AddMinutes(10);
                             break;
+                        case TransWarpOutcome.NoDrive:
+                            // Ask again only after a ship change (a new player's ship has no TransWarp drive).
+                            _noTransWarpDriveShipClass = shipClass;
+                            break;
                         case TransWarpOutcome.NoLocatorBeam:
                             if (_home is { HomeSector: var beaconHome } && target == beaconHome)
                             {
@@ -2352,6 +4285,26 @@ public sealed class AutonomousTestWorker(
             .ConfigureAwait(false);
         if (destination is null)
         {
+            // The plot is throttled per origin/target pair; a travel block must not suppress it (observed: ships
+            // that fled a threat into unmapped space sat 20+ minutes with "no safe route" and never re-plotted).
+            if (allowGameActions &&
+                ShouldPlotCourse(sessionState, origin, target))
+            {
+                // The map knows no connected path (observed: a learner stuck 50 minutes with 180k for its new ship);
+                // the ship computer's course plot (no turns) records the warps so the next pass can route.
+                sessionState.CoursePlotAttempts[(origin, target)] = DateTimeOffset.UtcNow;
+                await commandSender.SendAsync(
+                    currentAgentId,
+                    new GameCommandRequest(GameCommand.PlotCourseToSector, target),
+                    cancellationToken).ConfigureAwait(false);
+                statusStore?.RecordDecision(
+                    currentAgentId,
+                    "Course plotted",
+                    GameCommand.PlotCourseToSector.ToString(),
+                    $"No charted route reaches {label} sector {target}; plotted it with the ship computer. {reason}",
+                    situation);
+                return AutonomousTestActionResult.StatusRefreshSent;
+            }
             statusStore?.SetActivity(currentAgentId, $"Planet routine: no safe route from {origin} to {label} {target}", situation);
             return null;
         }
@@ -2381,20 +4334,1427 @@ public sealed class AutonomousTestWorker(
     // creation so the Genesis torpedoes aboard the old ship are spent first. Progress is saved in the agent config.
     // ------------------------------------------------------------------------------------------------------------
 
+    // ------------------------------------------------------------------------------------------------------------
+    // Team corporation: agents on one team introduce themselves on the private team channel (the local agent
+    // database, invisible to other players), agree on a leader (lowest agent id among those present), the leader
+    // founds a corporation and shares its number, password and a private sub-space channel, and the rest join.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private const int TeamSize = 5;
+    private static readonly TimeSpan TeamElectionWait = TimeSpan.FromMinutes(5);
+
+    private sealed class TeamState
+    {
+        public string? SoyuzPilot { get; set; }
+        // Class 0 ports sell fighters, shields and holds like StarDock (user, 2026-11-25). Sol (sector 1) is in every
+        // game; members share any other they see (Rylos, Alpha Centauri) on the team channel.
+        public Dictionary<int, string> ClassZeroPorts { get; } = new() { [1] = "Sol" };
+        public bool Loaded { get; set; }
+        public long LastMessageId { get; set; }
+        public bool HelloSent { get; set; }
+        public Dictionary<string, string> Members { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public DateTimeOffset? FirstHelloAt { get; set; }
+        public string? Leader { get; set; }
+        public bool VoteSent { get; set; }
+        public int? CorpNumber { get; set; }
+        public string? CorpPassword { get; set; }
+        public int? Channel { get; set; }
+        public bool Joined { get; set; }
+        public bool ChannelSet { get; set; }
+        public bool GreetingSent { get; set; }
+        public HashSet<string> JoinedMembers { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public DateTimeOffset NextCheckAt { get; set; }
+        public DateTimeOffset BlockedUntil { get; set; }
+        public int CorpAttempts { get; set; }
+        public string? ShipCatalog { get; set; }
+        public bool CorpVerified { get; set; }
+        public int ChannelAttempts { get; set; }
+        public int? HomeSector { get; set; }
+        public Dictionary<string, (string Alias, DateTimeOffset At)> Needs { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public DateTimeOffset NextNeedPostAt { get; set; }
+        public Dictionary<string, string> TraderNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, int> NeedSectors { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, long> NeedAmounts { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public DateTimeOffset? UpkeepWaitStartedAt { get; set; }
+        public DateTimeOffset? HomeWaitStartedAt { get; set; }
+        public HashSet<int> AvoidSectors { get; } = [];
+        public bool BankHelpPosted { get; set; }
+        public Dictionary<int, (int Fighters, DateTimeOffset At, string Text)> Threats { get; } = [];
+        public DateTimeOffset? DonorWaitStartedAt { get; set; }
+        public DateTimeOffset? PodNoRouteSince { get; set; }
+        public bool PodStuck { get; set; }
+        public DateTimeOffset UpkeepPausedUntil { get; set; }
+        public Dictionary<string, (string Donor, DateTimeOffset At)> Claims { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public string? OwnTraderName { get; set; }
+        public int? HomeGate { get; set; }
+        public int LeaveAttempts { get; set; }
+        public bool SurveyTried { get; set; }
+    }
+
+    private readonly TeamState _team = new();
+
+    private async Task PostTeamAsync(string currentAgentId, string kind, string body, CancellationToken cancellationToken)
+    {
+        if (teamStore is null || string.IsNullOrWhiteSpace(teamId))
+        {
+            return;
+        }
+        await teamStore.PostMessageAsync(teamId, currentAgentId, null, kind, body, cancellationToken).ConfigureAwait(false);
+        if (agentStore is not null)
+        {
+            await agentStore.AppendJournalEntryAsync(
+                currentAgentId,
+                new AgentJournalEntry(DateTimeOffset.UtcNow, "TeamChannel", $"[{kind}] {body}"),
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task SaveTeamAsync(string currentAgentId, CancellationToken cancellationToken)
+    {
+        if (agentStore is null)
+        {
+            return;
+        }
+        AgentContainer? agent = await agentStore.GetAgentAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+        if (agent is null)
+        {
+            return;
+        }
+        agent.Configuration["Team:Leader"] = _team.Leader ?? string.Empty;
+        agent.Configuration["Team:CorpNumber"] = _team.CorpNumber?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+        agent.Configuration["Team:CorpPassword"] = _team.CorpPassword ?? string.Empty;
+        agent.Configuration["Team:Channel"] = _team.Channel?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+        agent.Configuration["Team:Joined"] = _team.Joined ? "true" : "false";
+        agent.Configuration["Team:CorpVerified"] = _team.CorpVerified ? "true" : "false";
+        agent.Configuration["Team:ChannelSet"] = _team.ChannelSet ? "true" : "false";
+        await agentStore.SaveAgentAsync(agent, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task LoadTeamAsync(string currentAgentId, CancellationToken cancellationToken)
+    {
+        if (_team.Loaded)
+        {
+            return;
+        }
+        _team.Loaded = true;
+        if (agentStore is null)
+        {
+            return;
+        }
+        AgentContainer? agent = await agentStore.GetAgentAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+        if (agent is null)
+        {
+            return;
+        }
+        string Get(string key) => agent.Configuration.TryGetValue(key, out string? value) ? value : string.Empty;
+        _team.Joined = Get("Team:Joined") == "true";
+        _team.CorpVerified = Get("Team:CorpVerified") == "true";
+        if (Get("Team:CorpPassword") is { Length: > 0 } savedPassword)
+        {
+            _team.CorpPassword = savedPassword;
+        }
+        _team.ChannelSet = Get("Team:ChannelSet") == "true";
+        if (int.TryParse(Get("Team:Channel"), NumberStyles.None, CultureInfo.InvariantCulture, out int channel))
+        {
+            _team.Channel = channel;
+        }
+    }
+
+    /// <summary>
+    /// Ship and planet names differ per game (no "Imperial StarShip" here): one member reads the ship computer's
+    /// ship and planet-type catalogs (no StarDock trip needed) and posts them on the team channel.
+    /// </summary>
+    private async Task<AutonomousTestActionResult?> TryRunTeamShipSurveyAsync(
+        string currentAgentId,
+        GameSituationReport situation,
+        int? currentSector,
+        int? starDockSector,
+        CancellationToken cancellationToken)
+    {
+        _ = currentSector;
+        _ = starDockSector;
+        bool surveyor = _team.Leader is null
+            ? _team.Members.Count > 0 && string.Equals(_team.Members.Keys.Min(StringComparer.OrdinalIgnoreCase), currentAgentId, StringComparison.OrdinalIgnoreCase)
+            : string.Equals(_team.Leader, currentAgentId, StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(teamId) ||
+            teamStore is null ||
+            !allowGameActions ||
+            !surveyor ||
+            _team.ShipCatalog is not null ||
+            _team.SurveyTried ||
+            gameScriptRunner is not IAutonomousPlanetOperations computer ||
+            !IsCommandPromptEligible(situation))
+        {
+            return null;
+        }
+        _team.SurveyTried = true;
+        foreach ((bool planetTypes, string kind) in new[] { (false, "ships"), (true, "planets") })
+        {
+            IReadOnlyList<string> lines = await computer.ReadComputerCatalogAsync(currentAgentId, planetTypes, cancellationToken)
+                .ConfigureAwait(false);
+            // Keep the list and the spec sheets, squeezed: "name: value" pairs and "<X> Name" entries.
+            string[] useful = lines
+                .Select(text => System.Text.RegularExpressions.Regex.Replace(text.Trim(), @"\s{2,}", " "))
+                .Where(text => text.Length > 2 && !text.Contains("Computer command", StringComparison.OrdinalIgnoreCase) &&
+                               !text.Contains("interested in", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            string all = string.Join(" | ", useful);
+            if (kind == "ships")
+            {
+                _team.ShipCatalog = all;
+            }
+            for (int offset = 0, part = 1; offset < all.Length; offset += 3800, part++)
+            {
+                string chunk = all.Substring(offset, Math.Min(3800, all.Length - offset));
+                await PostTeamAsync(currentAgentId, kind, $"[{part}] {chunk}", cancellationToken).ConfigureAwait(false);
+            }
+        }
+        return RecordPlanetStep(currentAgentId, situation, "Ship and planet catalogs read", "ReadCatalogs",
+            "Read the computer's ship and planet-type catalogs and shared them on the team channel.");
+    }
+
+    private const long RescueDonorMinimumCredits = 220_000;
+    // Enough for the pod's ladder rung (HoloShip budget 90k + 60k arming margin = 150k): 130k left a rescued pod
+    // sitting at StarDock with 140k, unable to buy a ship.
+    private const long RescueAmount = 160_000;
+    private const long UpkeepAmount = 200_000;
+    private const long UpkeepNeedCredits = 60_000;
+    // 450k leaves a donor 250k after a 200k gift; 600k kept a rebuilt corp mate unfunded while the earner hovered at
+    // 550k between re-arms.
+    private const long UpkeepDonorMinimumCredits = 450_000;
+    private bool CanFundNeed(string needyAgentId, long donorCredits)
+    {
+        long amount = _team.NeedAmounts.GetValueOrDefault(needyAgentId, RescueAmount);
+        return amount >= ArmsAmount ? donorCredits >= ArmsDonorMinimumCredits
+            : amount >= GrowthAmount ? donorCredits >= GrowthDonorMinimumCredits
+            : amount > RescueAmount ? donorCredits >= UpkeepDonorMinimumCredits
+            : donorCredits >= RescueDonorMinimumCredits;
+    }
+
+    private const long GrowthAmount = 250_000;
+    private const long ArmsAmount = 1_000_000;
+    private const long ArmsDonorMinimumCredits = 3_000_000;
+    private const long GrowthNeedCredits = 250_000;
+    private const long GrowthDonorMinimumCredits = 900_000;
+
+    /// <summary>
+    /// A member in an escape pod asks for funds and waits at StarDock; the richest armed member flies there and
+    /// transfers credits (corp mates must share a sector), so the pod can buy a ship and re-arm.
+    /// </summary>
+    private async Task<AutonomousTestActionResult?> TryRunTeamRescueAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        int? starDockSector,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(teamId) ||
+            teamStore is null ||
+            !allowGameActions ||
+            !_team.Joined ||
+            currentSector is not { } sector ||
+            starDockSector is not { } dock ||
+            situation.Snapshot is not { SynchronizedCredits: { } credits } snapshot ||
+            gameScriptRunner is not IAutonomousPlanetOperations corp ||
+            !IsCommandPromptEligible(situation))
+        {
+            return null;
+        }
+
+        string alias = snapshot.Ship?.Owner is { Length: > 0 } owner ? owner : currentAgentId;
+        // Savings are for recovery (a pod, a bare hull), not for refilling the wallet after ordinary spending.
+        if (sector == dock && credits < 90_000 &&
+            (GameplayRewardCalculator.IsEscapePod(snapshot) || snapshot.Ship?.Fighters is < 500 || snapshot.Shields is < 100) &&
+            await TryWithdrawSavingsAsync(currentAgentId, sessionState, situation, credits, cancellationToken).ConfigureAwait(false) is { } withdrew)
+        {
+            return withdrew;
+        }
+        if (GameplayRewardCalculator.IsEscapePod(snapshot) && credits < 90_000)
+        {
+            // User guidance: a pod has a density scanner, so it heads safely to StarDock (its routes skip avoided
+            // and threatened sectors; the ship computer plots one when the map has none) and waits there, where a
+            // corp mate can meet it (or TransWarp in once commissioned). Under 1,000 experience it may simply wait
+            // in the StarDock sector. Only a pod with no route at all asks for help where it is.
+            if (sector != dock && !_team.PodStuck)
+            {
+                if (sessionState.Travel is not null)
+                {
+                    return null;
+                }
+                AutonomousTestActionResult? podTravel = await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation,
+                    sector, dock, "StarDock", "Escape pod: reach StarDock safely to meet a corp mate.", cancellationToken)
+                    .ConfigureAwait(false);
+                // Only real travel counts as progress: a course plot also returns a result, and resetting the timer on
+                // it kept a pod "looking for a route" for 40 minutes without ever asking for help in place.
+                if (sessionState.Travel is not null)
+                {
+                    _team.PodNoRouteSince = null;
+                    return podTravel ?? AutonomousTestActionResult.Handled;
+                }
+                _team.PodNoRouteSince ??= DateTimeOffset.UtcNow;
+                bool stillSearching = DateTimeOffset.UtcNow - _team.PodNoRouteSince.Value < TimeSpan.FromMinutes(15);
+                if (podTravel is not null && stillSearching)
+                {
+                    return podTravel; // a course plot in progress
+                }
+                if (stillSearching)
+                {
+                    statusStore?.SetActivity(currentAgentId, "Escape pod looking for a safe route to StarDock", situation);
+                    return AutonomousTestActionResult.Handled;
+                }
+                _team.PodStuck = true; // No route after 15 minutes of plotting: ask for help where it is.
+            }
+            if (DateTimeOffset.UtcNow >= _team.NextNeedPostAt)
+            {
+                _team.NextNeedPostAt = DateTimeOffset.UtcNow.AddMinutes(10);
+                await PostTeamAsync(currentAgentId, "need", $"{currentAgentId}|{sector}", cancellationToken).ConfigureAwait(false);
+            }
+            // Stay put: a pod's map can be empty (a recreated profile), while the donor has TransWarp and a full map.
+            statusStore?.SetActivity(currentAgentId, $"Escape pod waiting in sector {sector} for a corp mate's credits", situation);
+            return AutonomousTestActionResult.Handled;
+        }
+
+        // Upkeep: a poor member with few holds earns too little to ever outfit; a rich corp mate (600k+) funds holds and
+        // arms at StarDock, where both can meet. Waits there at most 20 minutes, then trades on for half an hour.
+        // Few holds, or a bare hull (observed: a rescued member in a fresh HoloShip with 77 holds, 260 fighters, no
+        // shields and 528 credits could not earn enough to arm itself).
+        // Under-armed counts too (observed: a new Enterprise left StarDock with 668 fighters and 247 shields and 24k credits
+        // while the corp's donor sat there with 742k); only a truly bare hull (below 500/100) is held at StarDock.
+        // An armed Enterprise goes straight to the arms ask below (observed: one with 16k fighters and 496 shields took a
+        // 200k upkeep gift first, then waited another 18 minutes for the 1M it actually needed).
+        bool armedEnterprise = snapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true &&
+            snapshot.Ship?.Fighters is >= 500;
+        bool upkeepNeed = credits < UpkeepNeedCredits && !armedEnterprise &&
+            (snapshot.HoldsTotal is < 60 || snapshot.Ship?.Fighters is < 2_000 || snapshot.Shields is < 500);
+        // Growth: alignment is per player, and members below the commission line spend everything on torpedoes and
+        // arms; a very rich mate (the commissioned Enterprise earns ~1M an hour with a full bank) funds them.
+        bool savingForEnterpriseNow = snapshot.Alignment is >= CommissionMinimumAlignment &&
+            snapshot.Experience is >= EnterpriseMinimumExperience &&
+            snapshot.Ship?.ShipType?.Contains("Constellation", StringComparison.OrdinalIgnoreCase) == true;
+        bool growthNeed = !upkeepNeed &&
+            (credits < GrowthNeedCredits &&
+             (snapshot.Alignment is < CommissionMinimumAlignment || snapshot.Experience is < EnterpriseMinimumExperience) ||
+             savingForEnterpriseNow && credits < 380_000 + LadderArmingMargin);
+        // Arms: the goal is every member fully upgraded. World Trade earns the corp's Enterprise ~10M an hour while
+        // the others trade ~150k, so an Enterprise short of a full fighter load asks a very rich mate for 1M at a time.
+        bool armsNeed = !upkeepNeed && !growthNeed &&
+            snapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true &&
+            (snapshot.Ship?.Fighters is < 50_000 ||
+             // Stripped shields count too (observed: a Breen Scout left an Enterprise at 136 shields for an hour).
+             snapshot.Shields is < 1_000) &&
+            credits < 600_000;
+        if (armsNeed)
+        {
+            // Only while some mate can actually pay; otherwise fall through to normal trading.
+            IReadOnlyList<AgentTeamStatus> armsDonors = await teamStore.GetRecentTeamMembersAsync(
+                teamId, currentAgentId, DateTimeOffset.UtcNow - TimeSpan.FromMinutes(10), cancellationToken).ConfigureAwait(false);
+            armsNeed = armsDonors.Any(mate => mate.Credits >= ArmsDonorMinimumCredits);
+        }
+        growthNeed |= armsNeed; // same 10-minute wait and 30-minute pause as growth funds
+        if (!GameplayRewardCalculator.IsEscapePod(snapshot) &&
+            (upkeepNeed || growthNeed) &&
+            DateTimeOffset.UtcNow >= _team.UpkeepPausedUntil)
+        {
+            IReadOnlyList<AgentTeamStatus> mates = await teamStore.GetRecentTeamMembersAsync(
+                teamId, currentAgentId, DateTimeOffset.UtcNow - TimeSpan.FromMinutes(10), cancellationToken).ConfigureAwait(false);
+            // A bare hull returns to StarDock and waits whether or not a rich mate is reporting right now (observed: the
+            // only donor went quiet, the hold lapsed, and a fresh Enterprise with 298 fighters and 1 shield went trading).
+            bool bareNow = upkeepNeed && (snapshot.Ship?.Fighters is < 500 || snapshot.Shields is < 100);
+            if (bareNow || mates.Any(mate => mate.Credits >= (armsNeed ? ArmsDonorMinimumCredits : growthNeed ? GrowthDonorMinimumCredits : UpkeepDonorMinimumCredits)))
+            {
+                _team.UpkeepWaitStartedAt ??= DateTimeOffset.UtcNow;
+                // A bare hull never gives up waiting while a mate can fund it (observed: a rescued member left
+                // StarDock in an unarmed HoloShip, a Breen warped in, and the character was destroyed for good).
+                bool bareHull = snapshot.Ship?.Fighters is < 500 || snapshot.Shields is < 100;
+                // Growth money is optional: an armed member waits 10 minutes, then trades for itself (observed: three
+                // members idled at StarDock while the only donor was boxed in a dead-end pocket by a roaming alien).
+                // Arms gifts come from the World Trade earner, often far from StarDock: a 10-minute wait ended just before
+                // it arrived (observed: asked 23:37, left 23:47, donor docked moments later and gave up at 23:55).
+                if (!bareHull && DateTimeOffset.UtcNow - _team.UpkeepWaitStartedAt > TimeSpan.FromMinutes(armsNeed ? 25 : growthNeed ? 10 : 20))
+                {
+                    _team.UpkeepWaitStartedAt = null;
+                    _team.UpkeepPausedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
+                    return null;
+                }
+                if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+                {
+                    await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                    sessionState.WorldTradeModeStarted = false;
+                    sessionState.ActiveScriptObjective = null;
+                    return AutonomousTestActionResult.StatusRefreshPending;
+                }
+                if (sector != dock)
+                {
+                    return sessionState.Travel is null
+                        ? await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, dock,
+                            "StarDock", "Meet a corp mate at StarDock for upkeep funds.", cancellationToken).ConfigureAwait(false)
+                        : null;
+                }
+                // At the dock, a bare hull first arms with its own money (observed: a new HoloShip with 0 fighters,
+                // 0 shields and 57k credits waited half an hour because no mate had 600k to give).
+                // Once per 20 minutes only: a 31k HoloShip with 397 fighters kept "arming itself" with ~6k budgets and
+                // never asked the corp for help.
+                if (bareHull && credits >= 30_000 && DateTimeOffset.UtcNow - _bareSelfOutfitAt > TimeSpan.FromMinutes(20))
+                {
+                    _bareSelfOutfitAt = DateTimeOffset.UtcNow;
+                    return null;
+                }
+                if (DateTimeOffset.UtcNow >= _team.NextNeedPostAt)
+                {
+                    _team.NextNeedPostAt = DateTimeOffset.UtcNow.AddMinutes(10);
+                    await PostTeamAsync(currentAgentId, "need", $"{currentAgentId}|{dock}|{(armsNeed ? ArmsAmount : growthNeed ? GrowthAmount : UpkeepAmount)}", cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                statusStore?.SetActivity(currentAgentId, "Waiting at StarDock for a corp mate's upkeep funds", situation);
+                return AutonomousTestActionResult.Handled;
+            }
+        }
+        else
+        {
+            _team.UpkeepWaitStartedAt = null;
+        }
+
+        // Donor: the richest armed member among those reporting (status board), when anyone needs funds.
+        var open = _team.Needs.Where(need => DateTimeOffset.UtcNow - need.Value.At < TimeSpan.FromMinutes(40) &&
+                                             !string.Equals(need.Key, currentAgentId, StringComparison.OrdinalIgnoreCase) &&
+                                             // Claimed by another donor in the last 30 minutes: not ours (pods were
+                                             // funded twice once, and spent it all on an unarmed hull).
+                                             !(_team.Claims.TryGetValue(need.Key, out var claim) &&
+                                               !string.Equals(claim.Donor, currentAgentId, StringComparison.OrdinalIgnoreCase) &&
+                                               DateTimeOffset.UtcNow - claim.At < TimeSpan.FromMinutes(30)) &&
+                                             // Only needs this member can actually pay: a claim it cannot honour
+                                             // locks the real donor out for 30 minutes (observed with growth asks).
+                                             CanFundNeed(need.Key, credits))
+            .ToArray();
+        if (open.Length == 0 || credits < RescueDonorMinimumCredits || GameplayRewardCalculator.IsEscapePod(snapshot))
+        {
+            return null;
+        }
+        IReadOnlyList<AgentTeamStatus> board = await teamStore.GetRecentTeamMembersAsync(
+            teamId, currentAgentId, DateTimeOffset.UtcNow - TimeSpan.FromMinutes(10), cancellationToken).ConfigureAwait(false);
+        if (board.Any(member => member.Credits > credits && member.Credits >= RescueDonorMinimumCredits &&
+                                !open.Any(need => string.Equals(need.Key, member.AgentId, StringComparison.OrdinalIgnoreCase))))
+        {
+            return null; // A richer member will fund it.
+        }
+        if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+        {
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        // Fly to the first pod's sector (it waits there); corp transfers need both in one sector.
+        var target = open.FirstOrDefault(need => _team.NeedSectors.ContainsKey(need.Key));
+        if (target.Key is null || !_team.NeedSectors.TryGetValue(target.Key, out int podAt))
+        {
+            return null;
+        }
+        if (!(_team.Claims.TryGetValue(target.Key, out var ownClaim) &&
+              string.Equals(ownClaim.Donor, currentAgentId, StringComparison.OrdinalIgnoreCase)))
+        {
+            _team.Claims[target.Key] = (currentAgentId, DateTimeOffset.UtcNow);
+            await PostTeamAsync(currentAgentId, "claim", target.Key, cancellationToken).ConfigureAwait(false);
+        }
+        if (sector != podAt)
+        {
+            // Funding a waiting mate outranks any other trip (observed: two 1M asks went unanswered while the 17M donor
+            // kept "resuming the decided move" to an unrelated sector, and this routine yielded to that travel).
+            if (sessionState.Travel is { } otherTrip && otherTrip.Destination.Sector != podAt)
+            {
+                sessionState.Travel = null;
+            }
+            return sessionState.Travel is null
+                ? await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, podAt,
+                    "pod", $"Fly to sector {podAt} to fund a corp mate's new ship.", cancellationToken).ConfigureAwait(false)
+                : null;
+        }
+        var needy = target;
+        if (DateTimeOffset.UtcNow < _team.BlockedUntil)
+        {
+            return AutonomousTestActionResult.Handled;
+        }
+        string recipient = _team.TraderNames.GetValueOrDefault(needy.Key) ?? needy.Value.Alias;
+        long amount = _team.NeedAmounts.GetValueOrDefault(needy.Key, RescueAmount);
+        if (amount >= GrowthAmount && credits < GrowthDonorMinimumCredits)
+        {
+            return null; // Growth funds come only from a very rich member.
+        }
+        if (amount > RescueAmount && credits < UpkeepDonorMinimumCredits)
+        {
+            return null; // Upkeep comes from members with plenty to spare.
+        }
+        IReadOnlyList<string> given = await corp.GiveCreditsToCorpMateAsync(currentAgentId, recipient, amount, cancellationToken)
+            .ConfigureAwait(false);
+        if (!given.Any(line => line.Contains("How much to transfer", StringComparison.OrdinalIgnoreCase)))
+        {
+            // The recipient was not offered (not in this sector yet): try again shortly, but give up after 10 minutes
+            // (observed: the corp's main earner waited 15+ minutes for a mate that had re-armed on its own and left).
+            _team.DonorWaitStartedAt ??= DateTimeOffset.UtcNow;
+            if (DateTimeOffset.UtcNow - _team.DonorWaitStartedAt > TimeSpan.FromMinutes(10))
+            {
+                _team.DonorWaitStartedAt = null;
+                _team.Needs.Remove(needy.Key);
+                _team.NeedAmounts.Remove(needy.Key);
+                statusStore?.SetActivity(currentAgentId, $"{recipient} never arrived; dropped the funding request", situation);
+                return null;
+            }
+            _team.BlockedUntil = DateTimeOffset.UtcNow.AddMinutes(1);
+            statusStore?.SetActivity(currentAgentId, $"{recipient} is not here yet; waiting to transfer credits", situation);
+            return AutonomousTestActionResult.Handled;
+        }
+        _team.DonorWaitStartedAt = null;
+        _team.NeedAmounts.Remove(needy.Key);
+        _team.Needs.Remove(needy.Key);
+        sessionState.LastWorldTradeAttemptSector = null; // free to resume World Trade at StarDock after giving
+        await PostTeamAsync(currentAgentId, "funded", needy.Key, cancellationToken).ConfigureAwait(false);
+        return RecordPlanetStep(currentAgentId, situation, "Funded a corp mate's new ship", "GiveCredits",
+            $"Gave {amount:N0} credits to {recipient}: " + string.Join(" | ", given.TakeLast(4)));
+    }
+
+    private async Task<AutonomousTestActionResult?> TryRunTeamCorporationAsync(
+        string currentAgentId,
+        GameSituationReport situation,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(teamId) ||
+            teamStore is null ||
+            !allowGameActions ||
+            gameScriptRunner is not IAutonomousPlanetOperations corp ||
+            DateTimeOffset.UtcNow < _team.NextCheckAt ||
+            DateTimeOffset.UtcNow < _team.BlockedUntil ||
+            situation.Snapshot is not { } snapshot ||
+            !IsCommandPromptEligible(situation))
+        {
+            return null;
+        }
+        _team.NextCheckAt = DateTimeOffset.UtcNow.AddSeconds(15);
+        await LoadTeamAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+
+        // Read the channel: everything since the last message seen (the whole history on the first pass).
+        foreach (AgentTeamMessage message in await teamStore.GetMessagesAsync(teamId, _team.LastMessageId, cancellationToken)
+                     .ConfigureAwait(false))
+        {
+            _team.LastMessageId = message.Id;
+            switch (message.Kind)
+            {
+                case "hello":
+                    _team.Members[message.FromAgentId] = message.Body;
+                    _team.FirstHelloAt ??= message.SentAt;
+                    break;
+                case "corp":
+                    // "number|password|channel" from the leader.
+                    string[] parts = message.Body.Split('|');
+                    if (parts.Length == 3 &&
+                        int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int number) &&
+                        int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out int channel))
+                    {
+                        _team.CorpNumber = number;
+                        _team.CorpPassword = parts[1];
+                        _team.Channel = channel;
+                        // The leader posts its corp only after the creation set the password: its own message is proof
+                        // (a lost profile must not make the founder leave, and so dissolve, the corporation).
+                        if (string.Equals(message.FromAgentId, currentAgentId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _team.CorpVerified = true;
+                        }
+                    }
+                    break;
+                case "class0":
+                    if (message.Body.Split('|') is [var portSectorText, var portName] &&
+                        int.TryParse(portSectorText, NumberStyles.None, CultureInfo.InvariantCulture, out int portSector) &&
+                        portSector > 0)
+                    {
+                        _team.ClassZeroPorts[portSector] = portName;
+                    }
+                    break;
+                case "soyuz":
+                    // The first member to claim the corp's capture ship (Soyuz Destroyer) keeps it; others stay put.
+                    _team.SoyuzPilot ??= message.FromAgentId;
+                    break;
+                case "joined":
+                    _team.JoinedMembers.Add(message.FromAgentId);
+                    break;
+                case "ships":
+                    _team.ShipCatalog = message.Body;
+                    break;
+                case "need":
+                    // "agentId|alias" from a member in an escape pod.
+                    // "agentId|sector": the pod waits there.
+                    string[] needParts = message.Body.Split('|');
+                    if (needParts.Length == 3 &&
+                        long.TryParse(needParts[2], NumberStyles.None, CultureInfo.InvariantCulture, out long askedAmount))
+                    {
+                        _team.NeedAmounts[needParts[0]] = askedAmount;
+                    }
+                    else if (needParts.Length == 2)
+                    {
+                        _team.NeedAmounts.Remove(needParts[0]); // A pod's request: the rescue amount, not an old ask.
+                    }
+                    if (needParts.Length >= 2)
+                    {
+                        _team.Needs[needParts[0]] = (needParts[1], message.SentAt);
+                        if (int.TryParse(needParts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int podSector))
+                        {
+                            _team.NeedSectors[needParts[0]] = podSector;
+                        }
+                    }
+                    break;
+                case "funded":
+                    _team.Needs.Remove(message.Body.Trim());
+                    break;
+                case "claim":
+                    // "agentId": a donor is on the way; others leave that need alone for a while.
+                    // First claim wins while it is fresh: two donors once claimed the same pod in the same second,
+                    // the later message overwrote the earlier, and the pod waited an hour.
+                    string claimed = message.Body.Trim();
+                    if (!_team.Claims.TryGetValue(claimed, out var existingClaim) ||
+                        message.SentAt - existingClaim.At >= TimeSpan.FromMinutes(30) ||
+                        string.Equals(existingClaim.Donor, message.FromAgentId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _team.Claims[claimed] = (message.FromAgentId, message.SentAt);
+                    }
+                    break;
+                case "trader":
+                    _team.TraderNames[message.FromAgentId] = message.Body.Trim();
+                    break;
+                case "home":
+                    string[] homeParts = message.Body.Split('|');
+                    if (homeParts.Length == 2 &&
+                        int.TryParse(homeParts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int homeSector) &&
+                        int.TryParse(homeParts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int homeGate))
+                    {
+                        // First home posted wins, so members never split between two bubbles.
+                        _team.HomeSector ??= homeSector;
+                        _team.HomeGate ??= homeGate;
+                    }
+                    break;
+                case "threat":
+                    // A strong alien was seen there: aliens roam, so the sector is shunned for half an hour.
+                    if (int.TryParse(message.Body.Split('|')[0], NumberStyles.None, CultureInfo.InvariantCulture, out int threatSector) &&
+                        DateTimeOffset.UtcNow - message.SentAt < CombatSectorAvoidDuration)
+                    {
+                        _combatSectors[threatSector] = message.SentAt + CombatSectorAvoidDuration;
+                        if (Regex.Match(message.Body, @"(?<n>[\d,]+) fighters") is { Success: true } threatFighters &&
+                            int.TryParse(threatFighters.Groups["n"].Value.Replace(",", string.Empty, StringComparison.Ordinal),
+                                NumberStyles.None, CultureInfo.InvariantCulture, out int reportedFighters))
+                        {
+                            _team.Threats[threatSector] = (reportedFighters, message.SentAt, message.Body);
+                        }
+                    }
+                    break;
+                case "bank":
+                    _team.BankHelpPosted = true;
+                    break;
+                case "avoid":
+                    // A corp mate retreated from (or was mined in) this sector: everyone routes around it.
+                    if (int.TryParse(message.Body.Split('|')[0], NumberStyles.None, CultureInfo.InvariantCulture, out int avoidSector))
+                    {
+                        _team.AvoidSectors.Add(avoidSector);
+                    }
+                    break;
+                case "unavoid":
+                    // A corp mate's scans showed a once-avoided sector clear: drop it, and rebuild this ship's list.
+                    if (int.TryParse(message.Body.Split('|')[0], NumberStyles.None, CultureInfo.InvariantCulture, out int clearSector) &&
+                        _team.AvoidSectors.Remove(clearSector) | _serverAvoidedSectors.TryRemove(clearSector, out _) &&
+                        !string.Equals(message.FromAgentId, currentAgentId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _computerAvoidRebuildPending = true;
+                    }
+                    break;
+            }
+            if (string.Equals(message.FromAgentId, currentAgentId, StringComparison.OrdinalIgnoreCase))
+            {
+                if (message.Kind == "hello") { _team.HelloSent = true; }
+                if (message.Kind == "vote") { _team.VoteSent = true; }
+                if (message.Kind == "greeting") { _team.GreetingSent = true; }
+            }
+        }
+
+        string alias = snapshot.Ship?.Owner is { Length: > 0 } owner ? owner : _homePlanetName ?? currentAgentId;
+        // "Trader Name    : Chief Warrant Officer VORTEXCLIMB": corp transfers ask by this name, not the ship's.
+        if (situation.RecentServerText
+                .Select(line => System.Text.RegularExpressions.Regex.Match(line.Text, @"^\s*Trader Name\s*:\s*(?<name>.+?)\s*$"))
+                .LastOrDefault(match => match.Success) is { } traderLine)
+        {
+            string traderName = traderLine.Groups["name"].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)[^1];
+            if (!string.Equals(_team.OwnTraderName, traderName, StringComparison.Ordinal))
+            {
+                _team.OwnTraderName = traderName;
+                await PostTeamAsync(currentAgentId, "trader", traderName, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        if (!_team.HelloSent)
+        {
+            _team.HelloSent = true;
+            await PostTeamAsync(currentAgentId, "hello",
+                $"{alias}: signed on in sector {snapshot.CurrentSector}, {snapshot.SynchronizedCredits:N0} credits, flying a {EpisodeGoalEvaluator.ShipClassOf(snapshot.Ship?.ShipType) ?? "ship"}.",
+                cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+
+        // Leader: the first to sign on (lowest agent id) once everyone is here, or after a wait with at least two.
+        if (_team.Leader is null && _team.Members.Count > 0 &&
+            (_team.Members.Count >= TeamSize ||
+             _team.Members.Count >= 2 && DateTimeOffset.UtcNow - _team.FirstHelloAt >= TeamElectionWait))
+        {
+            _team.Leader = _team.Members.Keys.OrderBy(id => id, StringComparer.OrdinalIgnoreCase).First();
+            await SaveTeamAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+        }
+        if (_team.Leader is null)
+        {
+            statusStore?.SetActivity(currentAgentId, $"Team: {_team.Members.Count}/{TeamSize} members signed on; waiting to elect a leader", situation);
+            return null;
+        }
+        if (!_team.VoteSent)
+        {
+            _team.VoteSent = true;
+            await PostTeamAsync(currentAgentId, "vote",
+                $"{alias}: I vote {_team.Leader} as corporation leader ({_team.Members.Count} of us signed on).", cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        bool isLeader = string.Equals(_team.Leader, currentAgentId, StringComparison.OrdinalIgnoreCase);
+        int? inCorp = snapshot.CorporationId is > 0 ? snapshot.CorporationId : null;
+
+        // A corporation that is not the team's (a member created one by mistake, or the leader's creation never
+        // set the shared password) is left first; joining with a wrong password costs alignment.
+        bool wrongCorp = inCorp is { } currentCorp &&
+                         (isLeader ? !_team.CorpVerified : _team.CorpNumber is { } teamCorp && currentCorp != teamCorp);
+        if (wrongCorp && _team.LeaveAttempts < 3)
+        {
+            _team.LeaveAttempts++;
+            IReadOnlyList<string> left = await corp.LeaveCorporationAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            _team.BlockedUntil = DateTimeOffset.UtcNow.AddSeconds(15);
+            statusStore?.RecordDecision(currentAgentId, "Left a stray corporation", "LeaveCorporation",
+                $"Left corporation #{inCorp} (not the team's): " + string.Join(" | ", left.TakeLast(4)), situation);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        if (isLeader && _team.CorpNumber is null)
+        {
+            if (inCorp is { } existing && _team.CorpVerified && _team.CorpPassword is { } knownPassword && _team.Channel is { } knownChannel)
+            {
+                _team.CorpNumber = existing;
+                await PostTeamAsync(currentAgentId, "corp", $"{existing}|{knownPassword}|{knownChannel}", cancellationToken).ConfigureAwait(false);
+                return null;
+            }
+            if (inCorp is null && _team.CorpAttempts < 3)
+            {
+                _team.CorpAttempts++;
+                _team.CorpPassword ??= Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4));
+                _team.Channel ??= System.Security.Cryptography.RandomNumberGenerator.GetInt32(1000, 60000);
+                IReadOnlyList<string> created = await corp.CreateCorporationAsync(currentAgentId, "Meridian Collective", _team.CorpPassword, cancellationToken)
+                    .ConfigureAwait(false);
+                // Only a creation that reached the password question set the password the team is told.
+                _team.CorpVerified = created.Any(line => line.Contains("Password", StringComparison.OrdinalIgnoreCase)) &&
+                                     !created.Any(line => line.Contains("only be on one Corp", StringComparison.OrdinalIgnoreCase));
+                _team.BlockedUntil = DateTimeOffset.UtcNow.AddSeconds(20);
+                await SaveTeamAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                statusStore?.RecordDecision(currentAgentId, "Corporation founded", "CreateCorporation",
+                    "Leader founding the team corporation: " + string.Join(" | ", created.TakeLast(6)), situation);
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+            if (inCorp is { } founded && _team.CorpVerified && _team.CorpPassword is { } password && _team.Channel is { } channel)
+            {
+                _team.CorpNumber = founded;
+                _team.Joined = true;
+                await SaveTeamAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                await PostTeamAsync(currentAgentId, "corp", $"{founded}|{password}|{channel}", cancellationToken).ConfigureAwait(false);
+                await PostTeamAsync(currentAgentId, "joined", $"{alias}: founded corporation #{founded}; join with the shared password.", cancellationToken)
+                    .ConfigureAwait(false);
+                return null;
+            }
+            return null;
+        }
+
+        if (!isLeader && _team.CorpNumber is { } corpNumber && _team.CorpPassword is { } corpPassword &&
+            inCorp != corpNumber && _team.CorpAttempts < 4)
+        {
+            _team.CorpAttempts++;
+            IReadOnlyList<string> joined = await corp.JoinCorporationAsync(currentAgentId, corpNumber, corpPassword, cancellationToken)
+                .ConfigureAwait(false);
+            _team.BlockedUntil = DateTimeOffset.UtcNow.AddSeconds(20);
+            statusStore?.RecordDecision(currentAgentId, "Joined the corporation", "JoinCorporation",
+                $"Joining corporation #{corpNumber}: " + string.Join(" | ", joined.TakeLast(6)), situation);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        if (isLeader && _team.CorpVerified && inCorp is { } ledCorp && _team.CorpNumber == ledCorp && !_team.Joined)
+        {
+            // The founder is a member too: it tunes the private channel and greets like everyone else.
+            _team.Joined = true;
+            await SaveTeamAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+        }
+        if (!isLeader && _team.CorpNumber is { } memberCorp && inCorp == memberCorp && !_team.Joined)
+        {
+            _team.Joined = true;
+            await SaveTeamAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            await PostTeamAsync(currentAgentId, "joined", $"{alias}: joined corporation #{memberCorp}.", cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_team.Joined && _team.Channel is { } privateChannel && !_team.ChannelSet && _team.ChannelAttempts < 3)
+        {
+            _team.ChannelAttempts++;
+            IReadOnlyList<string> tuned = await corp.SetSubspaceChannelAsync(currentAgentId, privateChannel, cancellationToken).ConfigureAwait(false);
+            // Only a settings display that shows the new channel counts (a backed-out menu once left it unset).
+            _team.ChannelSet = tuned.Any(line => line.Contains(privateChannel.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal));
+            await SaveTeamAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        if (_team.Joined && _team.ChannelSet && !_team.GreetingSent)
+        {
+            _team.GreetingSent = true;
+            await corp.SendSubspaceMessageAsync(currentAgentId, $"{alias} reporting in on the corp channel.", cancellationToken)
+                .ConfigureAwait(false);
+            await PostTeamAsync(currentAgentId, "greeting", $"{alias}: said hello on the private sub-space channel.", cancellationToken)
+                .ConfigureAwait(false);
+            return null;
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // New-player goals chosen by the harness episode: colonize a Genesis planet, or go evil with Sell-Steal-Move.
+    // ------------------------------------------------------------------------------------------------------------
+
+    private const long NewPlayerGenesisBudget = 25_000;
+    private const int NewPlayerEvilShields = 50;
+    private const long NewPlayerEvilShieldBudget = 20_000;
+    private const int NewPlayerEvilShieldPoints = 150;
+    // Mombot: safe steal holds = experience / (30 x Steal Factor%) - 1; Game E's Steal Factor is 70%.
+    private const int NewPlayerStealFactor = 21;
+    private static readonly System.Text.RegularExpressions.Regex SectorPortClassLine =
+        new(@"^\s*Ports?\s*:\s*.+?,\s*Class\s+(?<class>\d+)\s*\((?<trade>[BS]{3})\)", RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex SectorHeaderLine = new(@"^\s*Sector\s*:\s*(?<sector>\d+)", RegexOptions.Compiled);
+
+    private sealed class NewPlayerGoalState
+    {
+        public bool Loaded { get; set; }
+        public string Stage { get; set; } = "None";
+        public int? PlanetSector { get; set; }
+        public string? PlanetName { get; set; }
+        public DateTimeOffset BlockedUntil { get; set; }
+        public Dictionary<int, DateTimeOffset> StealBlockedUntil { get; } = [];
+        public int Steals { get; set; }
+        public int? SeedSaleSector { get; set; }
+        public int? LastAttackSector { get; set; }
+        public int ShieldAttempts { get; set; }
+        public int Busts { get; set; }
+    }
+
+    private readonly NewPlayerGoalState _newPlayer = new();
+
+    /// <summary>World Trade wanders and trades on its own; it would keep the ship from the colonize/SSM steps.</summary>
+    private bool NewPlayerGoalBlocksWorldTrade() =>
+        // The interdictor hunter stays on patrol with its generator on (World Trade would need it off, and a 40-hold
+        // Soyuz earns little there); it trades at ports normally instead.
+        _flyingInterdictorHunter ||
+        _errandStage != "None" ||
+        episodeSupervisor?.Options.Goal switch
+        {
+            EpisodeGoal.NewPlayerColonize => _newPlayer.Stage != "Colonized",
+            EpisodeGoal.NewPlayerSsm => true,
+            _ => false
+        };
+
+    private bool _flyingInterdictorHunter;
+
+    /// <summary>The B/S trade string ("SBB") of the port in <paramref name="sector"/> from its latest display.</summary>
+    private static string? GetDisplayedPortTrade(GameSituationReport situation, int sector)
+    {
+        int? displayed = null;
+        string? trade = null;
+        foreach (var line in situation.RecentServerText)
+        {
+            if (SectorHeaderLine.Match(line.Text) is { Success: true } header)
+            {
+                displayed = int.Parse(header.Groups["sector"].Value, CultureInfo.InvariantCulture);
+                if (displayed == sector)
+                {
+                    trade = null;
+                }
+            }
+            else if (displayed == sector && SectorPortClassLine.Match(line.Text) is { Success: true } port)
+            {
+                trade = port.Groups["trade"].Value;
+            }
+        }
+        return trade;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex HomePlanetLine =
+        new(@"^\s*Planet #\d+ in sector (?<sector>\d+): (?<name>.+?)\s*$", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private string? _homePlanetName;
+
+    private static readonly System.Text.RegularExpressions.Regex SectorPlanetsLine =
+        new(@"^\s*Planets\s*:\s*(?<list>.+)$", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// The character's starting home planet: the planet shown after "your very own home planet" at creation, or the
+    /// login profile's home-planet name in a sector display ("Planets : (M) EchelonEra").
+    /// </summary>
+    private (int Sector, string Name)? FindHomePlanet(GameSituationReport situation)
+    {
+        bool homeOffered = false;
+        int? displayedSector = null;
+        foreach (var line in situation.RecentServerText)
+        {
+            if (SectorHeaderLine.Match(line.Text) is { Success: true } header)
+            {
+                displayedSector = int.Parse(header.Groups["sector"].Value, CultureInfo.InvariantCulture);
+            }
+            else if (_homePlanetName is { } homeName &&
+                     displayedSector is { } shownSector &&
+                     SectorPlanetsLine.Match(line.Text) is { Success: true } planetsLine &&
+                     planetsLine.Groups["list"].Value.Contains(homeName, StringComparison.OrdinalIgnoreCase))
+            {
+                return (shownSector, homeName);
+            }
+            if (line.Text.Contains("your very own home planet", StringComparison.OrdinalIgnoreCase) ||
+                line.Text.Contains("name your home planet", StringComparison.OrdinalIgnoreCase))
+            {
+                homeOffered = true;
+            }
+            else if (homeOffered && HomePlanetLine.Match(line.Text) is { Success: true } planet)
+            {
+                return (int.Parse(planet.Groups["sector"].Value, CultureInfo.InvariantCulture), planet.Groups["name"].Value);
+            }
+        }
+        return null;
+    }
+
+    private async Task LoadNewPlayerGoalAsync(string currentAgentId, CancellationToken cancellationToken)
+    {
+        if (_newPlayer.Loaded || agentStore is null)
+        {
+            return;
+        }
+        _newPlayer.Loaded = true;
+        AgentContainer? agent = await agentStore.GetAgentAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+        if (agent is null)
+        {
+            return;
+        }
+        if (agent.Configuration.TryGetValue("NewPlayer:Stage", out string? stage) && !string.IsNullOrWhiteSpace(stage))
+        {
+            _newPlayer.Stage = stage;
+        }
+        if (agent.Configuration.TryGetValue("NewPlayer:PlanetSector", out string? planetSector) &&
+            int.TryParse(planetSector, NumberStyles.None, CultureInfo.InvariantCulture, out int parsedSector))
+        {
+            _newPlayer.PlanetSector = parsedSector;
+        }
+        if (agent.Configuration.TryGetValue("NewPlayer:PlanetName", out string? planetName) && !string.IsNullOrWhiteSpace(planetName))
+        {
+            _newPlayer.PlanetName = planetName;
+        }
+    }
+
+    private async Task SaveNewPlayerGoalAsync(string currentAgentId, string journalKind, string journal, CancellationToken cancellationToken)
+    {
+        if (agentStore is null)
+        {
+            return;
+        }
+        try
+        {
+            AgentContainer? agent = await agentStore.GetAgentAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            if (agent is not null)
+            {
+                agent.Configuration["NewPlayer:Stage"] = _newPlayer.Stage;
+                agent.Configuration["NewPlayer:PlanetSector"] = _newPlayer.PlanetSector?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+                agent.Configuration["NewPlayer:PlanetName"] = _newPlayer.PlanetName ?? string.Empty;
+                await agentStore.SaveAgentAsync(agent, cancellationToken).ConfigureAwait(false);
+            }
+            await agentStore.AppendJournalEntryAsync(
+                currentAgentId,
+                new AgentJournalEntry(DateTimeOffset.UtcNow, journalKind, journal),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Could not save new-player goal state for agent {AgentId}.", currentAgentId);
+        }
+    }
+
+    private async Task<AutonomousTestActionResult?> TryRunNewPlayerGoalAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int? currentSector,
+        int? starDockSector,
+        bool? currentSectorIsFederationSpace,
+        bool movementEnabled,
+        CancellationToken cancellationToken)
+    {
+        EpisodeGoal? goal = episodeSupervisor?.Options.Goal;
+        if (goal == EpisodeGoal.NewPlayerColonize &&
+            allowGameActions &&
+            _newPlayer.Stage == "Carrying" &&
+            situation.CurrentPrompt is { } landedPrompt &&
+            landedPrompt.Equals("Planet", StringComparison.OrdinalIgnoreCase) &&
+            currentSector == _newPlayer.PlanetSector &&
+            gameScriptRunner is IAutonomousPlanetOperations landedPlanets)
+        {
+            // Landed on the colony but the landing dialog lost track (a stale prompt): drop the colonists from here.
+            try
+            {
+                await landedPlanets.LeaveColonistsAsync(currentAgentId, PlanetProduct.FuelOre, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                await landedPlanets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            }
+            _newPlayer.Stage = "Colonized";
+            string dropped = $"Landed the colonists on '{_newPlayer.PlanetName}' in sector {_newPlayer.PlanetSector} (Fuel Ore production).";
+            await SaveNewPlayerGoalAsync(currentAgentId, "NewPlayerColonize", dropped, cancellationToken).ConfigureAwait(false);
+            episodeSupervisor?.ReportMilestone(EpisodeMilestone.PlanetColonized, dropped);
+            return RecordPlanetStep(currentAgentId, situation, "Planet colonized", "LeaveColonists", dropped);
+        }
+        // A ship without a scanner may not enter unexplored sectors, so long trips (Terra) stall until the
+        // Density Scanner is bought (the early routine does that within minutes).
+        bool scannerReady = situation.Snapshot?.DensityScannerInstalled is true || situation.Snapshot?.HoloScannerInstalled is true;
+        if (goal is not (EpisodeGoal.NewPlayerColonize or EpisodeGoal.NewPlayerSsm) ||
+            !scannerReady ||
+            !allowGameActions ||
+            !movementEnabled ||
+            gameScriptRunner is not IAutonomousPlanetOperations planets ||
+            currentSector is not { } sector ||
+            DateTimeOffset.UtcNow < _newPlayer.BlockedUntil ||
+            situation.Snapshot is not { SynchronizedCredits: { } credits } snapshot ||
+            !IsCommandPromptEligible(situation))
+        {
+            return null;
+        }
+        if (sessionState.WorldTradeModeStarted)
+        {
+            // Started before this goal took over (or by an older build): stop it so the goal routine can act.
+            if (NewPlayerGoalBlocksWorldTrade() && gameScriptRunner is not null)
+            {
+                await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                sessionState.WorldTradeModeStarted = false;
+                sessionState.ActiveScriptObjective = null;
+                statusStore?.SetActivity(currentAgentId, $"World Trade stopped for the {goal} goal", situation);
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+            return null;
+        }
+        if (sessionState.Travel is { } arriving && arriving.Destination.Sector == sector)
+        {
+            sessionState.Travel = null;
+        }
+        if (sessionState.Travel is not null)
+        {
+            return null;
+        }
+
+        await LoadNewPlayerGoalAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return goal == EpisodeGoal.NewPlayerColonize
+                ? await TryRunNewPlayerColonizeAsync(currentAgentId, sessionState, situation, planets, sector, starDockSector,
+                    currentSectorIsFederationSpace, snapshot, credits, cancellationToken).ConfigureAwait(false)
+                : await TryRunNewPlayerSsmAsync(currentAgentId, sessionState, situation, planets, sector, starDockSector,
+                    currentSectorIsFederationSpace, snapshot, credits, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _newPlayer.BlockedUntil = DateTimeOffset.UtcNow.AddMinutes(3);
+            await SaveNewPlayerGoalAsync(currentAgentId, "NewPlayerGoalError",
+                $"{goal} step failed at sector {sector} (stage {_newPlayer.Stage}): {exception.Message}", cancellationToken)
+                .ConfigureAwait(false);
+            statusStore?.SetActivity(currentAgentId, $"New-player {goal} step failed: {exception.Message}", situation);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+    }
+
+    private async Task<AutonomousTestActionResult?> TryRunNewPlayerColonizeAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        IAutonomousPlanetOperations planets,
+        int sector,
+        int? starDockSector,
+        bool? currentSectorIsFederationSpace,
+        GameSnapshot snapshot,
+        long credits,
+        CancellationToken cancellationToken)
+    {
+        switch (_newPlayer.Stage)
+        {
+            case "None":
+                // New characters here start with their own Class M home planet ("Planet #61 in sector 3975:
+                // EchelonEra", shown at creation): colonize that instead of paying for a Genesis torpedo.
+                if (FindHomePlanet(situation) is { } home)
+                {
+                    _newPlayer.Stage = "Planet";
+                    _newPlayer.PlanetSector = home.Sector;
+                    _newPlayer.PlanetName = home.Name;
+                    string adopted = $"Colonizing the starting home planet '{home.Name}' in sector {home.Sector}; no Genesis torpedo needed.";
+                    await SaveNewPlayerGoalAsync(currentAgentId, "NewPlayerColonize", adopted, cancellationToken).ConfigureAwait(false);
+                    return RecordPlanetStep(currentAgentId, situation, "Home planet adopted for colonizing", "AdoptHomePlanet", adopted);
+                }
+                if (credits < NewPlayerGenesisBudget || starDockSector is not { } dock)
+                {
+                    return null;
+                }
+                if (sector != dock)
+                {
+                    return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, dock,
+                        "StarDock", "Buy a Genesis torpedo to start a colony.", cancellationToken).ConfigureAwait(false);
+                }
+                int bought = await planets.BuyStarDockHardwareAsync(currentAgentId, StarDockHardware.GenesisTorpedo, 1, cancellationToken)
+                    .ConfigureAwait(false);
+                if (bought < 1)
+                {
+                    _newPlayer.BlockedUntil = DateTimeOffset.UtcNow.AddMinutes(10);
+                    return RecordPlanetStep(currentAgentId, situation, "Genesis torpedo not bought", "BuyGenesisTorpedo",
+                        "StarDock sold no Genesis torpedo; trying again later.");
+                }
+                _newPlayer.Stage = "Genesis";
+                await SaveNewPlayerGoalAsync(currentAgentId, "NewPlayerColonize", "Bought a Genesis torpedo at StarDock.", cancellationToken)
+                    .ConfigureAwait(false);
+                return RecordPlanetStep(currentAgentId, situation, "Genesis torpedo bought", "BuyGenesisTorpedo",
+                    "Bought a Genesis torpedo for the first colony.");
+
+            case "Genesis":
+                // Launch in the first sector outside FedSpace (no planets there yet); trading carries the ship on.
+                if (sector <= 10 || sector == starDockSector || currentSectorIsFederationSpace is not false ||
+                    planets.GetPlanetsInCurrentSector(currentAgentId, sector).Count > 0)
+                {
+                    return null;
+                }
+                string planetName = $"Colony {sector}";
+                char? planetClass = await planets.LaunchGenesisTorpedoAsync(currentAgentId, planetName, corporate: false, cancellationToken)
+                    .ConfigureAwait(false);
+                _newPlayer.Stage = "Planet";
+                _newPlayer.PlanetSector = sector;
+                _newPlayer.PlanetName = planetName;
+                string launched = $"Launched a Genesis torpedo in sector {sector}: planet '{planetName}' (Class {planetClass?.ToString() ?? "?"}).";
+                await SaveNewPlayerGoalAsync(currentAgentId, "NewPlayerColonize", launched, cancellationToken).ConfigureAwait(false);
+                return RecordPlanetStep(currentAgentId, situation, "Genesis planet created", "LaunchGenesisTorpedo", launched);
+
+            case "Planet":
+                if (_newPlayer.PlanetSector is not { } planetSector || _newPlayer.PlanetName is not { } colonyName)
+                {
+                    _newPlayer.Stage = "Genesis";
+                    return null;
+                }
+                int colonySector = planetSector;
+                if (sector != TerraSectorNumber && snapshot.HoldsEmpty is { } empty && snapshot.HoldsTotal is { } total && empty < total)
+                {
+                    // Colonists need empty holds: sell what this port buys and jettison what is left.
+                    IReadOnlyList<string> cleared = await planets.ClearCargoHoldsAsync(currentAgentId, jettisonRemainder: true, cancellationToken)
+                        .ConfigureAwait(false);
+                    return RecordPlanetStep(currentAgentId, situation, "Cleared holds for colonists", "ClearCargoHolds",
+                        "Emptied the holds for Terra colonists: " + string.Join(" | ", cleared.TakeLast(3)));
+                }
+                if (sector != TerraSectorNumber)
+                {
+                    return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, TerraSectorNumber,
+                        "Terra", "Fetch colonists for the new planet.", cancellationToken).ConfigureAwait(false);
+                }
+                int groups = await planets.TakeColonistsAtTerraAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                _newPlayer.Stage = "Carrying";
+                await SaveNewPlayerGoalAsync(currentAgentId, "NewPlayerColonize", $"Took {groups} colonist groups at Terra.", cancellationToken)
+                    .ConfigureAwait(false);
+                return RecordPlanetStep(currentAgentId, situation, "Colonists boarded at Terra", "TakeColonists",
+                    $"Took {groups} groups of colonists at Terra for '{colonyName}'.");
+
+            case "Carrying":
+                if (_newPlayer.PlanetSector is not { } carrySector || _newPlayer.PlanetName is not { } carryName)
+                {
+                    _newPlayer.Stage = "Genesis";
+                    return null;
+                }
+                colonySector = carrySector;
+                colonyName = carryName;
+                if (sector != colonySector)
+                {
+                    return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, colonySector,
+                        colonyName, "Carry the colonists to the new planet.", cancellationToken).ConfigureAwait(false);
+                }
+                PlanetReport report = await planets.LandOnPlanetAsync(currentAgentId, colonyName, cancellationToken).ConfigureAwait(false);
+                // Put them where each colonist produces the most (lowest colonists-per-unit).
+                PlanetProduct product = report.Production
+                    .Where(row => row.ColonistsPerUnit is > 0)
+                    .OrderBy(row => row.ColonistsPerUnit)
+                    .Select(row => (PlanetProduct?)row.Product)
+                    .FirstOrDefault() ?? PlanetProduct.FuelOre;
+                try
+                {
+                    await planets.LeaveColonistsAsync(currentAgentId, product, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                }
+                _newPlayer.Stage = "Colonized";
+                string colonized = $"Landed the colonists on '{colonyName}' (Class {report.ClassLetter}) in sector {colonySector}, producing {product}.";
+                await SaveNewPlayerGoalAsync(currentAgentId, "NewPlayerColonize", colonized, cancellationToken).ConfigureAwait(false);
+                episodeSupervisor?.ReportMilestone(EpisodeMilestone.PlanetColonized, colonized);
+                return RecordPlanetStep(currentAgentId, situation, "Planet colonized", "LeaveColonists", colonized);
+
+            default:
+                return null;
+        }
+    }
+
+    private async Task<AutonomousTestActionResult?> TryRunNewPlayerSsmAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        IAutonomousPlanetOperations planets,
+        int sector,
+        int? starDockSector,
+        bool? currentSectorIsFederationSpace,
+        GameSnapshot snapshot,
+        long credits,
+        CancellationToken cancellationToken)
+    {
+        // Rob/Steal only open up with negative alignment. Turn evil the cheap way: charge some shields, then attack
+        // a port outside FedSpace with one fighter at a time (-5 alignment each) until the alignment is negative.
+        if (snapshot.Alignment is >= 0)
+        {
+            if (snapshot.Shields is not >= NewPlayerEvilShields)
+            {
+                if (credits < NewPlayerEvilShieldBudget || starDockSector is not { } dock)
+                {
+                    return null;
+                }
+                if (sector != dock)
+                {
+                    return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, dock,
+                        "StarDock", "Charge shields before attacking a port to turn evil.", cancellationToken).ConfigureAwait(false);
+                }
+                // The refurb routine keeps a 500k reserve meant for the established agent; buy directly instead.
+                IReadOnlyList<string> shieldLines = await planets.BuyShieldPointsAsync(currentAgentId, NewPlayerEvilShieldPoints, cancellationToken)
+                    .ConfigureAwait(false);
+                // The snapshot lags the purchase; give it time, and stop retrying a menu that sold nothing.
+                _newPlayer.ShieldAttempts++;
+                _newPlayer.BlockedUntil = DateTimeOffset.UtcNow.AddSeconds(_newPlayer.ShieldAttempts >= 2 ? 600 : 60);
+                await SaveNewPlayerGoalAsync(currentAgentId, "NewPlayerSsm",
+                    $"Bought up to {NewPlayerEvilShieldPoints} shield points at StarDock before attacking a port: {string.Join(" | ", shieldLines.TakeLast(3))}", cancellationToken)
+                    .ConfigureAwait(false);
+                return RecordPlanetStep(currentAgentId, situation, "Shields charged to turn evil", "BuyShields",
+                    "Bought shields before a one-fighter port attack.");
+            }
+
+            bool attackablePort = sector > 10 && sector != starDockSector && currentSectorIsFederationSpace is false &&
+                                  snapshot.Ship?.Fighters is >= 2 &&
+                                  (gameWorldProvider is null ? null : await gameWorldProvider.GetPortClassAsync(sector, cancellationToken).ConfigureAwait(false)) is >= 1 and <= 8 &&
+                                  _newPlayer.LastAttackSector != sector;
+            if (!attackablePort)
+            {
+                return null; // Trading carries the ship to a port outside FedSpace.
+            }
+            _newPlayer.LastAttackSector = sector;
+            IReadOnlyList<string> attack = await planets.AttackPortAsync(currentAgentId, 1, cancellationToken).ConfigureAwait(false);
+            string attacked = $"Attacked the port in sector {sector} with 1 fighter to turn evil (alignment {snapshot.Alignment}): " +
+                              string.Join(" | ", attack.TakeLast(6));
+            await SaveNewPlayerGoalAsync(currentAgentId, "NewPlayerSsm", attacked, cancellationToken).ConfigureAwait(false);
+            return RecordPlanetStep(currentAgentId, situation, "Port attacked to turn evil", "AttackPort", attacked);
+        }
+
+        string? recordedTrade = gameWorldProvider is null
+            ? null
+            : await gameWorldProvider.GetPortClassAsync(sector, cancellationToken).ConfigureAwait(false) switch
+            {
+                1 => "BBS", 2 => "BSB", 3 => "SBB", 4 => "SSB", 5 => "SBS", 6 => "BSS", 7 => "SSS", 8 => "BBB",
+                _ => null
+            };
+        if ((recordedTrade ?? GetDisplayedPortTrade(situation, sector)) is not { } trade ||
+            snapshot.Experience is not { } experience ||
+            snapshot.HoldsTotal is not { } holdsTotal)
+        {
+            return null;
+        }
+        int stealable = (int)Math.Min(holdsTotal, experience / NewPlayerStealFactor - 1);
+        if (stealable < 1)
+        {
+            return null; // Too little experience to steal safely yet; trading earns it.
+        }
+
+        bool portBuysEquipment = trade[2] == 'B';
+        bool portSellsEquipment = trade[2] == 'S';
+        int equipmentAboard = snapshot.Equipment ?? 0;
+        bool stealAllowedHere = !_newPlayer.StealBlockedUntil.TryGetValue(sector, out DateTimeOffset blockedUntil) ||
+                                blockedUntil <= DateTimeOffset.UtcNow;
+
+        // Pink-scripts SSM: at an Equipment buyer, sell what is aboard, then steal Equipment from the port's stock
+        // (a buying port still holds some); the next buyer gets it sold and stolen again.
+        if (portBuysEquipment && stealAllowedHere)
+        {
+            // Sell: everything this port buys goes, including the Equipment to steal back.
+            IReadOnlyList<string> sold = await planets.ClearCargoHoldsAsync(currentAgentId, jettisonRemainder: false, cancellationToken)
+                .ConfigureAwait(false);
+            StealResult steal = await planets.StealProductAsync(currentAgentId, PlanetProduct.Equipment, stealable, cancellationToken)
+                .ConfigureAwait(false);
+            string summary = $"SSM at sector {sector} ({trade}): sold [{string.Join(" | ", sold.Where(text => text.Contains("credits", StringComparison.OrdinalIgnoreCase)).TakeLast(2))}], " +
+                             $"steal {steal.Holds} Equipment -> {steal.Outcome}: {string.Join(" | ", steal.Lines.TakeLast(6))}";
+            switch (steal.Outcome)
+            {
+                case StealOutcome.Success:
+                    _newPlayer.Steals++;
+                    // Move on before stealing here again (the port is watching).
+                    _newPlayer.StealBlockedUntil[sector] = DateTimeOffset.UtcNow.AddMinutes(30);
+                    await SaveNewPlayerGoalAsync(currentAgentId, "NewPlayerSsm", summary, cancellationToken).ConfigureAwait(false);
+                    episodeSupervisor?.ReportMilestone(EpisodeMilestone.SsmStarted, summary);
+                    return RecordPlanetStep(currentAgentId, situation, "Sold and stole Equipment (SSM)", "StealProduct", summary);
+                case StealOutcome.Busted:
+                    _newPlayer.Busts++;
+                    _newPlayer.StealBlockedUntil[sector] = DateTimeOffset.MaxValue;
+                    await SaveNewPlayerGoalAsync(currentAgentId, "NewPlayerSsm", summary, cancellationToken).ConfigureAwait(false);
+                    return RecordPlanetStep(currentAgentId, situation, "Busted stealing Equipment", "StealProduct", summary);
+                default:
+                    _newPlayer.StealBlockedUntil[sector] = DateTimeOffset.UtcNow.AddMinutes(30);
+                    await SaveNewPlayerGoalAsync(currentAgentId, "NewPlayerSsm", summary, cancellationToken).ConfigureAwait(false);
+                    return RecordPlanetStep(currentAgentId, situation, "Steal not made", "StealProduct", summary);
+            }
+        }
+
+        if (portSellsEquipment && equipmentAboard == 0 && _newPlayer.Steals == 0 &&
+            snapshot.HoldsEmpty is { } holdsFree && snapshot.HoldsTotal is { } holdsAll && holdsFree < holdsAll &&
+            _newPlayer.SeedSaleSector != sector)
+        {
+            // Trading filled the holds with other cargo: sell what this port buys to make room for Equipment.
+            _newPlayer.SeedSaleSector = sector;
+            IReadOnlyList<string> freed = await planets.ClearCargoHoldsAsync(currentAgentId, jettisonRemainder: false, cancellationToken)
+                .ConfigureAwait(false);
+            return RecordPlanetStep(currentAgentId, situation, "Sold cargo to make room for SSM Equipment", "ClearCargoHolds",
+                "Sold cargo at an Equipment seller before buying Equipment for SSM: " + string.Join(" | ", freed.TakeLast(3)));
+        }
+        if (portSellsEquipment && equipmentAboard == 0 && _newPlayer.Steals == 0 &&
+            snapshot.HoldsEmpty is { } empty && empty >= 1)
+        {
+            // Seed the loop: Equipment to sell at the next port that buys it (and steal back there).
+            int bought = await planets.BuyPortProductAsync(currentAgentId, PlanetProduct.Equipment, empty, cancellationToken)
+                .ConfigureAwait(false);
+            if (bought > 0)
+            {
+                return RecordPlanetStep(currentAgentId, situation, "Bought Equipment for SSM", "BuyEquipment",
+                    $"Bought {bought} Equipment at sector {sector} ({trade}) to sell and steal back at an Equipment buyer.");
+            }
+        }
+
+        return null;
+    }
+
+    // Latest "Selling" amounts from commerce reports, per sector and product (the map's copy can lag).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(int Sector, TradeProduct Product), (int Amount, DateTimeOffset At)> _reportedPortStock = new();
+    private static readonly System.Text.RegularExpressions.Regex CommandPromptSectorLine =
+        new(@"Command \[TL=[^\]]*\]:\[(?<sector>\d+)\]", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex CommerceSellingLine =
+        new(@"^\s*(?<product>Fuel Ore|Organics|Equipment)\s+Selling\s+(?<amount>[\d,]+)\s", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private void RecordCommerceReportStock(GameSituationReport situation)
+    {
+        int? promptSector = null;
+        int? reportSector = null;
+        foreach (var line in situation.RecentServerText)
+        {
+            if (CommandPromptSectorLine.Match(line.Text) is { Success: true } prompt)
+            {
+                promptSector = int.Parse(prompt.Groups["sector"].Value, CultureInfo.InvariantCulture);
+                reportSector = null;
+            }
+            else if (SectorHeaderLine.Match(line.Text) is { Success: true } header)
+            {
+                promptSector = int.Parse(header.Groups["sector"].Value, CultureInfo.InvariantCulture);
+                reportSector = null;
+            }
+            else if (line.Text.Contains("Commerce report for", StringComparison.OrdinalIgnoreCase))
+            {
+                reportSector = promptSector;
+            }
+            else if (reportSector is { } sector && CommerceSellingLine.Match(line.Text) is { Success: true } selling)
+            {
+                TradeProduct product = selling.Groups["product"].Value switch
+                {
+                    "Fuel Ore" => TradeProduct.FuelOre,
+                    "Organics" => TradeProduct.Organics,
+                    _ => TradeProduct.Equipment
+                };
+                int amount = int.Parse(selling.Groups["amount"].Value.Replace(",", string.Empty, StringComparison.Ordinal),
+                    CultureInfo.InvariantCulture);
+                _reportedPortStock[(sector, product)] = (amount, line.ObservedAt);
+            }
+        }
+    }
+
+    private bool IsRecentlyLowStock(int sector, TradeProduct product, int? holdsTotal) =>
+        _reportedPortStock.TryGetValue((sector, product), out var stock) &&
+        DateTimeOffset.UtcNow - stock.At < TimeSpan.FromMinutes(30) &&
+        stock.Amount < Math.Max(10, (holdsTotal ?? 0) / 3);
+
     private const string ImperialShipType = "Imperial StarShip";
+    private const string StarterShipType = "Merchant Cruiser";
+    private const int OutfitMinimumFighters = 200;
+    private const int OutfitMinimumShields = 100;
+    private const long OutfitMinimumCredits = 40_000;
+    private const long OutfitCreditReserve = 25_000;
+    private const long OutfitMaximumSpend = 150_000;
+    private DateTimeOffset _outfitBlockedUntil;
+    private DateTimeOffset _outfitFullUntil;
+    private DateTimeOffset _holoBlockedUntil;
+    private DateTimeOffset _transWarpBlockedUntil;
+    private bool _transWarpOwned;
+    private const long OutfitRichCredits = 300_000;
+    private const long LadderArmingMargin = 60_000;
+    private const long OutfitRichReserve = 150_000;
+    private const long OutfitRichMaximumSpend = 400_000;
+
+    /// <summary>Trade-in upgrades by ship class: Game E's Cruiser; Game X's Courier, then its Imperial-class Enterprise.</summary>
+    private static readonly (string From, string To, long Budget, bool NeedsCommission)[] ShipLadder =
+    [
+        ("Merchant Cruiser", "Colonial Transport", 68_600, false),
+        ("Peregrine Courier", "Colonial HoloShip", 90_000, false),
+        // A destroyed member's way back (corp mates fund the pod at StarDock).
+        ("Escape Pod", "Colonial HoloShip", 90_000, false),
+        // Game X gives a destroyed character a Sydney Shuttle at the next login (30 holds, 250 fighters max, no
+        // scanner); observed 2026-11-25: one sat in it for hours with 334k credits, "re-arming" to 250 fighters.
+        ("Sydney Shuttle", "Colonial HoloShip", 90_000, false),
+        // Game X: the Enterprise needs a Federal Commission; the Constellation (30,000 fighters, TransWarp) does not,
+        // and hunting aliens in it raises the alignment a commission needs.
+        ("Colonial HoloShip", "Constellation StarShip", 180_000, false),
+        ("Constellation StarShip", "Enterprise StarShip", 380_000, true)
+    ];
+    private string? _noTransWarpDriveShipClass;
+    private const string StarterUpgradeShipType = "Colonial Transport";
+    // 63,600 for the ship; the Cruiser's trade-in (about 3-8k) plus this margin leaves credits to trade with.
+    private const long StarterUpgradeBudget = 68_600;
     private const long ImperialShipBudget = 329_000;
 
     private sealed class ShipUpgradeState
     {
         public bool Loaded { get; set; }
         public bool Commissioned { get; set; }
+        /// <summary>The starter ship was traded in; never again (the snapshot lags the purchase by a refresh).</summary>
+        public bool StarterUpgraded { get; set; }
+        public string? LadderBought { get; set; }
         public string Stage { get; set; } = "None";
         public string? OldShipName { get; set; }
         public DateTimeOffset BlockedUntil { get; set; }
         public HashSet<AutonomousRefurbUpgrade> Outfitted { get; } = [];
         public HashSet<char> ScannersBought { get; } = [];
         public int? RecoverySector { get; set; }
+        /// <summary>The ship this flow buys without a trade-in, and the owned ship it keeps and tows home.</summary>
+        public string TargetShipType { get; set; } = ImperialShipType;
+        public string OldShipType { get; set; } = "FlagShip";
     }
+
+    // The corp's capture ship (user guidance 2026-11-25): the Soyuz Destroyer is the only known interdictor ship
+    // (130,000 fighters, 8,000 shields, 15,000 per attack, 774,000 at StarDock). It is bought WITHOUT a trade-in so the
+    // Enterprise and its fighters stay with the corp (trade-ins throw the fighters away), and the Enterprise is towed
+    // home and parked under the home sector's fighters.
+    private const string SoyuzShipType = "Soyuz Destroyer";
+    private const long SoyuzPilotMinimumCredits = 3_000_000;
+    private const int HomeSectorFighterGuard = 10_000;
 
     private readonly ShipUpgradeState _shipUpgrade = new();
 
@@ -2419,6 +5779,12 @@ public sealed class AutonomousTestWorker(
         {
             _shipUpgrade.Stage = stage;
         }
+        if (agent.Configuration.TryGetValue("Ship:LadderBought", out string? ladderBought) && !string.IsNullOrWhiteSpace(ladderBought))
+        {
+            _shipUpgrade.LadderBought = ladderBought;
+        }
+        _shipUpgrade.StarterUpgraded |= agent.Configuration.TryGetValue("Ship:StarterUpgraded", out string? starter) &&
+                                        bool.TryParse(starter, out bool starterDone) && starterDone;
         if (agent.Configuration.TryGetValue("Ship:OldShipName", out string? oldName) && !string.IsNullOrWhiteSpace(oldName))
         {
             _shipUpgrade.OldShipName = oldName;
@@ -2427,6 +5793,14 @@ public sealed class AutonomousTestWorker(
             int.TryParse(recovery, NumberStyles.None, CultureInfo.InvariantCulture, out int recoverySector))
         {
             _shipUpgrade.RecoverySector = recoverySector;
+        }
+        if (agent.Configuration.TryGetValue("Ship:TargetShipType", out string? targetType) && !string.IsNullOrWhiteSpace(targetType))
+        {
+            _shipUpgrade.TargetShipType = targetType;
+        }
+        if (agent.Configuration.TryGetValue("Ship:OldShipType", out string? oldType) && !string.IsNullOrWhiteSpace(oldType))
+        {
+            _shipUpgrade.OldShipType = oldType;
         }
     }
 
@@ -2447,8 +5821,12 @@ public sealed class AutonomousTestWorker(
 
             agent.Configuration["Ship:Commissioned"] = _shipUpgrade.Commissioned ? "true" : "false";
             agent.Configuration["Ship:UpgradeStage"] = _shipUpgrade.Stage;
+            agent.Configuration["Ship:StarterUpgraded"] = _shipUpgrade.StarterUpgraded ? "true" : "false";
+            agent.Configuration["Ship:LadderBought"] = _shipUpgrade.LadderBought ?? string.Empty;
             agent.Configuration["Ship:OldShipName"] = _shipUpgrade.OldShipName ?? string.Empty;
             agent.Configuration["Ship:RecoverySector"] = _shipUpgrade.RecoverySector?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+            agent.Configuration["Ship:TargetShipType"] = _shipUpgrade.TargetShipType;
+            agent.Configuration["Ship:OldShipType"] = _shipUpgrade.OldShipType;
             await agentStore.SaveAgentAsync(agent, cancellationToken).ConfigureAwait(false);
             if (journal is not null)
             {
@@ -2483,6 +5861,58 @@ public sealed class AutonomousTestWorker(
             // sells Fuel Ore on the way fuels a Type 2 TransWarp jump the rest of the way.
             sessionState.Travel = null;
         }
+        if (sessionState.WorldTradeModeStarted &&
+            allowGameActions &&
+            gameScriptRunner is not null &&
+            situation.Snapshot is { SynchronizedCredits: >= OutfitMinimumCredits } bareSnapshot &&
+            (bareSnapshot.Ship?.Fighters is < OutfitMinimumFighters || bareSnapshot.Shields is < OutfitMinimumShields) &&
+            !GameplayRewardCalculator.IsEscapePod(bareSnapshot) &&
+            IsCommandPromptEligible(situation))
+        {
+            // World Trade would keep a defenceless ship trading: stop it so the re-arm below runs.
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+            statusStore?.SetActivity(currentAgentId, "World Trade stopped to re-arm a ship without fighters or shields", situation);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        if (sessionState.WorldTradeModeStarted &&
+            allowGameActions &&
+            gameScriptRunner is not null &&
+            situation.Snapshot is { SynchronizedCredits: >= 90_000 } podSnapshot &&
+            GameplayRewardCalculator.IsEscapePod(podSnapshot) &&
+            IsCommandPromptEligible(situation))
+        {
+            // A funded pod buys its ship first (observed: a pod with 140k kept World Trading in its one hold, which
+            // skips the ship ladder entirely).
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            sessionState.WorldTradeModeStarted = false;
+            sessionState.ActiveScriptObjective = null;
+            statusStore?.SetActivity(currentAgentId, "World Trade stopped: the escape pod can afford a ship", situation);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        if (sessionState.WorldTradeModeStarted &&
+            allowGameActions &&
+            gameScriptRunner is not null &&
+            !string.IsNullOrWhiteSpace(teamId) &&
+            _corpEarner &&
+            (_team.SoyuzPilot is null || string.Equals(_team.SoyuzPilot, currentAgentId, StringComparison.OrdinalIgnoreCase)) &&
+            situation.Snapshot is { SynchronizedCredits: >= SoyuzPilotMinimumCredits } soyuzSnapshot &&
+            soyuzSnapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true &&
+            soyuzSnapshot.Ship?.Fighters is >= 50_000 &&
+            IsCommandPromptEligible(situation))
+        {
+            await LoadShipUpgradeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            if (_shipUpgrade.Stage == "None" && _shipUpgrade.Commissioned)
+            {
+                // The corp's capture ship comes first: World Trade otherwise never leaves room for the purchase.
+                await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                sessionState.WorldTradeModeStarted = false;
+                sessionState.ActiveScriptObjective = null;
+                statusStore?.SetActivity(currentAgentId, "World Trade stopped to buy the corp's Soyuz Destroyer", situation);
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+        }
         if (!allowGameActions ||
             !movementEnabled ||
             gameScriptRunner is not IAutonomousPlanetOperations shipyard ||
@@ -2507,29 +5937,253 @@ public sealed class AutonomousTestWorker(
             _shipUpgrade.RecoverySector = sector;
             await SaveShipUpgradeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
         }
-        bool flyingImperial = snapshot.Ship?.ShipType.Contains("Imperial", StringComparison.OrdinalIgnoreCase) == true;
+        // Game X calls its commissioned flagship the Enterprise StarShip; the "Imperial StarShip" purchase does not
+        // exist there and was retried on every StarDock visit.
+        bool flyingImperial = snapshot.Ship?.ShipType is { } flownType &&
+            (flownType.Contains("Imperial", StringComparison.OrdinalIgnoreCase) ||
+             flownType.Contains("Enterprise", StringComparison.OrdinalIgnoreCase));
+
+        // The Enterprise is TransWarp-capable but ships without a drive ("TWarp No"); the Emporium sells "<W> T2
+        // TransWarp Drives 130,000". The drive jumps a ship out of dead-end pockets that roaming aliens box in (observed:
+        // the corp's only donor stuck for half an hour), and is the basis for TransWarp pod rescues later.
+        if (!string.IsNullOrWhiteSpace(teamId) &&
+            sector == dock &&
+            snapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true &&
+            credits >= 300_000 &&
+            !_transWarpOwned &&
+            DateTimeOffset.UtcNow >= _transWarpBlockedUntil)
+        {
+            _transWarpBlockedUntil = DateTimeOffset.UtcNow.AddHours(6);
+            IReadOnlyList<string> drive = await shipyard.BuyEmporiumEquipmentAsync(currentAgentId, 'W', cancellationToken)
+                .ConfigureAwait(false);
+            // Game X's Enterprise already carries a Type 2 drive ("You don't need two!") even though the quick stats
+            // read "TWarp No"; remember it so StarDock visits stop asking.
+            _transWarpOwned = drive.Any(line => line.Contains("don't need", StringComparison.OrdinalIgnoreCase));
+            string driveText = "TransWarp drive purchase: " + string.Join(" | ", drive.TakeLast(5));
+            if (agentStore is not null)
+            {
+                await agentStore.AppendJournalEntryAsync(currentAgentId,
+                    new AgentJournalEntry(DateTimeOffset.UtcNow, "ShipUpgrade", driveText), cancellationToken).ConfigureAwait(false);
+            }
+            return RecordPlanetStep(currentAgentId, situation, "TransWarp drive bought", "BuyTransWarpDrive", driveText);
+        }
+
+        // Team members buy the Holo scanner directly at the Hardware Emporium (the Dock Shopper script fails on Game X).
+        if (!string.IsNullOrWhiteSpace(teamId) &&
+            sector == dock &&
+            snapshot.HoloScannerInstalled is not true &&
+            !GameplayRewardCalculator.IsEscapePod(snapshot) &&
+            credits >= 60_000 &&
+            DateTimeOffset.UtcNow >= _holoBlockedUntil)
+        {
+            _holoBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
+            IReadOnlyList<string> holo = await shipyard.BuyEmporiumEquipmentAsync(currentAgentId, 'R', cancellationToken)
+                .ConfigureAwait(false);
+            return RecordPlanetStep(currentAgentId, situation, "Holo scanner bought", "BuyHoloScanner",
+                "Bought the Holographic scanner at the Hardware Emporium: " + string.Join(" | ", holo.TakeLast(3)));
+        }
+
+        // Ship ladder (trade-ins): each game's starter ship to a big-hold trader, then to the game's Imperial-class
+        // StarShip. A rung is bought once (the snapshot lags the purchase); the next rung starts from the new ship.
+        if (_shipUpgrade.Stage == "None" &&
+            episodeSupervisor?.Options.Goal is not (EpisodeGoal.NewPlayerColonize or EpisodeGoal.NewPlayerSsm) &&
+            snapshot.Ship?.ShipType is { } starterType &&
+            ShipLadder.FirstOrDefault(rung => starterType.Contains(rung.From, StringComparison.OrdinalIgnoreCase)) is { To: { } ladderTarget } ladderRung &&
+            // No "already bought this target" guard: the current ship type is the rung's From, and a purchase now
+            // refreshes the snapshot at once. The guard blocked legitimate re-buys after a loss (observed: a pod could
+            // not rebuy the HoloShip it had bought and lost earlier, and a refused Enterprise was remembered as bought).
+            !(ladderRung.From == StarterShipType && _shipUpgrade.StarterUpgraded &&
+              !GameplayRewardCalculator.IsEscapePod(snapshot)) &&
+            (!ladderRung.NeedsCommission ||
+             _shipUpgrade.Commissioned && snapshot.Experience is >= EnterpriseMinimumExperience) &&
+            // A trade-in delivers an empty hull: keep enough to arm it.
+            // A pod's trade-in needs no arming margin (observed: a rescued pod with 140k could never meet 150k).
+            credits >= ladderRung.Budget + (GameplayRewardCalculator.IsEscapePod(snapshot) ? 0 : LadderArmingMargin))
+        {
+            string StarterUpgradeShipType = ladderTarget;
+            string StarterShipType = ladderRung.From;
+            if (sector != dock)
+            {
+                return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, dock,
+                    "StarDock", $"Trade the {StarterShipType} in for a {StarterUpgradeShipType}.", cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            string newName = snapshot.Ship?.Name is { Length: > 0 and <= 30 } currentName &&
+                             currentName.All(character => character is >= ' ' and <= '~')
+                ? currentName
+                : "Trader";
+            IReadOnlyList<string> starterPurchase = await shipyard
+                .BuyShipWithTradeInAsync(currentAgentId, StarterUpgradeShipType, newName, cancellationToken)
+                .ConfigureAwait(false);
+            string starterText = string.Join(" | ", starterPurchase.TakeLast(14));
+            // "Want to buy it?" alone is not a sale: the game can still refuse ("not commissioned", too expensive).
+            if (!starterPurchase.Any(line => line.Contains("Want to buy it", StringComparison.OrdinalIgnoreCase)) ||
+                starterPurchase.Any(line => line.Contains("not commissioned", StringComparison.OrdinalIgnoreCase) ||
+                                            line.Contains("can't afford", StringComparison.OrdinalIgnoreCase) ||
+                                            line.Contains("cannot afford", StringComparison.OrdinalIgnoreCase) ||
+                                            line.Contains("don't have enough", StringComparison.OrdinalIgnoreCase) ||
+                                            // Game X: "You need at least 4096 experience to fly the Enterprise StarShip!"
+                                            line.Contains("experience to fly", StringComparison.OrdinalIgnoreCase)))
+            {
+                bool commissionNeeded = starterPurchase.Any(line => line.Contains("not commissioned", StringComparison.OrdinalIgnoreCase));
+                bool experienceNeeded = starterPurchase.Any(line => line.Contains("experience to fly", StringComparison.OrdinalIgnoreCase));
+                if (commissionNeeded)
+                {
+                    _shipUpgrade.Commissioned = false;
+                }
+                _shipUpgrade.BlockedUntil = DateTimeOffset.UtcNow.AddMinutes(experienceNeeded ? 60 : commissionNeeded ? 30 : 5);
+                await SaveShipUpgradeAsync(currentAgentId, cancellationToken,
+                    $"{StarterUpgradeShipType} trade-in did not go through: " + starterText).ConfigureAwait(false);
+                return RecordPlanetStep(currentAgentId, situation, "Starter ship trade-in refused", "BuyStarterUpgradeShip",
+                    starterText);
+            }
+
+            _shipUpgrade.StarterUpgraded = true;
+            _shipUpgrade.LadderBought = StarterUpgradeShipType;
+            await SaveShipUpgradeAsync(currentAgentId, cancellationToken,
+                $"Traded the {starterType} in for a {StarterUpgradeShipType} '{newName}': {starterText}").ConfigureAwait(false);
+            if (teamStore is not null && !string.IsNullOrWhiteSpace(teamId))
+            {
+                await PostTeamAsync(currentAgentId, "upgrade",
+                    $"Traded the {EpisodeGoalEvaluator.ShipClassOf(starterType)} in for a {StarterUpgradeShipType}.", cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            // Reported directly: a restarted MTC would otherwise take the new ship as the episode's starting ship.
+            episodeSupervisor?.ReportMilestone(EpisodeMilestone.ShipPurchased,
+                $"Traded the {EpisodeGoalEvaluator.ShipClassOf(starterType)} in for a {StarterUpgradeShipType}.");
+            RecordPlanetStep(currentAgentId, situation, $"{StarterUpgradeShipType} bought", "BuyStarterUpgradeShip",
+                starterText);
+            // The snapshot still describes the traded-in ship; refresh before the re-arm plans (observed: a fresh,
+            // unarmed Enterprise was "re-armed" as if it were the old armed Constellation and spent it all on holds).
+            return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
+        }
+
+        // A ship without fighters or shields is easy prey (a trade-in delivers an empty hull, and the refurb routine
+        // keeps a reserve these new players do not have): re-arm at StarDock once the credits allow.
+        bool unarmed = snapshot.Ship?.Fighters is < OutfitMinimumFighters || snapshot.Shields is < OutfitMinimumShields;
+        // Few holds starve trading (a new Constellation has 20 of 100).
+        bool fewHolds = snapshot.HoldsTotal is < 60 && credits >= 60_000;
+        // Qualified for the Enterprise but still in a Constellation: save the money for the trade-in (observed: a
+        // qualified member spent 163k on holds for the hull it was about to trade, and never reached 440k).
+        bool savingForEnterprise = snapshot.Alignment is >= CommissionMinimumAlignment &&
+            snapshot.Experience is >= EnterpriseMinimumExperience &&
+            snapshot.Ship?.ShipType?.Contains("Constellation", StringComparison.OrdinalIgnoreCase) == true;
+        bool bare = unarmed || fewHolds && !savingForEnterprise;
+        // A rich member keeps topping up toward the ship's maximum (a Constellation holds 30,000 fighters).
+        // A corp mate waiting for rescue comes before an optional top-up (observed: an armed donor at StarDock spent
+        // 153k topping up beside the waiting pod and dropped below the donor minimum).
+        bool rescuePending = _team.Needs.Any(need => DateTimeOffset.UtcNow - need.Value.At < TimeSpan.FromMinutes(40) &&
+                                                     !_team.NeedAmounts.ContainsKey(need.Key) && // pods ask with no amount
+                                                     !string.Equals(need.Key, currentAgentId, StringComparison.OrdinalIgnoreCase));
+        // Below the commission line, an armed ship's spare money goes to alignment (torpedoes, port upgrades), not
+        // top-ups (observed: growth funds topped up an armed Constellation, then its savings were withdrawn).
+        bool alignmentFirst = !string.IsNullOrWhiteSpace(teamId) &&
+            (snapshot.Alignment is < CommissionMinimumAlignment || snapshot.Experience is < EnterpriseMinimumExperience) &&
+            // Shields can be momentarily unknown in the snapshot; unknown is not "unarmed" (observed: a 258k top-up).
+            snapshot.Ship?.Fighters is >= 1_000 && snapshot.Shields is not < 500;
+        bool topUp = credits >= OutfitRichCredits && DateTimeOffset.UtcNow >= _outfitFullUntil && !rescuePending && !alignmentFirst &&
+            !savingForEnterprise;
+        // A bare hull re-arms whatever the upgrade stage (observed: a freshly bought Enterprise, 0 fighters and 0
+        // shields, left StarDock to trade because the upgrade flow was still mid-stage).
+        if ((bare || _shipUpgrade.Stage == "None" && topUp) &&
+            DateTimeOffset.UtcNow >= _outfitBlockedUntil &&
+            !GameplayRewardCalculator.IsEscapePod(snapshot) &&
+            credits >= OutfitMinimumCredits)
+        {
+            if (sector != dock)
+            {
+                return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, dock,
+                    "StarDock", "Re-arm: the ship has almost no fighters or shields.", cancellationToken).ConfigureAwait(false);
+            }
+            _outfitBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(bare ? 10 : 30);
+            // A bare hull with money (a fresh Enterprise after trade-in: 0 fighters, 0 shields, 947k) arms with half
+            // its credits, not the 150k pocket-money budget meant for poor ships.
+            long outfitBudget = bare
+                ? Math.Min(credits - OutfitCreditReserve, Math.Max(OutfitMaximumSpend, credits / 2))
+                // A World Trade run can bank millions (observed 1.0M -> 5.7M in an hour); spend up to a third of a
+                // large balance so a mauled Enterprise refills in one or two trips instead of a dozen.
+                : (snapshot.Ship?.Fighters is < 50_000 || snapshot.Shields is < 1_000) &&
+                  snapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true
+                    // An under-armed Enterprise spends everything above the reserve: the corp's 1M arms gifts were
+                    // only 40% spent per StarDock visit (780k aboard, 400k budget).
+                    ? credits - OutfitRichReserve
+                    : Math.Min(credits - OutfitRichReserve, Math.Max(OutfitRichMaximumSpend, credits / 3));
+            // A bare hull buys fighters and shields only; holds come once it can defend itself (observed: a fresh
+            // Enterprise spent most of 473k on cargo holds and left with 1,256 fighters and 109 shields).
+            // Holds only once the ship can defend itself (observed: an Enterprise at 264 shields budgeted 40% for holds it
+            // did not buy, leaving 31 shield points' worth of a 150k budget).
+            // A ship short only of holds must buy holds (observed: a Constellation with 20 holds counted as "bare" every
+            // visit, bought only fighters, and re-armed three times in half an hour without ever fixing the holds).
+            bool armedEnoughForHolds = !unarmed &&
+                (fewHolds || snapshot.Ship?.Fighters is >= 2_000 && snapshot.Shields is >= 500);
+            IReadOnlyList<string> armed = await shipyard.BuyStarDockDefensesAsync(currentAgentId, outfitBudget, cancellationToken, includeHolds: armedEnoughForHolds)
+                .ConfigureAwait(false);
+            string armedText = $"Re-armed at StarDock (budget {outfitBudget:N0}, had {snapshot.Ship?.Fighters} fighters / {snapshot.Shields} shields): " +
+                               string.Join(" | ", armed.Where(line => line.Contains("You have", StringComparison.OrdinalIgnoreCase)).TakeLast(3));
+            if (!armed.Any(line => System.Text.RegularExpressions.Regex.IsMatch(line, @"(?:fighters|shield armor points) do you want to buy \(Max [1-9]")))
+            {
+                // Nothing left to buy: the ship is full; look again in a couple of hours.
+                _outfitFullUntil = DateTimeOffset.UtcNow.AddHours(2);
+            }
+            await SaveShipUpgradeAsync(currentAgentId, cancellationToken, armedText).ConfigureAwait(false);
+            return RecordPlanetStep(currentAgentId, situation, "Fighters and shields bought", "BuyDefenses", armedText);
+        }
+
         try
         {
             switch (_shipUpgrade.Stage)
             {
                 case "None":
-                    if (!_shipUpgrade.Commissioned ||
+                    // One corp member, the fully armed earner, buys the capture ship and keeps its Enterprise.
+                    bool soyuzPilot = _shipUpgrade.Commissioned &&
+                        !string.IsNullOrWhiteSpace(teamId) &&
+                        snapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true &&
+                        snapshot.Ship?.Fighters is >= 50_000 &&
+                        _corpEarner &&
+                        credits >= SoyuzPilotMinimumCredits &&
+                        (_team.SoyuzPilot is null ||
+                         string.Equals(_team.SoyuzPilot, currentAgentId, StringComparison.OrdinalIgnoreCase));
+                    if (soyuzPilot)
+                    {
+                        if (_team.SoyuzPilot is null)
+                        {
+                            _team.SoyuzPilot = currentAgentId;
+                            await PostTeamAsync(currentAgentId, "soyuz", currentAgentId, cancellationToken).ConfigureAwait(false);
+                        }
+                        _shipUpgrade.TargetShipType = SoyuzShipType;
+                        _shipUpgrade.OldShipType = "Enterprise";
+                    }
+                    else if (!_shipUpgrade.Commissioned ||
                         flyingImperial ||
                         _planetFarm.CreationPending ||
                         credits < ImperialShipBudget + AutonomousTradePolicy.RefurbCreditReserve)
                     {
                         return null;
                     }
+                    else
+                    {
+                        _shipUpgrade.TargetShipType = ImperialShipType;
+                        _shipUpgrade.OldShipType = "FlagShip";
+                    }
                     if (sector != dock)
                     {
                         return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, dock,
-                            "StarDock", "Buy an Imperial StarShip with the Federal Commission.", cancellationToken)
+                            "StarDock", $"Buy a {_shipUpgrade.TargetShipType}, keeping the current ship.", cancellationToken)
                             .ConfigureAwait(false);
+                    }
+                    if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+                    {
+                        await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                        sessionState.WorldTradeModeStarted = false;
+                        sessionState.ActiveScriptObjective = null;
+                        return AutonomousTestActionResult.StatusRefreshPending;
                     }
 
                     _shipUpgrade.OldShipName = snapshot.Ship?.Name;
                     IReadOnlyList<string> purchase = await shipyard
-                        .BuyShipWithoutTradeInAsync(currentAgentId, ImperialShipType, "Imperial Meridian", cancellationToken)
+                        .BuyShipWithoutTradeInAsync(currentAgentId, _shipUpgrade.TargetShipType,
+                            _shipUpgrade.TargetShipType == SoyuzShipType ? "Meridian Interdictor" : "Imperial Meridian", cancellationToken)
                         .ConfigureAwait(false);
                     string purchaseText = string.Join(" | ", purchase.TakeLast(14));
                     if (!purchase.Any(line => line.Contains("Want to buy it", StringComparison.OrdinalIgnoreCase)))
@@ -2553,7 +6207,9 @@ public sealed class AutonomousTestWorker(
                             .ConfigureAwait(false);
                     }
 
-                    if (flyingImperial)
+                    // An Enterprise pilot buying the Soyuz counts as "flying Imperial" while still in the old ship:
+                    // check for the purchased type itself.
+                    if (snapshot.Ship?.ShipType?.Contains(_shipUpgrade.TargetShipType, StringComparison.OrdinalIgnoreCase) == true)
                     {
                         _shipUpgrade.Stage = "Boarded";
                         await SaveShipUpgradeAsync(currentAgentId, cancellationToken, "Already aboard the Imperial; outfitting next.")
@@ -2563,8 +6219,7 @@ public sealed class AutonomousTestWorker(
 
                     // Buying without a trade-in leaves the pilot in the old ship and parks the Imperial here: move
                     // aboard the Imperial, outfit it at StarDock, then tow the old FlagShip home with it.
-                    IReadOnlyList<string> boarding = await shipyard
-                        .TransportToShipAsync(currentAgentId, ImperialShipType, cancellationToken)
+                    IReadOnlyList<string> boarding = await TransportToShipAsync(shipyard, currentAgentId, _shipUpgrade.TargetShipType, cancellationToken)
                         .ConfigureAwait(false);
                     string boardingText = string.Join(" | ", boarding.TakeLast(10));
                     _shipUpgrade.Stage = "Boarded";
@@ -2613,7 +6268,9 @@ public sealed class AutonomousTestWorker(
                             AutonomousRefurbUpgrade.Shields,
                             AutonomousRefurbUpgrade.CargoHolds
                         }
-                        .Where(upgrade => !_shipUpgrade.Outfitted.Contains(upgrade))
+                        // The Soyuz takes the Enterprise's fighters at home and tops up at StarDock later; the Refurb
+                        // menu belongs to another game.
+                        .Where(upgrade => !_shipUpgrade.Outfitted.Contains(upgrade) && _shipUpgrade.TargetShipType != SoyuzShipType)
                         .Select(upgrade => (AutonomousRefurbUpgrade?)upgrade)
                         .FirstOrDefault();
                     if (nextOutfit is { } outfit)
@@ -2645,7 +6302,7 @@ public sealed class AutonomousTestWorker(
                     }
 
                     IReadOnlyList<string> tow = await shipyard
-                        .TowOwnedShipAsync(currentAgentId, "FlagShip", cancellationToken)
+                        .TowOwnedShipAsync(currentAgentId, _shipUpgrade.OldShipType, cancellationToken)
                         .ConfigureAwait(false);
                     string towText = string.Join(" | ", tow.TakeLast(10));
                     _shipUpgrade.Stage = "Towing";
@@ -2667,8 +6324,7 @@ public sealed class AutonomousTestWorker(
                     // Home with the FlagShip in tow: move its fighters to the Imperial through the sector. Board the
                     // FlagShip and drop every fighter, then board the Imperial and take them all back except the
                     // beacon (and any the Imperial cannot hold).
-                    IReadOnlyList<string> toFlagShip = await shipyard
-                        .TransportToShipAsync(currentAgentId, "FlagShip", cancellationToken)
+                    IReadOnlyList<string> toFlagShip = await TransportToShipAsync(shipyard, currentAgentId, _shipUpgrade.OldShipType, cancellationToken)
                         .ConfigureAwait(false);
                     if (!toFlagShip.Any(line => line.Contains("Security code accepted", StringComparison.OrdinalIgnoreCase)))
                     {
@@ -2695,8 +6351,7 @@ public sealed class AutonomousTestWorker(
                         $"{dropped:N0} fighters now in the home sector.");
 
                 case "BoardImperial":
-                    IReadOnlyList<string> toImperial = await shipyard
-                        .TransportToShipAsync(currentAgentId, ImperialShipType, cancellationToken)
+                    IReadOnlyList<string> toImperial = await TransportToShipAsync(shipyard, currentAgentId, _shipUpgrade.TargetShipType, cancellationToken)
                         .ConfigureAwait(false);
                     _shipUpgrade.Stage = "TakeFighters";
                     await SaveShipUpgradeAsync(currentAgentId, cancellationToken,
@@ -2705,7 +6360,9 @@ public sealed class AutonomousTestWorker(
                         "Back aboard the Imperial to collect the fighters.");
 
                 case "TakeFighters":
-                    int left = await shipyard.SetSectorFightersAsync(currentAgentId, 1, depositAll: false, cancellationToken)
+                    // User guidance: keep many fighters in the home sector to protect the ships stored there.
+                    int left = await shipyard.SetSectorFightersAsync(currentAgentId,
+                            _shipUpgrade.TargetShipType == SoyuzShipType ? HomeSectorFighterGuard : 1, depositAll: false, cancellationToken)
                         .ConfigureAwait(false);
                     _shipUpgrade.Stage = "Done";
                     await SaveShipUpgradeAsync(currentAgentId, cancellationToken,
@@ -2745,7 +6402,7 @@ public sealed class AutonomousTestWorker(
                             "the FlagShip", "Retow the FlagShip home.", cancellationToken).ConfigureAwait(false);
                     }
                     IReadOnlyList<string> retow = await shipyard
-                        .TowOwnedShipAsync(currentAgentId, "FlagShip", cancellationToken)
+                        .TowOwnedShipAsync(currentAgentId, _shipUpgrade.OldShipType, cancellationToken)
                         .ConfigureAwait(false);
                     _shipUpgrade.Stage = "TowingDone";
                     await SaveShipUpgradeAsync(currentAgentId, cancellationToken, "FlagShip under tow again: " + string.Join(" | ", retow.TakeLast(6)))
@@ -2906,6 +6563,29 @@ public sealed class AutonomousTestWorker(
                 }
             }
 
+            bool teamMode = !string.IsNullOrWhiteSpace(teamId) && teamStore is not null;
+            if (teamMode && _team.HomeSector is { } sharedHome)
+            {
+                // The corporation shares one home: adopt the leader's choice.
+                _home = new AutonomousHomeCandidate(sharedHome, _team.HomeGate ?? 0, 0, 0, 0, 0, 0, 0);
+                if (agent is not null && agentStore is not null)
+                {
+                    agent.Configuration[HomeSectorConfigurationKey] = sharedHome.ToString(CultureInfo.InvariantCulture);
+                    agent.Configuration[HomeGateConfigurationKey] = (_team.HomeGate ?? 0).ToString(CultureInfo.InvariantCulture);
+                    await agentStore.SaveAgentAsync(agent, cancellationToken).ConfigureAwait(false);
+                }
+                return _home;
+            }
+            if (teamMode && !string.Equals(_team.Leader, currentAgentId, StringComparison.OrdinalIgnoreCase))
+            {
+                // Members wait for the leader's home, but after 30 minutes anyone whose map shows a bubble may
+                // propose one (the leader's map can be thin, e.g. after a recreated profile).
+                _team.HomeWaitStartedAt ??= DateTimeOffset.UtcNow;
+                if (DateTimeOffset.UtcNow - _team.HomeWaitStartedAt < TimeSpan.FromMinutes(30))
+                {
+                    return null;
+                }
+            }
             if (gameWorldProvider is null ||
                 situation.Authentication != GameAuthenticationState.Authenticated ||
                 DateTimeOffset.UtcNow - _lastHomeDiscoveryAt < HomeDiscoveryRetryInterval)
@@ -2946,6 +6626,11 @@ public sealed class AutonomousTestWorker(
                     currentAgentId,
                     new AgentJournalEntry(DateTimeOffset.UtcNow, "HomeSector", summary),
                     cancellationToken).ConfigureAwait(false);
+            }
+            if (teamMode)
+            {
+                await PostTeamAsync(currentAgentId, "home", $"{chosen.HomeSector}|{chosen.GateSector}", cancellationToken)
+                    .ConfigureAwait(false);
             }
 
             return _home;
@@ -3406,6 +7091,22 @@ public sealed class AutonomousTestWorker(
         var situation = await situationProvider.CaptureSituationAsync(currentAgentId, cancellationToken)
             .ConfigureAwait(false);
         trajectoryRecorder?.ObserveSnapshot(currentAgentId, situation.Snapshot);
+        if (situation.Snapshot is { } hunterSnapshot)
+        {
+            _flyingInterdictorHunter = IsInterdictorHunter(hunterSnapshot);
+        }
+        // An unverified move pauses movement, but only briefly: a permanent stop left two Enterprises unable to leave
+        // their sectors for the rest of the session (observed 2026-11-25, "Travel ... stopped: movement is disabled"
+        // for half an hour). After 3 minutes a fresh status shows where the ship really is, so movement resumes.
+        if (sessionState.MovementDisabled &&
+            sessionState.MovementDisabledAt is { } disabledAt &&
+            DateTimeOffset.UtcNow - disabledAt >= MovementVerificationPause)
+        {
+            sessionState.MovementDisabled = false;
+            sessionState.MovementDisabledAt = null;
+            sessionState.Travel = null;
+            statusStore?.SetActivity(currentAgentId, "Movement resumed after a verification pause", situation);
+        }
         if (statusStore is not null)
         {
             AutonomousActionWatchdogObservation watchdogObservation = _actionWatchdog.Observe(
@@ -3432,6 +7133,31 @@ public sealed class AutonomousTestWorker(
             actionObjectiveProvider?.RequestStrategicReview(
                 currentAgentId,
                 "Synchronization is not healthy; review the learning objective after recovery.");
+        }
+        if (await TryCombatReflexAsync(currentAgentId, sessionState, situation, cancellationToken).ConfigureAwait(false) is { } earlyReflex)
+        {
+            return earlyReflex;
+        }
+        // Keep the team status board current on every path (it was only written on Pilot decisions, so a member
+        // running policy routines vanished from it and mates stopped asking it for funds).
+        if (!string.IsNullOrWhiteSpace(teamId) && teamStore is not null &&
+            situation.Snapshot is { SynchronizedCredits: { } boardCredits } boardSnapshot &&
+            DateTimeOffset.UtcNow >= _nextBoardUpdateAt)
+        {
+            _nextBoardUpdateAt = DateTimeOffset.UtcNow.AddMinutes(2);
+            await teamStore.UpsertStatusAsync(
+                new AgentTeamStatus(teamId, currentAgentId, sessionName, DateTimeOffset.UtcNow, true,
+                    boardSnapshot.CurrentSector, boardSnapshot.Turns, boardCredits, "Status"),
+                cancellationToken).ConfigureAwait(false);
+            await ShareClassZeroPortsAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false);
+            // The corp's earner (the richest fully armed Enterprise) keeps World Trading (~10M an hour) instead of
+            // ferrying colonists, which the others do (observed: it ran Terra trips for an hour, flat at 3.7M).
+            IReadOnlyList<AgentTeamStatus> earnerBoard = await teamStore.GetRecentTeamMembersAsync(
+                teamId, currentAgentId, DateTimeOffset.UtcNow - TimeSpan.FromMinutes(10), cancellationToken).ConfigureAwait(false);
+            _corpEarner = boardSnapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true &&
+                boardSnapshot.Ship?.Fighters is >= 50_000 &&
+                earnerBoard.Count > 0 &&
+                earnerBoard.All(member => member.Credits is not { } mateCredits || mateCredits <= boardCredits);
         }
         if (sessionState.PendingRefurbVerification is { } pendingRefurb)
         {
@@ -3490,6 +7216,16 @@ public sealed class AutonomousTestWorker(
                 sessionState,
                 situation,
                 cancellationToken).ConfigureAwait(false);
+        }
+        if (sessionState.StarDockShopperStage != StarDockShopperStage.Inactive &&
+            (sessionState.PendingStarDockShopper is null ||
+             DateTimeOffset.UtcNow - sessionState.PendingStarDockShopper.StartedAt > TimeSpan.FromMinutes(5)))
+        {
+            // Observed on Game X: a blocked script prompt left the shopper "running" for half an hour.
+            sessionState.StarDockShopperStage = StarDockShopperStage.Inactive;
+            sessionState.LastStarDockShopperAttemptSector = sessionState.PendingStarDockShopper?.Sector;
+            sessionState.PendingStarDockShopper = null;
+            statusStore?.SetActivity(currentAgentId, "Dock Shopper abandoned after 5 minutes without finishing", situation);
         }
         if (sessionState.StarDockShopperStage != StarDockShopperStage.Inactive)
         {
@@ -3621,7 +7357,8 @@ public sealed class AutonomousTestWorker(
                 bool shipHandOffPending = _shipUpgrade.Stage is not ("None" or "Done");
                 if (allowGameActions &&
                     (worldTradeCredits >= AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits &&
-                     !IsRefurbBudgetIdle(sessionState) ||
+                     !IsRefurbBudgetIdle(sessionState) &&
+                     !IsNearlyMaxedForRefurb(situation.Snapshot) ||
                      shipHandOffPending) &&
                     IsCommandPromptEligible(situation))
                 {
@@ -3630,7 +7367,9 @@ public sealed class AutonomousTestWorker(
                     // the funding target (it used to wait on a stale snapshot and a Pilot call, and ran on past it).
                     var stopDecision = new AutonomousTestActionDecision(
                         AutonomousTestAction.StopWorldTradeMode,
-                        $"World Trade reached the refurb budget ({worldTradeCredits.Value.ToString("N0", CultureInfo.InvariantCulture)} credits); stop it to refurb.");
+                        worldTradeCredits is { } stopCredits && !shipHandOffPending
+                            ? $"World Trade reached the refurb budget ({stopCredits.ToString("N0", CultureInfo.InvariantCulture)} credits); stop it to refurb."
+                            : $"Stop World Trade to continue the ship hand-off (stage {_shipUpgrade.Stage}).");
                     await RecordTrajectoryStepAsync(
                         currentAgentId,
                         situation,
@@ -3660,6 +7399,60 @@ public sealed class AutonomousTestWorker(
                         stopDecision.Rationale,
                         situation);
                     return AutonomousTestActionResult.Handled;
+                }
+
+                // The status board is only written on Pilot decisions, so a member in World Trade vanished from it (observed:
+                // the corp's 5.5M earner last reported 162k the day before, so no mate ever saw a donor and asked for
+                // Enterprise funds). Report the port's live balance every two minutes while the script runs.
+                if (!string.IsNullOrWhiteSpace(teamId) && teamStore is not null && worldTradeCredits is { } liveCredits &&
+                    DateTimeOffset.UtcNow >= _nextWorldTradeStatusAt)
+                {
+                    _nextWorldTradeStatusAt = DateTimeOffset.UtcNow.AddMinutes(2);
+                    await teamStore.UpsertStatusAsync(
+                        new AgentTeamStatus(
+                            teamId,
+                            currentAgentId,
+                            sessionName,
+                            DateTimeOffset.UtcNow,
+                            true,
+                            situation.Snapshot?.CurrentSector,
+                            situation.Snapshot?.Turns,
+                            liveCredits,
+                            "World Trade"),
+                        cancellationToken).ConfigureAwait(false);
+                }
+
+                // The team channel is only read after this point, so a member trading in World Trade never saw a corp
+                // mate's funding request (observed: a bare HoloShip asked for 200k for over an hour while the corp's
+                // 715k earner traded on). Peek at the channel and stop the script when this member can pay.
+                if (!string.IsNullOrWhiteSpace(teamId) && teamStore is not null &&
+                    worldTradeCredits >= UpkeepDonorMinimumCredits &&
+                    DateTimeOffset.UtcNow >= _nextWorldTradeNeedPeekAt)
+                {
+                    _nextWorldTradeNeedPeekAt = DateTimeOffset.UtcNow.AddMinutes(2);
+                    IReadOnlyList<AgentTeamMessage> pending = await teamStore
+                        .GetMessagesAsync(teamId, _team.LastMessageId, cancellationToken).ConfigureAwait(false);
+                    bool mateNeedsFunds = pending.Any(message =>
+                        message.Kind == "need" &&
+                        !string.Equals(message.FromAgentId, currentAgentId, StringComparison.OrdinalIgnoreCase) &&
+                        DateTimeOffset.UtcNow - message.SentAt < TimeSpan.FromMinutes(40) &&
+                        // Growth asks (250k+) are only paid by 900k+ members.
+                        (message.Body.Split('|') is not [_, _, var askText] ||
+                         !long.TryParse(askText, NumberStyles.None, CultureInfo.InvariantCulture, out long ask) ||
+                         ask < GrowthAmount || worldTradeCredits >= GrowthDonorMinimumCredits));
+                    if (mateNeedsFunds)
+                    {
+                        // One stop per quarter hour: if a richer mate takes the claim, keep trading meanwhile.
+                        _nextWorldTradeNeedPeekAt = DateTimeOffset.UtcNow.AddMinutes(15);
+                        await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                        sessionState.WorldTradeModeStarted = false;
+                        sessionState.ActiveScriptObjective = null;
+                        // A deliberate stop, not a failed start: without clearing this, World Trade could never start
+                        // at StarDock again and the 4M donor shuttled in and out of StarDock earning nothing.
+                        sessionState.LastWorldTradeAttemptSector = null;
+                        statusStore?.SetActivity(currentAgentId, "Stopped World Trade to fund a corp mate", situation);
+                        return AutonomousTestActionResult.StatusRefreshPending;
+                    }
                 }
 
                 statusStore?.SetActivity(
@@ -3707,6 +7500,12 @@ public sealed class AutonomousTestWorker(
                     {
                         sessionState.HostileSectors.Add(pendingTarget);
                         sessionState.ClearPendingMovement();
+                        if (!string.IsNullOrWhiteSpace(teamId) && _team.AvoidSectors.Add(pendingTarget))
+                        {
+                            // Shared and durable: a restart once forgot the sector and flew back into 125 mines.
+                            await PostTeamAsync(currentAgentId, "avoid", $"{pendingTarget}|retreated from guarded sector", cancellationToken)
+                                .ConfigureAwait(false);
+                        }
                         statusStore?.RecordDecision(
                             currentAgentId,
                             "Retreated from a guarded sector",
@@ -3717,6 +7516,7 @@ public sealed class AutonomousTestWorker(
                     }
 
                     sessionState.MovementDisabled = true;
+                    sessionState.MovementDisabledAt = DateTimeOffset.UtcNow;
                     sessionState.ClearPendingMovement();
                     statusStore?.RecordDecision(
                         currentAgentId,
@@ -4103,6 +7903,7 @@ public sealed class AutonomousTestWorker(
             sessionState.LastStarDockShopperAttemptSector != currentSector &&
             sessionState.StarDockShopperStage == StarDockShopperStage.Inactive;
         bool starDockShopperReady =
+            string.IsNullOrWhiteSpace(teamId) &&
             allowGameActions &&
             gameScriptRunner is not null &&
             situation.Synchronization == GameSynchronizationState.Healthy &&
@@ -4698,14 +8499,28 @@ public sealed class AutonomousTestWorker(
             else if (sessionState.FedSpaceFastStartPhase != FedSpaceFastStartPhase.Complete &&
                      portTradeOpportunityProvider is not null)
             {
-                portTradeOpportunity = await portTradeOpportunityProvider.GetOpportunityAsync(
-                    tradeSector,
-                    sessionState.PreviousSector,
-                    nextRouteSector,
-                    tradeSnapshot,
-                    cancellationToken,
-                    sessionState.PortTradeAttemptedSectors,
-                    needsFuelOreForDockShopper ? TradeProduct.FuelOre : null).ConfigureAwait(false);
+                RecordCommerceReportStock(situation);
+                var excludedSellers = new HashSet<int>(sessionState.PortTradeAttemptedSectors);
+                for (int replan = 0; replan < 4; replan++)
+                {
+                    portTradeOpportunity = await portTradeOpportunityProvider.GetOpportunityAsync(
+                        tradeSector,
+                        sessionState.PreviousSector,
+                        nextRouteSector,
+                        tradeSnapshot,
+                        cancellationToken,
+                        excludedSellers,
+                        needsFuelOreForDockShopper ? TradeProduct.FuelOre : null).ConfigureAwait(false);
+                    // The map's stock can be stale; a port that just reported nearly none (1-2 Fuel Ore traded
+                    // back and forth for a turn each) is skipped and the plan made again without it.
+                    if (portTradeOpportunity is not { SellingExistingCargo: false } buyPlan ||
+                        !IsRecentlyLowStock(buyPlan.TradeSector ?? tradeSector, buyPlan.Product, tradeSnapshot.HoldsTotal))
+                    {
+                        break;
+                    }
+                    excludedSellers.Add(buyPlan.TradeSector ?? tradeSector);
+                    portTradeOpportunity = null;
+                }
             }
         }
         if (gameActionsEnabled &&
@@ -4905,6 +8720,9 @@ public sealed class AutonomousTestWorker(
                  !refurbRoutineDueHere &&
                  !preserveFuelOreForDockShopper &&
                  portTradeOpportunity is null &&
+                 // Not mid-trip: a 4.5-minute CIM refresh at each hop of a planned route turned a donor's trip to
+                 // StarDock into one sector per 15-30 minutes.
+                 sessionState.Travel is null &&
                  cimFreshnessProvider is not null &&
                  gameScriptRunner is IAutonomousGameCimRefresher cimRefresher)
         {
@@ -4987,7 +8805,11 @@ public sealed class AutonomousTestWorker(
             HasCarriedCargo(cargoSnapshot) &&
             portTradeOpportunity is null &&
             !preserveFuelOreForDockShopper &&
-            !portCimFresh)
+            !portCimFresh &&
+            sessionState.Travel is null && // the refresh is skipped mid-trip, so do not wait for it then
+            // The CIM refresh above is skipped while a refurb is due here, so waiting for it deadlocked (observed: an
+            // Enterprise holding a 1M corp gift sat at StarDock for over an hour, 405 "Waiting for port CIM" cycles).
+            !refurbRoutineDueHere)
         {
             statusStore?.SetActivity(
                 currentAgentId,
@@ -5063,6 +8885,11 @@ public sealed class AutonomousTestWorker(
 
         if (allowGameActions &&
             !_policeHqProbed &&
+            DateTimeOffset.UtcNow >= _nextCommissionApplyAt &&
+            !_shipUpgrade.Commissioned &&
+            // Game X: the FedPolice accept applications from +501 alignment; below that every visit is "not
+            // worthy", so team members only apply once they qualify (other games keep the one probe per run).
+            (string.IsNullOrWhiteSpace(teamId) || situation.Snapshot?.Alignment is >= CommissionMinimumAlignment) &&
             starDockSector is { } probeDock &&
             currentSector == probeDock &&
             sessionState.Travel is null &&
@@ -5071,7 +8898,8 @@ public sealed class AutonomousTestWorker(
         {
             // Apply once per run for a Federal Commission at the FedPolice desk (menu option A); the commission
             // unlocks the Imperial StarShip. The server's reply is journaled verbatim.
-            _policeHqProbed = true;
+            _policeHqProbed = string.IsNullOrWhiteSpace(teamId);
+            _nextCommissionApplyAt = DateTimeOffset.UtcNow.AddHours(1);
             try
             {
                 IReadOnlyList<string> reply = await probeOperations
@@ -5104,6 +8932,165 @@ public sealed class AutonomousTestWorker(
             }
         }
 
+        if (await TryRunHunterPlanetErrandAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+                .ConfigureAwait(false) is { } errandResult)
+        {
+            return errandResult;
+        }
+
+        if (await TryRunTeamCorporationAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false) is { } teamResult)
+        {
+            return teamResult;
+        }
+
+        if (await TryRunTeamShipSurveyAsync(currentAgentId, situation, currentSector, starDockSector, cancellationToken)
+                .ConfigureAwait(false) is { } surveyResult)
+        {
+            return surveyResult;
+        }
+
+        if (await TryHuntVillainAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+                .ConfigureAwait(false) is { } huntResult)
+        {
+            return huntResult;
+        }
+
+        if (await TryWorkHomeCitadelAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+                .ConfigureAwait(false) is { } citadelResult)
+        {
+            return citadelResult;
+        }
+
+        if (await TryCollectHomeFightersAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+                .ConfigureAwait(false) is { } fighterResult)
+        {
+            return fighterResult;
+        }
+
+        if (await TryBankInCitadelAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+                .ConfigureAwait(false) is { } treasuryResult)
+        {
+            return treasuryResult;
+        }
+
+        if (await TryUpgradeHomePortAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+                .ConfigureAwait(false) is { } portResult)
+        {
+            return portResult;
+        }
+
+        // Qualified for the Enterprise but nothing brings the member to StarDock any more (the planet farm stops at 4,096
+        // experience and top-ups are skipped): fly there to upgrade (observed: a qualified member traded for an hour).
+        if (allowGameActions &&
+            !string.IsNullOrWhiteSpace(teamId) &&
+            starDockSector is { } upgradeDock &&
+            currentSector is { } upgradeFrom && upgradeFrom != upgradeDock &&
+            sessionState.Travel is null &&
+            DateTimeOffset.UtcNow >= _enterpriseTripAt &&
+            situation.Snapshot is { SynchronizedCredits: { } tripCredits } tripSnapshot &&
+            tripSnapshot.Alignment is >= CommissionMinimumAlignment &&
+            tripSnapshot.Experience is >= EnterpriseMinimumExperience &&
+            tripSnapshot.Ship?.ShipType?.Contains("Constellation", StringComparison.OrdinalIgnoreCase) == true &&
+            tripCredits + (_bankBalance ?? 300_000) >= 380_000 + LadderArmingMargin)
+        {
+            _enterpriseTripAt = DateTimeOffset.UtcNow.AddMinutes(30);
+            if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
+            {
+                await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                sessionState.WorldTradeModeStarted = false;
+                sessionState.ActiveScriptObjective = null;
+            }
+            if (await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, upgradeFrom, upgradeDock,
+                    "StarDock", "Commissioned and experienced: trade the Constellation in for an Enterprise StarShip.", cancellationToken)
+                    .ConfigureAwait(false) is { } tripResult)
+            {
+                return tripResult;
+            }
+        }
+
+        // A newly commissioned member draws on its own savings for the Enterprise (Game X's commissioned ship): the
+        // ladder needs its budget plus an arming margin on hand, and growth funding stops at the commission line.
+        long enterpriseNeed = 380_000 + LadderArmingMargin;
+        if (allowGameActions &&
+            !string.IsNullOrWhiteSpace(teamId) &&
+            starDockSector is { } enterpriseDock &&
+            currentSector == enterpriseDock &&
+            !sessionState.WorldTradeModeStarted &&
+            situation.Snapshot is { SynchronizedCredits: { } shipCredits } commissionSnapshot &&
+            commissionSnapshot.Alignment is >= CommissionMinimumAlignment &&
+            commissionSnapshot.Experience is >= EnterpriseMinimumExperience &&
+            commissionSnapshot.Ship?.ShipType is { } currentType &&
+            currentType.Contains("Constellation", StringComparison.OrdinalIgnoreCase) &&
+            shipCredits < enterpriseNeed &&
+            await TryWithdrawSavingsAsync(currentAgentId, sessionState, situation, shipCredits, cancellationToken,
+                enterpriseNeed - shipCredits + 10_000, "for the Enterprise StarShip").ConfigureAwait(false) is { } enterpriseFunds)
+        {
+            return enterpriseFunds;
+        }
+
+        if (await TryBankSavingsAsync(currentAgentId, sessionState, situation, currentSector, starDockSector, cancellationToken)
+                .ConfigureAwait(false) is { } bankResult)
+        {
+            return bankResult;
+        }
+
+        // Learn the Galactic Bank (user request: savings let an agent recover on its own). One member reads the
+        // bank's help once and shares it on the corp bus; deposits are built on the real menu afterwards.
+        if (allowGameActions &&
+            !string.IsNullOrWhiteSpace(teamId) &&
+            !_bankProbed &&
+            !_team.BankHelpPosted &&
+            starDockSector is { } bankDock &&
+            currentSector == bankDock &&
+            !sessionState.WorldTradeModeStarted &&
+            gameScriptRunner is IAutonomousPlanetOperations bankOperations)
+        {
+            _bankProbed = true;
+            try
+            {
+                IReadOnlyList<string> help = await bankOperations.UseGalacticBankAsync(currentAgentId, "?", null, cancellationToken)
+                    .ConfigureAwait(false);
+                string text = string.Join(" | ", help.Where(line => !line.Contains("TellBorg", StringComparison.OrdinalIgnoreCase)).TakeLast(30));
+                if (agentStore is not null)
+                {
+                    await agentStore.AppendJournalEntryAsync(currentAgentId,
+                        new AgentJournalEntry(DateTimeOffset.UtcNow, "GalacticBank", text), cancellationToken).ConfigureAwait(false);
+                }
+                await PostTeamAsync(currentAgentId, "bank", text.Length <= 3000 ? text : text[..3000], cancellationToken).ConfigureAwait(false);
+                return RecordPlanetStep(currentAgentId, situation, "Galactic Bank surveyed", "SurveyGalacticBank", text);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Galactic Bank survey failed for agent {AgentId}.", currentAgentId);
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+        }
+
+        if (await TryFarmAlignmentAsync(currentAgentId, sessionState, situation, currentSector, starDockSector, cancellationToken)
+                .ConfigureAwait(false) is { } alignmentResult)
+        {
+            return alignmentResult;
+        }
+
+        if (await TryRunTeamRescueAsync(currentAgentId, sessionState, situation, currentSector, starDockSector, cancellationToken)
+                .ConfigureAwait(false) is { } rescueResult)
+        {
+            return rescueResult;
+        }
+
+        if (await TryRunNewPlayerGoalAsync(
+                currentAgentId,
+                sessionState,
+                situation,
+                currentSector,
+                starDockSector,
+                currentSectorIsFederationSpace,
+                movementEnabled,
+                cancellationToken).ConfigureAwait(false) is { } newPlayerResult)
+        {
+            return newPlayerResult;
+        }
+
         if (await TryRunShipUpgradeAsync(
                 currentAgentId,
                 sessionState,
@@ -5114,6 +9101,13 @@ public sealed class AutonomousTestWorker(
                 cancellationToken).ConfigureAwait(false) is { } shipResult)
         {
             return shipResult;
+        }
+
+        if (movementEnabled &&
+            await TryRearmAtClassZeroPortAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+                .ConfigureAwait(false) is { } classZeroResult)
+        {
+            return classZeroResult;
         }
 
         if (await TryRunPlanetRoutineAsync(
@@ -5132,7 +9126,7 @@ public sealed class AutonomousTestWorker(
         // idled away from StarDock (nearby pairs guarded, nothing to refurb) asking the Pilot for moves it rejected.
         if (movementEnabled &&
             sessionState.Travel is null &&
-            IsRefurbBudgetIdle(sessionState) &&
+            (IsRefurbBudgetIdle(sessionState) || IsNearlyMaxedForRefurb(situation.Snapshot)) &&
             !sessionState.WorldTradeModeStarted &&
             gameScriptRunner is not null &&
             gameWorldProvider is not null &&
@@ -5166,6 +9160,7 @@ public sealed class AutonomousTestWorker(
             gameWorldProvider is not null &&
             currentSector is { } refurbTravelOrigin &&
             currentRefurbPortClass is not (0 or 9) &&
+            !IsNearlyMaxedForRefurb(situation.Snapshot) &&
             // A trade loop always has a pending partner, which kept the ship trading at 1.4M credits without ever
             // refurbishing; cargo aboard does not get in the way of a refurb, so the trip may start mid-loop.
             situation.Snapshot is
@@ -5247,7 +9242,7 @@ public sealed class AutonomousTestWorker(
                 {
                     travelStopReason = $"no known route remains from sector {travelOrigin}";
                 }
-                else if (sessionState.HostileSectors.Contains(hop) ||
+                else if (sessionState.HostileSectors.Contains(hop) || _team.AvoidSectors.Contains(hop) ||
                          await gameWorldProvider.IsSectorHazardousAsync(hop, cancellationToken).ConfigureAwait(false))
                 {
                     travelStopReason = $"next hop {hop} has recorded hostile fighters or mines";
@@ -5419,10 +9414,10 @@ public sealed class AutonomousTestWorker(
                     "Holding cannot make progress; each move reveals the new sector's warps and port.");
             }
         }
-        if (sessionState.HostileSectors.Count > 0)
+        if (sessionState.HostileSectors.Count > 0 || _team.AvoidSectors.Count > 0)
         {
             availableAdjacentSectors = availableAdjacentSectors
-                .Where(sector => !sessionState.HostileSectors.Contains(sector))
+                .Where(sector => !sessionState.HostileSectors.Contains(sector) && !_team.AvoidSectors.Contains(sector))
                 .ToArray();
         }
         IReadOnlyList<AutonomousTravelDestination> travelDestinations =
@@ -5612,12 +9607,19 @@ public sealed class AutonomousTestWorker(
                  (situation.Snapshot.DensityScannerInstalled is true ||
                   situation.Snapshot.HoloScannerInstalled is true) &&
                  (worldTradeCredits < AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits ||
-                  IsRefurbBudgetIdle(sessionState)) &&
+                  IsRefurbBudgetIdle(sessionState) ||
+                  IsNearlyMaxedForRefurb(situation.Snapshot)) &&
                  // World Trade buys at every port pair; with almost no credits it docks endlessly without trading.
                  worldTradeCredits >= AutonomousTradePolicy.MinimumWorldTradeStartCredits &&
-                 // Sell leftover cargo (e.g. the Dock Shopper's Fuel Ore) first; World Trade would jettison it.
-                 !HasCarriedCargo(situation.Snapshot!) &&
+                 // Sell leftover cargo (e.g. the Dock Shopper's Fuel Ore) first; World Trade would jettison it. A few
+                 // stray units are not worth that (observed: 1 Organics kept a 10M/hour Enterprise out of World Trade).
+                 (!HasCarriedCargo(situation.Snapshot!) ||
+                  (situation.Snapshot!.FuelOre ?? 0) + (situation.Snapshot.Organics ?? 0) + (situation.Snapshot.Equipment ?? 0) < 10 ||
+                  // A maxed earner loses far more by idling than the cargo is worth (observed: 160 holds of leftover
+                  // Fuel Ore/Equipment after a funding stop kept a 10M/hour Enterprise out of World Trade).
+                  IsNearlyMaxedForRefurb(situation.Snapshot)) &&
                  !sessionState.WorldTradeModeStarted &&
+                 !NewPlayerGoalBlocksWorldTrade() &&
                  sessionState.LastWorldTradeAttemptSector != currentSector)
         {
             decision = new AutonomousTestActionDecision(
@@ -6144,9 +10146,20 @@ public sealed class AutonomousTestWorker(
                 return AutonomousTestActionResult.Handled;
             }
 
-            await gameScriptRunner.StartStarDockShopperAsync(
-                currentAgentId,
-                cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await gameScriptRunner.StartStarDockShopperAsync(
+                    currentAgentId,
+                    cancellationToken).ConfigureAwait(false);
+                sessionState.StarDockShopperStartFailures = 0;
+            }
+            catch (InvalidOperationException) when (++sessionState.StarDockShopperStartFailures >= 3)
+            {
+                // A script that refuses to load was retried ~130 times in 5 minutes; give up for this visit.
+                sessionState.LastStarDockShopperAttemptSector = shopperSector;
+                sessionState.StarDockShopperStartFailures = 0;
+                throw;
+            }
             sessionState.PendingStarDockShopper = new PendingStarDockShopper(
                 shopperStartingSnapshot,
                 shopperSector,
@@ -6174,6 +10187,14 @@ public sealed class AutonomousTestWorker(
                 throw new InvalidDataException(
                     "A World Trade mode decision cannot include a target sector.");
             }
+            if (NewPlayerGoalBlocksWorldTrade())
+            {
+                statusStore?.SetActivity(
+                    currentAgentId,
+                    "World Trade deferred: the episode's colonize/SSM goal drives the ship",
+                    situation);
+                return AutonomousTestActionResult.Handled;
+            }
             if (!allowGameActions || gameWorldProvider is null || gameScriptRunner is null)
             {
                 throw new InvalidOperationException(
@@ -6194,7 +10215,8 @@ public sealed class AutonomousTestWorker(
             }
             if (situation.Snapshot.SynchronizedCredits is not { } worldTradeCredits ||
                 worldTradeCredits >= AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits &&
-                !IsRefurbBudgetIdle(sessionState))
+                !IsRefurbBudgetIdle(sessionState) &&
+                !IsNearlyMaxedForRefurb(situation.Snapshot))
             {
                 statusStore?.SetActivity(
                     currentAgentId,
@@ -6222,6 +10244,11 @@ public sealed class AutonomousTestWorker(
                 return AutonomousTestActionResult.Handled;
             }
 
+            if (_interdictorOn && situation.Snapshot is { } interdictorSnapshot)
+            {
+                // Off for other work (user guidance): World Trade is not hunting.
+                await SwitchInterdictorAsync(currentAgentId, interdictorSnapshot, on: false, cancellationToken).ConfigureAwait(false);
+            }
             await gameScriptRunner.StartWorldTradeModeAsync(
                 currentAgentId,
                 cancellationToken).ConfigureAwait(false);
@@ -6355,10 +10382,29 @@ public sealed class AutonomousTestWorker(
             return AutonomousTestActionResult.Handled;
         }
 
+        if (IsMovementSituationEligible(situation) &&
+            !availableAdjacentSectors.Contains(decision.TargetSector) &&
+            availableAdjacentSectors.Count > 0)
+        {
+            // The pilot named a sector it may not enter (an avoided alien sector, or one that is not adjacent).
+            // Observed: two members sat in a dead-end pocket for over an hour, "deciding" to move into the avoided
+            // exit every cycle while each move was silently dropped. Take an allowed exit instead.
+            int fallback = availableAdjacentSectors.First();
+            statusStore?.SetActivity(
+                currentAgentId,
+                $"Move target {decision.TargetSector} is not allowed here; taking allowed exit {fallback} instead",
+                situation);
+            decision = decision with { TargetSector = fallback };
+        }
         if (!IsMovementSituationEligible(situation) ||
             decision.TargetSector <= 0 ||
             !availableAdjacentSectors.Contains(decision.TargetSector))
         {
+            statusStore?.SetActivity(
+                currentAgentId,
+                $"Movement to {decision.TargetSector} blocked: " +
+                (IsMovementSituationEligible(situation) ? "no allowed exit from this sector" : "ship state is not verified for movement"),
+                situation);
             logger.LogWarning(
                 "Autonomous movement was blocked for agent {AgentId} because its target was not eligible in the captured game state.",
                 currentAgentId);
@@ -6423,7 +10469,17 @@ public sealed class AutonomousTestWorker(
                 refreshedMovementSituation);
             return AutonomousTestActionResult.Handled;
         }
-        if (NeedsShipStatusRefresh(refreshedMovementSituation))
+        // A status observed after our own refresh request is as fresh as this session can deliver: accept it even if
+        // the slow cycle made it older than the age limit (observed: refresh sent 17:55:35, re-checked 62s later, so a
+        // donor re-requested status 31 cycles in a row and never moved).
+        bool answeredOurRefresh =
+            refreshedMovementSituation.Synchronization is GameSynchronizationState.Healthy or GameSynchronizationState.Stale &&
+            refreshedMovementSituation.Snapshot is { } answeredSnapshot &&
+            GameSnapshotValidation.IsValid(answeredSnapshot) &&
+            sessionState.PendingShipStatusRefreshSentAt is { } askedAt &&
+            answeredSnapshot.ObservedAt >= askedAt &&
+            DateTimeOffset.UtcNow - answeredSnapshot.ObservedAt < TimeSpan.FromMinutes(3);
+        if (NeedsShipStatusRefresh(refreshedMovementSituation) && !answeredOurRefresh)
         {
             if (sessionState.PendingShipStatusRefreshSentAt is { } refreshSentAt &&
                 DateTimeOffset.UtcNow - refreshSentAt < ShipStatusRefreshRetryInterval)
@@ -6459,7 +10515,9 @@ public sealed class AutonomousTestWorker(
         var currentAdjacentSectors = await moveTargetProvider.GetFreshAdjacentSectorIdsAsync(
             refreshedMovementSituation.Snapshot?.CurrentSector,
             cancellationToken).ConfigureAwait(false);
-        if (!IsMovementSituationEligible(refreshedMovementSituation) ||
+        if (!(IsMovementSituationEligible(refreshedMovementSituation) ||
+              answeredOurRefresh && IsCommandPromptEligible(refreshedMovementSituation) &&
+              refreshedMovementSituation.Snapshot is { CurrentSector: > 0 }) ||
             refreshedMovementSituation.Snapshot!.CurrentSector != situation.Snapshot!.CurrentSector ||
             !currentAdjacentSectors.Contains(decision.TargetSector))
         {
@@ -6509,10 +10567,55 @@ public sealed class AutonomousTestWorker(
             }
         }
 
+        // Look before leaping (Game X): a Romulan Warbird (106,679 fighters) took 2,500 shields and 25,330 fighters in
+        // the single wave it fired as an Enterprise warped in; nothing reacts faster than that. A holo scan from here
+        // shows every neighbour, so a sector holding an alien stronger than half our fleet is not entered.
+        if (allowGameActions &&
+            movementSnapshot.HoloScannerInstalled is true &&
+            gameScriptRunner is IAutonomousCombatOperations lookAhead &&
+            decision.TargetSector != starDockSector &&
+            decision.TargetSector > 10 &&
+            situation.Snapshot.CurrentSector is { } lookFrom)
+        {
+            if (_lookAhead is not { } cached || cached.From != lookFrom || DateTimeOffset.UtcNow - cached.At > TimeSpan.FromSeconds(60))
+            {
+                try
+                {
+                    _lookAhead = (lookFrom, DateTimeOffset.UtcNow,
+                        await lookAhead.HoloScanAsync(currentAgentId, cancellationToken).ConfigureAwait(false));
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    logger.LogWarning(exception, "Holo scan before moving failed for agent {AgentId}.", currentAgentId);
+                    _lookAhead = (lookFrom, DateTimeOffset.UtcNow, new Dictionary<int, IReadOnlyList<SectorAlien>>());
+                }
+            }
+            int ourFighters = movementSnapshot.Ship?.Fighters ?? 0;
+            if (_lookAhead!.Value.Aliens.TryGetValue(decision.TargetSector, out IReadOnlyList<SectorAlien>? waiting) &&
+                waiting.Where(alien => alien.Fighters > ourFighters / 2 &&
+                                       // An alien we beat at the hunt's margin is a target, not a danger (observed: a
+                                       // 55,000-fighter Enterprise called off its own hunt of a 32,632 Vulcan Defender).
+                                       ourFighters < (int)Math.Ceiling(alien.Fighters * _learnedLossPerKill * 1.3) + CombatFighterReserve)
+                    .OrderByDescending(alien => alien.Fighters).FirstOrDefault() is { } danger)
+            {
+                _combatSectors[decision.TargetSector] = DateTimeOffset.UtcNow + CombatSectorAvoidDuration;
+                sessionState.Travel = null;
+                string dangerText = $"{danger.Race} {danger.Rank} {danger.Name} ({danger.ShipType ?? "unknown ship"}, {danger.Fighters:N0} fighters)".Replace("  ", " ");
+                if (!string.IsNullOrWhiteSpace(teamId))
+                {
+                    await PostTeamAsync(currentAgentId, "threat", $"{decision.TargetSector}|{dangerText}", cancellationToken).ConfigureAwait(false);
+                }
+                statusStore?.RecordDecision(currentAgentId, "Move cancelled by holo scan", "AvoidAlienSector",
+                    $"Not entering sector {decision.TargetSector}: {dangerText} outguns our {ourFighters:N0} fighters.", refreshedMovementSituation);
+                return AutonomousTestActionResult.Handled;
+            }
+        }
+
         await commandSender.SendAsync(
             currentAgentId,
             new GameCommandRequest(GameCommand.MoveToSector, decision.TargetSector),
             cancellationToken).ConfigureAwait(false);
+        _lookAhead = null; // the next sector needs its own look
         statusStore?.RecordDecision(
             currentAgentId,
             "Movement sent; awaiting verified postcondition",
@@ -6596,11 +10699,25 @@ public sealed class AutonomousTestWorker(
             return null;
         }
 
+        IReadOnlySet<int> avoidSectors = GetRouteAvoidSectors(sessionState);
         IReadOnlyList<int> route = await gameWorldProvider.GetRouteAvoidingAsync(
             currentSector,
             targetSector,
-            GetRouteAvoidSectors(sessionState),
+            avoidSectors,
             cancellationToken).ConfigureAwait(false);
+        if (route.Count < 2)
+        {
+            // Every clean route is fighter-blocked: go through; encounters are paid, cleared (aliens) or retreated.
+            // Only the hard avoids stay: the server's own avoid list and sectors where an alien just attacked.
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            var hardAvoids = new HashSet<int>(_serverAvoidedSectors.Keys);
+            hardAvoids.UnionWith(_combatSectors.Where(entry => entry.Value > now).Select(entry => entry.Key));
+            route = await gameWorldProvider.GetRouteThroughHostilesAsync(
+                currentSector,
+                targetSector,
+                hardAvoids,
+                cancellationToken).ConfigureAwait(false);
+        }
         int hops = route.Count - 1;
         return hops is >= 1 and <= MaximumTravelRouteHops &&
                route[0] == currentSector &&
@@ -6636,7 +10753,9 @@ public sealed class AutonomousTestWorker(
         // A Class 0 port is only worth the trip with the refurb budget; otherwise the Pilot travelled there (five
         // hops) and back for nothing.
         bool refurbBudgetAvailable =
-            situation.Snapshot.SynchronizedCredits >= AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits;
+            situation.Snapshot.SynchronizedCredits >= AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits &&
+            // A near-maxed Enterprise kept being offered (and choosing) the Class 0 trip with nothing to buy.
+            !IsNearlyMaxedForRefurb(situation.Snapshot);
         int? refurbSector = refurbBudgetAvailable
             ? await gameWorldProvider.GetNearestRefurbPortSectorAsync(origin, cancellationToken).ConfigureAwait(false)
             : null;
@@ -7476,7 +11595,11 @@ public sealed class AutonomousTestWorker(
         return null;
     }
 
+    // A Holo bought for the starting Merchant Cruiser is mostly lost at the Colonial Transport trade-in (it is
+    // valued at 2,500 of its 25,000), so the starter ship saves for the new ship first.
     private static bool IsHoloScannerPurchaseReady(GameSnapshot snapshot) =>
+        snapshot.Ship?.ShipType.Contains(StarterShipType, StringComparison.OrdinalIgnoreCase) != true &&
+        snapshot.Ship?.ShipType.Contains("Peregrine Courier", StringComparison.OrdinalIgnoreCase) != true &&
         snapshot.DensityScannerInstalled is true &&
         snapshot.HoloScannerInstalled is false &&
         snapshot.SynchronizedCredits is >= AutonomousTradePolicy.MinimumHoloScannerUpgradeCredits;
@@ -7798,6 +11921,7 @@ public sealed class AutonomousTestWorker(
         public DateTimeOffset? PendingMovementSentAt { get; set; }
         public DateTimeOffset? PendingShipStatusRefreshSentAt { get; set; }
         public bool MovementDisabled { get; set; }
+        public DateTimeOffset? MovementDisabledAt { get; set; }
         public int? PreviousSector { get; set; }
         public HashSet<int> DisplayedSectors { get; } = [];
         public HashSet<int> PortTradeAttemptedSectors { get; } = [];
@@ -7840,6 +11964,7 @@ public sealed class AutonomousTestWorker(
         public List<int> RecentMoveTargets { get; } = [];
         public DateTimeOffset? ScriptPauseFirstSeenAt { get; set; }
         public DateTimeOffset? LastFighterEncounterAt { get; set; }
+        public int StarDockShopperStartFailures { get; set; }
         /// <summary>Sectors the ship retreated from because of hostile (non-toll) fighters.</summary>
         public HashSet<int> HostileSectors { get; } = [];
         /// <summary>The multi-hop travel routine in progress; hops run without Pilot model calls.</summary>

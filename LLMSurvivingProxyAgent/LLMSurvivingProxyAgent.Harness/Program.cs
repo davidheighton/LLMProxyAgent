@@ -320,7 +320,8 @@ internal static class HarnessCli
             TimeSpan.FromMinutes(ParseDouble(options, "grace-minutes", 15)),
             reset,
             Path.Combine(dataDirectory, "harness", batch.BatchId),
-            PilotModel: batch.PilotModel ?? DefaultPilotModel);
+            PilotModel: batch.PilotModel ?? DefaultPilotModel,
+            TeamId: Get(options, "team-id"));
         bool cleanup = !string.Equals(Get(options, "cleanup"), "false", StringComparison.OrdinalIgnoreCase);
         LearnerCleanup learnerCleanup = CreateCleanup(dataDirectory);
         return new HarnessScheduler(

@@ -207,6 +207,28 @@ internal static class Program
         string.Equals(Path.GetExtension(value), ".json", StringComparison.OrdinalIgnoreCase) &&
         !value.Any(character => Path.GetInvalidFileNameChars().Contains(character));
 
+    /// <summary>A refused start is otherwise silent (exit code 2); keep the reason where the harness user can find it.</summary>
+    private static void ReportStartupError(string? message)
+    {
+        System.Diagnostics.Trace.WriteLine(message);
+        try
+        {
+            string directory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "LLMSurvivingProxyAgent");
+            Directory.CreateDirectory(directory);
+            File.AppendAllText(
+                Path.Combine(directory, "mtc-startup-errors.log"),
+                $"{DateTimeOffset.UtcNow:u} {message} | args: {string.Join(' ', Environment.GetCommandLineArgs().Skip(1))}{Environment.NewLine}");
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -219,7 +241,7 @@ internal static class Program
                 out IReadOnlyDictionary<string, string> episodeValues,
                 out string? episodeError))
         {
-            System.Diagnostics.Trace.WriteLine(episodeError);
+            ReportStartupError(episodeError);
             Environment.ExitCode = 2;
             return;
         }
@@ -235,7 +257,7 @@ internal static class Program
                 out var dockedSession,
                 out var argumentError))
         {
-            System.Diagnostics.Trace.WriteLine(argumentError);
+            ReportStartupError(argumentError);
             Environment.ExitCode = 2;
             return;
         }

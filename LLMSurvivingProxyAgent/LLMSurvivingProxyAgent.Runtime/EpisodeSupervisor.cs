@@ -24,9 +24,19 @@ public sealed class EpisodeSupervisor(
     // segment clock instead of granting a fresh cap.
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> SegmentStarts =
         new(StringComparer.OrdinalIgnoreCase);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> StartingShipTypes =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentQueue<EpisodeMilestoneObservation> _reported = new();
     private DateTimeOffset? _segmentStartedAt;
 
     public EpisodeOptions Options => options;
+
+    /// <summary>Records a milestone the worker saw happen (colonists landed, a successful steal).</summary>
+    public void ReportMilestone(EpisodeMilestone milestone, string evidence) =>
+        _reported.Enqueue(new EpisodeMilestoneObservation(milestone, evidence));
+
+    private static readonly EpisodeMilestone[] NewPlayerProgressMilestones =
+        [EpisodeMilestone.ShipPurchased, EpisodeMilestone.PlanetColonized, EpisodeMilestone.SsmStarted];
 
     public void MarkSegmentStarted() =>
         _segmentStartedAt = SegmentStarts.GetOrAdd(options.EpisodeId, _ => _time.GetUtcNow());
@@ -45,7 +55,8 @@ public sealed class EpisodeSupervisor(
 
         if (situation.Snapshot is { } snapshot && GameSnapshotValidation.IsValid(snapshot))
         {
-            if (GameplayRewardCalculator.IsEscapePod(snapshot))
+            // A corporation member keeps playing after losing a ship: corp mates fund a new one.
+            if (GameplayRewardCalculator.IsEscapePod(snapshot) && options.Goal != EpisodeGoal.TeamCorporation)
             {
                 return new EpisodeEndDecision(EpisodeStatus.ShipLost, "Synchronized status shows an Escape Pod.");
             }
@@ -60,13 +71,25 @@ public sealed class EpisodeSupervisor(
                 logger.LogWarning(exception, "The ship catalog could not be read for agent {AgentId}.", agentId);
             }
 
+            string? startingShipType = snapshot.Ship?.ShipType is { Length: > 0 } seenType
+                ? StartingShipTypes.GetOrAdd(options.EpisodeId, seenType)
+                : StartingShipTypes.GetValueOrDefault(options.EpisodeId);
+            var reported = new List<EpisodeMilestoneObservation>();
+            while (_reported.TryDequeue(out EpisodeMilestoneObservation? observation))
+            {
+                reported.Add(observation);
+            }
             IReadOnlyList<EpisodeMilestoneObservation> milestones = EpisodeGoalEvaluator.Evaluate(
                 new EpisodeGoalContext(
                     snapshot,
                     starDockSector,
                     capacity,
                     refurbQuote,
-                    recorder.GetLastClosedStep(agentId)),
+                    recorder.GetLastClosedStep(agentId))
+                {
+                    StartingShipType = startingShipType,
+                    Reported = reported
+                },
                 recorder.GetReachedMilestones(agentId),
                 now);
             await recorder.RecordMilestonesAsync(agentId, milestones, cancellationToken).ConfigureAwait(false);
@@ -75,6 +98,24 @@ public sealed class EpisodeSupervisor(
                 recorder.GetReachedMilestones(agentId).Contains(EpisodeMilestone.FullyUpgraded))
             {
                 return new EpisodeEndDecision(EpisodeStatus.Completed, "The ship is fully upgraded.");
+            }
+            if (options.Goal == EpisodeGoal.NewPlayerColonize &&
+                recorder.GetReachedMilestones(agentId).Contains(EpisodeMilestone.PlanetColonized))
+            {
+                return new EpisodeEndDecision(EpisodeStatus.Completed, "Colonists landed on the player's Genesis planet.");
+            }
+            if (options.Goal == EpisodeGoal.NewPlayerSsm &&
+                recorder.GetReachedMilestones(agentId).Contains(EpisodeMilestone.SsmStarted))
+            {
+                return new EpisodeEndDecision(EpisodeStatus.Completed, "Sell-Steal-Move started: sold and stole back Equipment.");
+            }
+            if (options.Goal == EpisodeGoal.NewPlayerProgress &&
+                NewPlayerProgressMilestones
+                    .Where(recorder.GetReachedMilestones(agentId).Contains)
+                    .Select(milestone => (EpisodeMilestone?)milestone)
+                    .FirstOrDefault() is { } progress)
+            {
+                return new EpisodeEndDecision(EpisodeStatus.Completed, $"New-player progress reached: {progress}.");
             }
             if (snapshot.Turns is { } turns && turns < options.MinimumTurns)
             {

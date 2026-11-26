@@ -67,6 +67,36 @@ public sealed class EpisodeHarnessTests
     }
 
     [Fact]
+    public void EvaluatorAwardsNewPlayerProgressMilestones()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        GameSnapshot sameShip = Snapshot(10, now, shipType: "Martel Matra Merchant Cruiser Ported=1 Kills=0");
+        Assert.DoesNotContain(
+            EpisodeGoalEvaluator.Evaluate(
+                new EpisodeGoalContext(sameShip, null, null, null, null)
+                {
+                    StartingShipType = "Martel Matra Merchant Cruiser Ported=0 Kills=0"
+                },
+                new HashSet<EpisodeMilestone>(),
+                now),
+            item => item.Milestone is EpisodeMilestone.ShipPurchased or EpisodeMilestone.TurnedEvil);
+
+        GameSnapshot upgraded = Snapshot(10, now, shipType: "Colonial Transport") with { Alignment = -25 };
+        IReadOnlyList<EpisodeMilestoneObservation> reached = EpisodeGoalEvaluator.Evaluate(
+            new EpisodeGoalContext(upgraded, null, null, null, null)
+            {
+                StartingShipType = "Merchant Cruiser",
+                Reported = [new EpisodeMilestoneObservation(EpisodeMilestone.PlanetColonized, "Delivered 20 groups.")]
+            },
+            new HashSet<EpisodeMilestone>(),
+            now);
+
+        Assert.Equal(
+            [EpisodeMilestone.ShipPurchased, EpisodeMilestone.TurnedEvil, EpisodeMilestone.PlanetColonized],
+            reached.Select(item => item.Milestone));
+    }
+
+    [Fact]
     public void EvaluatorRequiresProfitAndFreshSnapshot()
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;

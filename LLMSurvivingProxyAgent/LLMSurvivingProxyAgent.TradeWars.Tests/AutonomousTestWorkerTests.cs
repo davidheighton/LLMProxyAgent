@@ -349,7 +349,7 @@ public sealed class AutonomousTestWorkerTests
             Snapshot = baseSituation.Snapshot! with { ObservedAt = promptAt }
         };
         DateTimeOffset heartbeatAt = DateTimeOffset.UtcNow;
-        DateTimeOffset staleSnapshotAt = heartbeatAt.AddSeconds(-31);
+        DateTimeOffset staleSnapshotAt = heartbeatAt.AddSeconds(-61);
         GameSituationReport staleSituation = freshSituation with
         {
             CapturedAt = heartbeatAt,
@@ -2230,7 +2230,7 @@ public sealed class AutonomousTestWorkerTests
                     3,
                     AutonomousTradePolicy.MinimumHoloScannerUpgradeCredits,
                     65_520,
-                    new Ship("Meridian", string.Empty, "Merchant Cruiser", 3, 27, observedAt),
+                    new Ship("Meridian", string.Empty, "Colonial Transport", 3, 27, observedAt),
                     observedAt)
                 {
                     HoloScannerInstalled = false,
@@ -3027,7 +3027,7 @@ public sealed class AutonomousTestWorkerTests
             CurrentPromptObservedAt = now,
             Snapshot = freshSituation.Snapshot! with
             {
-                ObservedAt = now.AddSeconds(-31)
+                ObservedAt = now.AddSeconds(-61)
             }
         };
         var eventHub = new ProxyGameEventHub();
@@ -4651,7 +4651,7 @@ public sealed class AutonomousTestWorkerTests
                 551,
                 AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits,
                 65_520,
-                new Ship("Meridian", string.Empty, "Merchant Cruiser", 551, 27, observedAt),
+                new Ship("Meridian", string.Empty, "Colonial Transport", 551, 27, observedAt),
                 observedAt)
             {
                 HoloScannerInstalled = false,

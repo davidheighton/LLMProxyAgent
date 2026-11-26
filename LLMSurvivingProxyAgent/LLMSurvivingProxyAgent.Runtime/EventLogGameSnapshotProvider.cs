@@ -8,11 +8,18 @@ public class EventLogGameSnapshotProvider :
     ISynchronizedGameSnapshotProvider,
     IGameSituationProvider
 {
-    private static readonly TimeSpan MaximumSnapshotAge = TimeSpan.FromSeconds(30);
+    // Matches the worker's 60s: at 30s a busy session's refreshed status was already "Stale" by the time a move was
+    // checked, and the agent re-requested status indefinitely.
+    private static readonly TimeSpan MaximumSnapshotAge = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan MaximumPresenceHeartbeatAge = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan MaximumPromptAge = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan MaximumMenuTextAge = TimeSpan.FromMinutes(2);
     private const int MaximumRecentServerTextLines = 32;
+    private const int UnlimitedTurns = 1_000_000;
+    // Process-wide: every agent in one MTC plays the same game, and a provider that had not yet seen "Turns left :
+    // Unlimited" reported the quick-stats "Turns 0" as real, pausing an Enterprise "out of turns" (observed 2026-11-25).
+    private static volatile bool s_unlimitedTurns;
+    private bool _unlimitedTurns { get => s_unlimitedTurns; set => s_unlimitedTurns = value; }
     private const int MaximumServerTextLineLength = 500;
     private readonly IReadOnlyDictionary<string, string> _eventLogPaths;
 
@@ -159,6 +166,11 @@ public class EventLogGameSnapshotProvider :
                                 normalizedText = normalizedText[..MaximumServerTextLineLength];
                             }
                             recentServerText.Add(new ObservedGameText(lineObservedAt, normalizedText));
+                            if (normalizedText.StartsWith("Turns left", StringComparison.OrdinalIgnoreCase) &&
+                                normalizedText.Contains("Unlimited", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _unlimitedTurns = true;
+                            }
                             if (recentServerText.Count > MaximumRecentServerTextLines)
                             {
                                 recentServerText.RemoveAt(0);
@@ -335,6 +347,12 @@ public class EventLogGameSnapshotProvider :
                 CurrentPromptObservedAt = currentPromptObservedAt,
                 Authenticated = authentication == GameAuthenticationState.Authenticated
             };
+        }
+
+        if (_unlimitedTurns && latestSnapshot is { Turns: < UnlimitedTurns })
+        {
+            // "Turns left : Unlimited" games show "Turns 0" in quick stats; the turn budget never runs out.
+            latestSnapshot = latestSnapshot with { Turns = UnlimitedTurns };
         }
 
         var report = new GameSituationReport(
@@ -532,10 +550,21 @@ public class EventLogGameSnapshotProvider :
     {
         if (Directory.Exists(configuredPath))
         {
-            return Directory
+            string[] all = Directory
                 .EnumerateFiles(configuredPath, "events-*.jsonl", SearchOption.TopDirectoryOnly)
                 .Order(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
+            // Presence, prompt and authentication restart at the latest connection, so older days add nothing but
+            // cost: re-parsing a week of logs (1.5 GB for the corp's main earner) took 30-50 s per capture, every
+            // Command prompt went stale before the decision, and that member stopped acting entirely.
+            for (int index = all.Length - 1; index > 0; index--)
+            {
+                if (ContainsConnectionEvent(all[index]))
+                {
+                    return all[index..];
+                }
+            }
+            return all;
         }
 
         if (File.Exists(configuredPath))
@@ -546,6 +575,60 @@ public class EventLogGameSnapshotProvider :
         throw new FileNotFoundException(
             $"The configured game event-log path '{configuredPath}' does not exist.",
             configuredPath);
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, bool Found)>
+        s_connectionScanCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly byte[][] s_connectionMarkers =
+    [
+        "\"Kind\":3,"u8.ToArray(),
+        "\"Kind\":\"Connected\""u8.ToArray()
+    ];
+
+    private static bool ContainsConnectionEvent(string eventFile)
+    {
+        try
+        {
+            long length = new FileInfo(eventFile).Length;
+            if (s_connectionScanCache.TryGetValue(eventFile, out var cached) &&
+                (cached.Length == length || (cached.Found && cached.Length < length)))
+            {
+                return cached.Found;
+            }
+            using var stream = new FileStream(eventFile, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete, bufferSize: 1 << 16, FileOptions.SequentialScan);
+            byte[] buffer = new byte[1 << 20];
+            int carry = 0;
+            bool found = false;
+            int read;
+            while (!found && (read = stream.Read(buffer, carry, buffer.Length - carry)) > 0)
+            {
+                int filled = carry + read;
+                ReadOnlySpan<byte> span = buffer.AsSpan(0, filled);
+                foreach (byte[] marker in s_connectionMarkers)
+                {
+                    if (span.IndexOf(marker) >= 0)
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                // Keep a tail so a marker split across two reads is still seen.
+                carry = Math.Min(32, filled);
+                Buffer.BlockCopy(buffer, filled - carry, buffer, 0, carry);
+            }
+            s_connectionScanCache[eventFile] = (length, found);
+            return found;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static JsonDocument ParseEvent(string line, string eventFile, int lineNumber)

@@ -323,6 +323,10 @@ public interface IAutonomousGameWorldProvider
 {
     Task<int?> GetStarDockSectorAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>Class 0 ports this member's map knows (Sol, Rylos, Alpha Centauri): sector to port name.</summary>
+    Task<IReadOnlyDictionary<int, string>> GetClassZeroPortsAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyDictionary<int, string>>(new Dictionary<int, string>());
+
     Task<int?> GetNextSectorTowardStarDockAsync(
         int currentSector,
         CancellationToken cancellationToken = default);
@@ -344,6 +348,12 @@ public interface IAutonomousGameWorldProvider
         int sector,
         CancellationToken cancellationToken = default);
 
+    /// <summary>The recorded trading port class (1-8) of a sector, or null when no live port is recorded.</summary>
+    Task<int?> GetPortClassAsync(
+        int sector,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<int?>(null);
+
     Task<int?> GetNextSectorTowardNearestRefurbPortAsync(
         int currentSector,
         CancellationToken cancellationToken = default);
@@ -364,6 +374,18 @@ public interface IAutonomousGameWorldProvider
         avoidSectors.Count == 0
             ? GetRouteAsync(currentSector, targetSector, cancellationToken)
             : Task.FromResult<IReadOnlyList<int>>(Array.Empty<int>());
+
+    /// <summary>
+    /// Like <see cref="GetRouteAvoidingAsync"/> but allowed through sectors that only hold recorded hostile fighters
+    /// or mines; the fighter-encounter handler pays, clears (aliens only) or retreats there. Used when every route
+    /// is fighter-blocked (observed: all approaches to a busy StarDock).
+    /// </summary>
+    Task<IReadOnlyList<int>> GetRouteThroughHostilesAsync(
+        int currentSector,
+        int targetSector,
+        IReadOnlySet<int> avoidSectors,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<int>>(Array.Empty<int>());
 
     /// <summary>
     /// Ranked home-sector candidates: the deepest sector of single-gate bubbles free of hostile fighters, mines, and

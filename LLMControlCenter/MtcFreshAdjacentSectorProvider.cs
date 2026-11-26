@@ -34,6 +34,26 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                 : null);
     }
 
+    public Task<IReadOnlyDictionary<int, string>> GetClassZeroPortsAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        var ports = new Dictionary<int, string>();
+        if (database is not null)
+        {
+            void Add(int sector, string name)
+            {
+                if (sector > 0 && sector != ushort.MaxValue && sector <= database.SectorCount)
+                {
+                    ports[sector] = name;
+                }
+            }
+            Add(database.DBHeader.Rylos, "Rylos");
+            Add(database.DBHeader.AlphaCentauri, "Alpha Centauri");
+        }
+        return Task.FromResult<IReadOnlyDictionary<int, string>>(ports);
+    }
+
     public Task<int?> GetNextSectorTowardStarDockAsync(
         int currentSector,
         CancellationToken cancellationToken = default)
@@ -113,6 +133,22 @@ internal sealed class MtcFreshAdjacentSectorProvider(
         return Task.FromResult<bool?>(isFederationSpace);
     }
 
+    public Task<int?> GetPortClassAsync(
+        int sector,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        if (database is null || sector < 1 || sector > database.SectorCount)
+        {
+            return Task.FromResult<int?>(null);
+        }
+
+        Core.SectorData? sectorData = database.GetSector(sector);
+        return Task.FromResult<int?>(
+            sectorData?.SectorPort is { Dead: false, ClassIndex: >= 1 and <= 8 } port ? port.ClassIndex : null);
+    }
+
     public Task<int?> GetCurrentRefurbPortClassAsync(
         int sector,
         CancellationToken cancellationToken = default)
@@ -182,6 +218,32 @@ internal sealed class MtcFreshAdjacentSectorProvider(
             path.Count > 1 ? path.ToArray() : Array.Empty<int>());
     }
 
+    public Task<IReadOnlyList<int>> GetRouteThroughHostilesAsync(
+        int currentSector,
+        int targetSector,
+        IReadOnlySet<int> avoidSectors,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        if (database is null ||
+            currentSector < 1 ||
+            currentSector > database.SectorCount ||
+            targetSector < 1 ||
+            targetSector > database.SectorCount ||
+            currentSector == targetSector)
+        {
+            return Task.FromResult<IReadOnlyList<int>>(Array.Empty<int>());
+        }
+
+        var avoids = new HashSet<int>(avoidSectors);
+        avoids.Remove(currentSector);
+        avoids.Remove(targetSector);
+        IReadOnlyList<int> path = database.CalculateShortestPath(currentSector, targetSector, avoids);
+        return Task.FromResult<IReadOnlyList<int>>(
+            path.Count > 1 ? path.ToArray() : Array.Empty<int>());
+    }
+
     private const int TerraSector = 1;
     private const int FederationSpaceLastSector = 10;
     private const int MinimumHomeBubbleSize = 5;
@@ -226,6 +288,12 @@ internal sealed class MtcFreshAdjacentSectorProvider(
 
             int portsInside = bubble.Sectors.Count(sector =>
                 database.GetSector(sector)?.SectorPort is { Dead: false, ClassIndex: > 0 });
+            // Planet-farm markets (user guidance): SBB ports first (sell planet Organics and Equipment, buy out Fuel
+            // Ore for the planets), then SxB (SSB) and BBB.
+            int sbbPorts = bubble.Sectors.Count(sector =>
+                database.GetSector(sector)?.SectorPort is { Dead: false, ClassIndex: 3 });
+            int goodPorts = bubble.Sectors.Count(sector =>
+                database.GetSector(sector)?.SectorPort is { Dead: false, ClassIndex: 4 or 8 });
             int terraHops = fromTerra.Count - 1;
             int dockHops = fromDock.Count > 1 ? fromDock.Count - 1 : 0;
             // Deeper and larger bubbles are harder to reach for raiders; every hop to Terra is paid twice per
@@ -233,7 +301,9 @@ internal sealed class MtcFreshAdjacentSectorProvider(
             double score =
                 bubble.MaxDepth * 3.0 +
                 Math.Min((int)bubble.Size, 40) * 0.5 +
-                Math.Min(portsInside, 3) * 4.0 -
+                Math.Min(portsInside, 3) * 4.0 +
+                Math.Min(sbbPorts, 2) * 15.0 +
+                Math.Min(goodPorts, 2) * 6.0 -
                 terraHops * 2.0 -
                 dockHops * 1.0;
             candidates.Add(new AutonomousHomeCandidate(

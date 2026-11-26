@@ -1,0 +1,127 @@
+{
+  "batchId": "b20261114-1729-27f60e",
+  "generatedAt": "2026-11-15T00:30:48.9671118+00:00",
+  "baseProfile": "exiledTWGS  - Game E.json",
+  "goal": "NewPlayerProgress",
+  "parallel": 1,
+  "wallClockMinutes": 60,
+  "episodes": 1,
+  "stateCounts": {
+    "Completed": 1
+  },
+  "completionRate": 1,
+  "shipLossRate": 0,
+  "medianNetWorthPerTurn": 1.54,
+  "meanReward": 24.96,
+  "decisionSources": {
+    "Policy": 4,
+    "Pilot": 1,
+    "PilotFallbackToPolicy": 0,
+    "PilotOverriddenByPolicy": 0
+  },
+  "verifiedStepRate": 1,
+  "funnel": [
+    {
+      "milestone": "ReachedStarDock",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "DensityScanner",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "FirstProfitableTrade",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "HoloScanner",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "MaxHolds",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "MaxFighters",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "MaxShields",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "FullyUpgraded",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "ShipPurchased",
+      "episodesReached": 1,
+      "reachedRate": 1,
+      "medianTurnsUsed": 12,
+      "medianMinutes": 1.54
+    },
+    {
+      "milestone": "PlanetColonized",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "TurnedEvil",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "SsmStarted",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    }
+  ],
+  "rows": [
+    {
+      "episodeId": "b20261114-1729-27f60e-01",
+      "agentId": "learner-27f60e-01",
+      "profileFileName": "exiledTWGS  - Game E - learner-27f60e-01.json",
+      "state": "Completed",
+      "segments": 1,
+      "steps": 5,
+      "milestones": 1,
+      "totalReward": 24.96,
+      "netWorthDelta": 20,
+      "turnsUsed": 13,
+      "netWorthPerTurn": 1.54,
+      "pilotShare": 0.2,
+      "shipLost": false,
+      "endReason": "New-player progress reached: ShipPurchased."
+    }
+  ]
+}

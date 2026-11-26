@@ -616,8 +616,28 @@ public partial class MainWindow
             _dashboardHost.SetAgentStartupActivity(
                 DefaultAgentId,
                 "Startup: TradeWars is connected; starting the agent and account login.");
-            await _dashboardHost.StartAgentAsync(DefaultAgentId, cancellationToken)
-                .ConfigureAwait(false);
+            // Several MTCs starting together share the SQLite stores; a transient "database is locked" once left a
+            // corp member sitting at the login prompt for an hour. Retry a few times before giving up.
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    await _dashboardHost.StartAgentAsync(DefaultAgentId, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+                }
+                catch (Exception exception) when (
+                    attempt < 6 &&
+                    exception is not OperationCanceledException &&
+                    exception.ToString().Contains("database is locked", StringComparison.OrdinalIgnoreCase))
+                {
+                    _dashboardHost.SetAgentStartupActivity(
+                        DefaultAgentId,
+                        $"Startup: agent store busy (attempt {attempt}); retrying.");
+                    GlobalModules.DebugLog($"[Startup] agent start hit a locked database (attempt {attempt}); retrying.\n");
+                    await Task.Delay(TimeSpan.FromSeconds(5 * attempt), cancellationToken).ConfigureAwait(false);
+                }
+            }
             _dashboardHost.SetAgentStartupActivity(
                 DefaultAgentId,
                 "Agent started; waiting for game authentication and the first model decision.");

@@ -23,7 +23,9 @@ public sealed record PlanetProductionRow(
     long ColonistsThousands,
     int? ColonistsPerUnit,
     long PlanetAmount,
-    long PlanetMaximum);
+    long PlanetMaximum,
+    // The display's "Daily Product": overpopulation eventually makes it fall as colonists rise.
+    long DailyProduct = 0);
 
 /// <summary>What the game shows on landing: "Planet #5 in sector 536: Name", "Class O-J, Oceanic", production.</summary>
 public sealed record PlanetReport(
@@ -47,8 +49,21 @@ public enum TransWarpOutcome
     Arrived,
     NoLocatorBeam,
     NotEnoughFuel,
-    Refused
+    Refused,
+    /// <summary>The ship has no TransWarp drive: the game offered its autopilot instead.</summary>
+    NoDrive
 }
+
+public enum StealOutcome
+{
+    Success,
+    Busted,
+    /// <summary>"There aren't that many holds" of the product on the port.</summary>
+    NotEnoughProduct,
+    Unknown
+}
+
+public sealed record StealResult(StealOutcome Outcome, int Holds, IReadOnlyList<string> Lines);
 
 /// <summary>Planet cargo aboard the ship from the latest quick-stats display; null when not seen recently.</summary>
 public sealed record PlanetCargoCounts(
@@ -56,6 +71,9 @@ public sealed record PlanetCargoCounts(
     int? AtomicDetonators,
     int? Colonists,
     DateTimeOffset? ObservedAt = null);
+
+/// <summary>The outcome of one port upgrade: units invested (0 when none), the game's offered maximum, and the text.</summary>
+public sealed record PortUpgradeResult(int UnitsInvested, int? MaximumUnits, bool NoPort, IReadOnlyList<string> Lines);
 
 public interface IAutonomousPlanetOperations
 {
@@ -157,8 +175,134 @@ public interface IAutonomousPlanetOperations
         bool jettisonRemainder,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// At StarDock's Command prompt: trades the current ship in for a new one of the given class (the pilot moves
+    /// straight into it). Returns the server's lines; "Want to buy it" among them means the sale was offered.
+    /// </summary>
+    Task<IReadOnlyList<string>> BuyShipWithTradeInAsync(
+        string agentId,
+        string shipType,
+        string shipName,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>At a Command prompt with a port: buys up to the quantity of one product (nothing else). Returns holds bought.</summary>
+    Task<int> BuyPortProductAsync(
+        string agentId,
+        PlanetProduct product,
+        int quantity,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// At a Command prompt with a port: steals the given holds of a product through the port's hidden Rob/Steal
+    /// option. Busts cost holds and a fine; the result says which happened.
+    /// </summary>
+    Task<StealResult> StealProductAsync(
+        string agentId,
+        PlanetProduct product,
+        int holds,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// At any Command prompt: reads the ship computer's catalog (C C for ships, C J for planet types): the list,
+    /// then every entry's spec sheet. Returns the server's lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> ReadComputerCatalogAsync(
+        string agentId,
+        bool planetTypes,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>At a Command prompt: creates a corporation (Corporate menu M). Returns the server's lines.</summary>
+    Task<IReadOnlyList<string>> CreateCorporationAsync(
+        string agentId,
+        string corporationName,
+        string password,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// At a Command prompt in the same sector as a corp mate: gives them credits (Corporate menu C, the mate chosen by
+    /// name, (T)ransfer to). Returns the server's lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> GiveCreditsToCorpMateAsync(
+        string agentId,
+        string mateName,
+        long amount,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>At a Command prompt: leaves the current corporation (Corporate menu X, Y). Returns the lines.</summary>
+    Task<IReadOnlyList<string>> LeaveCorporationAsync(
+        string agentId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>At a Command prompt: joins corporation number with its password (Corporate menu J). Returns the lines.</summary>
+    Task<IReadOnlyList<string>> JoinCorporationAsync(
+        string agentId,
+        int corporationNumber,
+        string password,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>At a Command prompt: sets the ship's sub-space radio channel (Computer, N, 4).</summary>
+    Task<IReadOnlyList<string>> SetSubspaceChannelAsync(
+        string agentId,
+        int channel,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>At a Command prompt: sends one line on the current sub-space radio channel (').</summary>
+    Task SendSubspaceMessageAsync(
+        string agentId,
+        string message,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// At StarDock's Command prompt: buys fighters then shield points from the shipyard hardware menu, spending at most
+    /// the budget (about 60% on fighters), each capped by the ship's maximum. Returns the server's lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> BuyStarDockDefensesAsync(
+        string agentId,
+        long budget,
+        CancellationToken cancellationToken = default,
+        bool includeHolds = true,
+        bool classZeroPort = false);
+
+    /// <summary>At StarDock's Command prompt: buys up to the given shield points from the port's hardware menu.</summary>
+    Task<IReadOnlyList<string>> BuyShieldPointsAsync(
+        string agentId,
+        int points,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// At a Command prompt with a trading port: attacks the port (its menu's A) with the given fighters, a small
+    /// alignment penalty used to turn evil. Never targets a player. Returns the server's lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> AttackPortAsync(
+        string agentId,
+        int fighters,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Latest Genesis torpedo, Atomic Detonator, and colonist counts from the ship's quick stats.</summary>
     PlanetCargoCounts GetPlanetCargo(string agentId);
+
+    /// <summary>
+    /// At StarDock's Command prompt: enters the Galactic Bank (P, S, G), sends one command key ("?" for help, or the
+    /// bank's deposit/withdraw key), answers an amount question with the amount when given, then leaves. Returns the text.
+    /// </summary>
+    Task<IReadOnlyList<string>> UseGalacticBankAsync(
+        string agentId,
+        string command,
+        long? amount,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("The Galactic Bank is not supported by this game session.");
+
+    /// <summary>
+    /// At the Command prompt in a sector with a port: invests in the port's capacity for one product (O, then 1 Fuel
+    /// Ore, 2 Organics or 3 Equipment, then units, each +10 capacity). The units are capped by the game's offered
+    /// maximum. Without a port the construction offer is declined and nothing is spent.
+    /// </summary>
+    Task<PortUpgradeResult> UpgradePortAsync(
+        string agentId,
+        int product,
+        int units,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Port upgrades are not supported by this game session.");
 
     /// <summary>At StarDock's Command prompt: buys up to the quantity (capped by the game's Max). Returns the count bought.</summary>
     Task<int> BuyStarDockHardwareAsync(
@@ -185,6 +329,61 @@ public interface IAutonomousPlanetOperations
 
     /// <summary>From Planet command: lifts off back to the Command prompt.</summary>
     Task LeavePlanetAsync(string agentId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// From Planet command: presses C to construct a citadel (accepting the build) or, when one exists, enters it and
+    /// requests the next upgrade (U, accepting it), then returns to Planet command. Returns the captured lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> BuildOrUpgradeCitadelAsync(string agentId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Citadel work is not supported by this session.");
+
+    /// <summary>
+    /// From Planet command: takes product from the planet into the holds, or leaves product from the holds on the
+    /// planet (T, L/T, product, amount), capped at what the game offers. Returns the units moved; ends at Planet command.
+    /// </summary>
+    Task<int> MovePlanetProductAsync(
+        string agentId,
+        PlanetProduct product,
+        bool take,
+        int units,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Planet product transfers are not supported by this session.");
+
+    /// <summary>
+    /// From Planet command: takes fighters the planet has built (M, T, amount), keeping <paramref name="keepOnPlanet"/>
+    /// there for its defence. Returns the fighters taken; ends at Planet command.
+    /// </summary>
+    Task<int> TakePlanetFightersAsync(
+        string agentId,
+        int keepOnPlanet,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Planet fighter transfers are not supported by this session.");
+
+    /// <summary>
+    /// From Planet command: leaves ship fighters on the planet until it holds <paramref name="targetOnPlanet"/>, using
+    /// at most <paramref name="maximumFromShip"/>. Returns the fighters left once the planet holds the target, or -1
+    /// when it does not (unknown count, or not enough to spare); ends at Planet command.
+    /// </summary>
+    Task<int> LeavePlanetFightersAsync(
+        string agentId,
+        int targetOnPlanet,
+        int maximumFromShip,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Planet fighter transfers are not supported by this session.");
+
+    /// <summary>From Planet command on a citadel planet: withdraws credits from the treasury; ends at Planet command.</summary>
+    Task<IReadOnlyList<string>> WithdrawCitadelTreasuryAsync(
+        string agentId,
+        long amount,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Citadel treasury transfers are not supported by this session.");
+
+    /// <summary>From Planet command on a citadel planet: deposits credits in the treasury; ends at Planet command.</summary>
+    Task<IReadOnlyList<string>> DepositCitadelTreasuryAsync(
+        string agentId,
+        long amount,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Citadel treasury transfers are not supported by this session.");
 
     /// <summary>From Planet command: destroys the planet with an Atomic Detonator; ends at Command.</summary>
     Task DestroyLandedPlanetAsync(string agentId, CancellationToken cancellationToken = default);

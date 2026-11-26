@@ -65,7 +65,8 @@ public sealed record SchedulerSettings(
     TimeOnly GameDayReset,
     string ResultDirectory,
     bool CreateAccounts = true,
-    string? PilotModel = null);
+    string? PilotModel = null,
+    string? TeamId = null);
 
 /// <summary>Stop conditions and pacing for an unattended rolling run.</summary>
 public sealed record RollingLimits(
@@ -157,6 +158,11 @@ public sealed class HarnessScheduler(
             "--agent-id", episode.AgentId,
             "--game-profile", episode.ProfileFileName
         };
+        if (!string.IsNullOrWhiteSpace(settings.TeamId))
+        {
+            arguments.Add("--team-id");
+            arguments.Add(settings.TeamId);
+        }
         if (settings.CreateAccounts)
         {
             arguments.Add("--create-account-if-needed");

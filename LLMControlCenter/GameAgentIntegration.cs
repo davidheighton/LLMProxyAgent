@@ -487,6 +487,15 @@ public partial class MainWindow
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.Credits, "credits", status.Credits);
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.Fighters, "fighters", status.Fighters);
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.Shields, "shields", status.Shields);
+        // Game X's Info screen omits "Shield points" entirely at zero shields. The full Info block resets shields to
+        // 0, but without this the snapshot kept the previous value (observed: an Enterprise stripped to 1,030 fighters
+        // still read 2,500 shields, skipped re-arming at StarDock and was destroyed on its next trip).
+        if (!metadata.ContainsKey("shields") &&
+            status.ObservedFields.HasFlag(Core.ShipStatusFields.Fighters) &&
+            status.ObservedFields.HasFlag(Core.ShipStatusFields.TotalHolds))
+        {
+            metadata["shields"] = Convert.ToString(status.Shields, System.Globalization.CultureInfo.InvariantCulture) ?? "0";
+        }
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.HoldsEmpty, "holdsEmpty", status.HoldsEmpty);
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.TotalHolds, "holdsTotal", status.TotalHolds);
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.FuelOre, "fuelOre", status.FuelOre);

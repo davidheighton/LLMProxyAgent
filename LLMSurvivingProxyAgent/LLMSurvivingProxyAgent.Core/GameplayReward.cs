@@ -34,6 +34,7 @@ public sealed record GameplayRewardWeights
     public double MaxFightersBonus { get; init; } = 5;
     public double MaxShieldsBonus { get; init; } = 5;
     public double FullyUpgradedBonus { get; init; } = 25;
+    public double NewPlayerProgressBonus { get; init; } = 25;
 
     public double GetMilestoneBonus(EpisodeMilestone milestone) => milestone switch
     {
@@ -43,6 +44,9 @@ public sealed record GameplayRewardWeights
         EpisodeMilestone.MaxFighters => MaxFightersBonus,
         EpisodeMilestone.MaxShields => MaxShieldsBonus,
         EpisodeMilestone.FullyUpgraded => FullyUpgradedBonus,
+        EpisodeMilestone.ShipPurchased => NewPlayerProgressBonus,
+        EpisodeMilestone.PlanetColonized => NewPlayerProgressBonus,
+        EpisodeMilestone.SsmStarted => NewPlayerProgressBonus,
         _ => 0
     };
 }

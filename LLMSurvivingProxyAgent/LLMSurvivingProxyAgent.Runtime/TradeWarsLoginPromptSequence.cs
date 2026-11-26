@@ -6,7 +6,9 @@ internal sealed class TradeWarsLoginPromptSequence(
     string gameLetter,
     bool allowAuthenticatedCommandPrompt = false)
 {
-    private const int MaximumPauseResponses = 6;
+    // Game X replays the message log at login, one [Pause] per screen, ending with "[Pause] - Delete messages?
+    // (Y/N) [N]" (Enter keeps them). A long fight left ~40 messages and six pauses locked an Enterprise out of the game.
+    private const int MaximumPauseResponses = 80;
     private int _pauseResponses;
     private string? _loginName;
     private string? _traderAlias;
@@ -189,6 +191,17 @@ internal sealed class TradeWarsLoginPromptSequence(
                                            !_homePlanetNameConfirmed:
                 await SendAsync("Y", sendAsync, cancellationToken).ConfigureAwait(false);
                 _homePlanetNameConfirmed = true;
+                return LoginPromptResult.InputSent;
+            // After a death the game issues a new ship at login and asks to christen it ("You must now christen your
+            // new Kvertoo Sydney Shuttle ... What do you want to name your ship?"), even for an existing character.
+            case "ShipName" when !_newCharacterOffered && !_shipNameSent:
+                await SendAsync((_shipName is { Length: > 0 } ? _shipName : "Galileo") + "*", sendAsync, cancellationToken)
+                    .ConfigureAwait(false);
+                _shipNameSent = true;
+                return LoginPromptResult.InputSent;
+            case "NameConfirmation" when !_newCharacterOffered && _shipNameSent && !_shipNameConfirmed:
+                await SendAsync("Y", sendAsync, cancellationToken).ConfigureAwait(false);
+                _shipNameConfirmed = true;
                 return LoginPromptResult.InputSent;
             // New characters (and characters that logged off while landed) start at the planet prompt.
             case "Planet" when _passwordSent && NewCharacterSetupComplete &&
