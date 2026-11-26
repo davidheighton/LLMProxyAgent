@@ -1856,7 +1856,7 @@ public sealed class AutonomousTestWorker(
         // neither avoided nor the alien's; the sector is shunned for half an hour and the corp is warned.
         if (scan.Sector == sector &&
             DateTimeOffset.UtcNow - scan.SeenAt <= TimeSpan.FromSeconds(60) &&
-            !scan.FederationSpace)
+            !(scan.FederationSpace && FedSpaceProtects(snapshot, sector)))
         {
             SectorAlien? threat = scan.Aliens
                 // Under fire, flee only what we cannot beat at the hunt's margin; a beatable attacker is fought back.
@@ -1918,17 +1918,33 @@ public sealed class AutonomousTestWorker(
                     await PostTeamAsync(currentAgentId, "threat", $"{sector}|{threatText}", cancellationToken).ConfigureAwait(false);
                 }
                 // A much stronger alien follows us warp by warp (observed: a Breen Interdictor Warship chased an Enterprise
-                // from 6434 to 8343 and took 19,900 fighters); TransWarp straight to StarDock's FedSpace when fuel is aboard.
+                // from 6434 to 8343 and took 19,900 fighters); TransWarp straight out when fuel is aboard. A good player
+                // jumps to Terra's FedSpace (sectors 1-10 protect good veterans, and FedSpace needs no locator beam);
+                // anyone else to the corp's home sector, whose fighter guard is the beam. StarDock is no haven for
+                // veterans (2026-11-25: Maquis pirates destroyed the Soyuz Destroyer there; user, 2026-11-26). A jump
+                // without a beam is declined and we flee by warp below.
+                int? refuge;
+                string refugeLabel;
+                if (FedSpaceProtects(snapshot, TerraSectorNumber))
+                {
+                    refuge = TerraSectorNumber;
+                    refugeLabel = "Terra's FedSpace sector";
+                }
+                else
+                {
+                    refuge = _team.HomeSector ?? _home?.HomeSector;
+                    refugeLabel = "home sector";
+                }
                 if (threat.Fighters > ours * 3 / 2 &&
-                    _lastKnownStarDockSector is { } safeDock && safeDock != sector &&
+                    refuge is > 0 and { } safeSector && safeSector != sector &&
                     snapshot.FuelOre is > 0 &&
                     gameScriptRunner is IAutonomousPlanetOperations jump)
                 {
                     try
                     {
-                        if (await jump.TransWarpAsync(currentAgentId, safeDock, cancellationToken).ConfigureAwait(false) == TransWarpOutcome.Arrived)
+                        if (await jump.TransWarpAsync(currentAgentId, safeSector, cancellationToken).ConfigureAwait(false) == TransWarpOutcome.Arrived)
                         {
-                            string jumped = $"TransWarped from sector {sector} to StarDock {safeDock}: {threatText} outguns our {ours:N0} fighters.";
+                            string jumped = $"TransWarped from sector {sector} to {refugeLabel} {safeSector}: {threatText} outguns our {ours:N0} fighters.";
                             statusStore?.RecordDecision(currentAgentId, "Fled a stronger alien", "FleeAlienThreat", jumped, situation);
                             await JournalCombatAsync(currentAgentId, jumped, cancellationToken).ConfigureAwait(false);
                             return AutonomousTestActionResult.Handled;
@@ -2171,7 +2187,9 @@ public sealed class AutonomousTestWorker(
             return reflexResult;
         }
 
-        if (scan.Sector != sector || scan.FederationSpace || DateTimeOffset.UtcNow - scan.SeenAt > TimeSpan.FromSeconds(45))
+        // FedSpace shelters neither side once we are veterans: evil aliens are fair game there too (user, 2026-11-26).
+        if (scan.Sector != sector || scan.FederationSpace && FedSpaceProtects(snapshot, sector) ||
+            DateTimeOffset.UtcNow - scan.SeenAt > TimeSpan.FromSeconds(45))
         {
             return null;
         }
@@ -2233,6 +2251,20 @@ public sealed class AutonomousTestWorker(
         }
         return AutonomousTestActionResult.StatusRefreshPending;
     }
+
+    /// <summary>
+    /// Whether FedSpace at <paramref name="sector"/> protects us (user, 2026-11-26). Sectors 1-10 protect every good
+    /// player, veterans included; the rest of FedSpace (StarDock's sector) only protects good players under 1,000
+    /// experience. Anyone else is attackable there, and evil aliens are no safer. Observed 2026-11-25: Maquis Pirate
+    /// Hovar Smith hit a 90,000-fighter Soyuz Destroyer at StarDock twice while the reflexes skipped FedSpace, then
+    /// destroyed it. Unknown alignment (or, outside 1-10, unknown experience) counts as unprotected.
+    /// </summary>
+    public static bool FedSpaceProtects(GameSnapshot snapshot, int sector) =>
+        snapshot.Alignment is >= 0 &&
+        (sector is >= 1 and <= LastSolFedSpaceSector || snapshot.Experience is < FedSpaceProtectionExperienceLimit);
+
+    public const long FedSpaceProtectionExperienceLimit = 1_000;
+    public const int LastSolFedSpaceSector = 10;
 
     private bool _interdictorOn;
     private DateTimeOffset _interdictorSetAt;
@@ -3820,6 +3852,14 @@ public sealed class AutonomousTestWorker(
             return null;
         }
         _planetFarm.WantsEmptyHolds = false;
+        // An escape pod (one hold) or any hull too small for a colonist run buys a ship first. Observed 2026-11-26: the
+        // Soyuz pilot's pod sat at StarDock with 150,000 credits "clearing holds for colonists" on every cycle, so the
+        // ship ladder's pod trade-in never ran.
+        if (situation.Snapshot is { } hullSnapshot &&
+            (GameplayRewardCalculator.IsEscapePod(hullSnapshot) || hullSnapshot.HoldsTotal is < MinimumColonistHolds))
+        {
+            return null;
+        }
         if (sessionState.Travel is { } arrivingTravel && currentSector == arrivingTravel.Destination.Sector)
         {
             // Arrived: the travel step would only clear the plan later in this cycle, after the trade plan had
@@ -5928,6 +5968,17 @@ public sealed class AutonomousTestWorker(
 
         await LoadShipUpgradeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
         await LoadPlanetFarmAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+        // A finished hand-off ("Done") belongs to a ship this pod no longer has: start over so the ladder (and later a
+        // replacement Soyuz) can run. Observed 2026-11-26: the Soyuz pilot's pod kept "Done" from the Soyuz purchase,
+        // so the ladder (which runs only at "None") never traded the pod in and it World Traded in one hold instead.
+        // "Done" stays sticky in a real ship, where it stops the pilot re-buying from its parked Enterprise.
+        if (_shipUpgrade.Stage == "Done" && GameplayRewardCalculator.IsEscapePod(snapshot))
+        {
+            _shipUpgrade.Stage = "None";
+            await SaveShipUpgradeAsync(currentAgentId, cancellationToken,
+                "Ship lost: cleared the finished ship hand-off so the escape pod can buy its way back up the ladder.")
+                .ConfigureAwait(false);
+        }
         if (_shipUpgrade.Stage is "Towing" or "TowingDone" &&
             _shipUpgrade.RecoverySector != sector &&
             situation.RecentServerText.Any(line => line.Text.Contains("Tractor Beam", StringComparison.OrdinalIgnoreCase) &&
