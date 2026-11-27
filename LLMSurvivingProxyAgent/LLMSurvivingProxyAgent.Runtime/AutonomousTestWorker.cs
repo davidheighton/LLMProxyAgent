@@ -3363,7 +3363,8 @@ public sealed class AutonomousTestWorker(
     public static IReadOnlyDictionary<string, string> AssignCorpRoles(
         string ceo,
         IReadOnlyDictionary<string, string> shipTypes,
-        bool colonizingNeeded)
+        bool colonizingNeeded,
+        string? currentColonizer = null)
     {
         var roles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [ceo] = RoleOps };
         foreach ((string member, string shipType) in shipTypes.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
@@ -3374,12 +3375,17 @@ public sealed class AutonomousTestWorker(
             }
             roles[member] = shipType.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) ? RoleHunter : RoleEarner;
         }
+        bool CanColonize(string member) =>
+            roles.GetValueOrDefault(member) == RoleEarner &&
+            shipTypes.TryGetValue(member, out string? type) &&
+            (type.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) ||
+             type.Contains("Imperial StarShip", StringComparison.OrdinalIgnoreCase));
+        // The serving colonizer keeps the job while its ship still can (observed 2026-11-27 02:08: a mate's new
+        // Enterprise sorted first and took the role from the member one fuel load short of its next run).
         if (colonizingNeeded &&
-            roles.Where(pair => pair.Value == RoleEarner)
-                .Select(pair => pair.Key)
-                .FirstOrDefault(member => shipTypes.TryGetValue(member, out string? type) &&
-                                          (type.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) ||
-                                           type.Contains("Imperial StarShip", StringComparison.OrdinalIgnoreCase))) is { } colonizer)
+            (currentColonizer is not null && CanColonize(currentColonizer)
+                ? currentColonizer
+                : roles.Keys.Order(StringComparer.OrdinalIgnoreCase).FirstOrDefault(CanColonize)) is { } colonizer)
         {
             roles[colonizer] = RoleColonizer;
         }
@@ -3407,7 +3413,8 @@ public sealed class AutonomousTestWorker(
         }
         _nextCeoCoordinationAt = DateTimeOffset.UtcNow.AddMinutes(5);
         IReadOnlyDictionary<string, string> roles = AssignCorpRoles(
-            currentAgentId, _team.ShipTypes, colonizingNeeded: DateTimeOffset.UtcNow >= _colonizeFullUntil);
+            currentAgentId, _team.ShipTypes, colonizingNeeded: DateTimeOffset.UtcNow >= _colonizeFullUntil,
+            currentColonizer: _team.Roles.FirstOrDefault(pair => pair.Value == RoleColonizer).Key);
         var changes = new List<string>();
         foreach ((string member, string role) in roles)
         {
@@ -3440,8 +3447,52 @@ public sealed class AutonomousTestWorker(
     private static readonly TimeSpan MassColoniseMaximumRun = TimeSpan.FromMinutes(25);
     private static readonly TimeSpan MassColoniseClaimLife = TimeSpan.FromMinutes(30);
     private DateTimeOffset _massColoniseBlockedUntil;
-    private bool _massColoniseDeferredToMate;
+    private bool _massColoniseHoldsFerry;
     private DateTimeOffset _nextMassColoniseSkipNoteAt;
+
+    /// <summary>
+    /// The Pack2 script's own "overfull" test (planetInfo.ts + massColonise.ts findPlanet): the planet's cheapest
+    /// colonist group (lowest "Colonists 2 Build 1") is full once colonists / rate exceed daily product + 1, i.e.
+    /// production has stopped keeping pace with colonists. A planet with no readable rows is not called full.
+    /// </summary>
+    public static bool IsAtProductiveLimit(PlanetReport report)
+    {
+        PlanetProductionRow? best = report.Production
+            .Where(row => row.Product is PlanetProduct.FuelOre or PlanetProduct.Organics or PlanetProduct.Equipment &&
+                          row.ColonistsPerUnit is > 0)
+            .OrderBy(row => row.ColonistsPerUnit)
+            .FirstOrDefault();
+        if (best is null || !Overfull(best))
+        {
+            return false;
+        }
+        // The script then fills Organics as the colonist reservoir for new farms (user, 2026-11-27).
+        return report.Row(PlanetProduct.Organics) is not { ColonistsPerUnit: > 0 } organics || Overfull(organics);
+
+        static bool Overfull(PlanetProductionRow row) => row.ColonistsThousands / row.ColonistsPerUnit!.Value > row.DailyProduct + 1;
+    }
+
+    /// <summary>Lands on each home farm: the most Fuel Ore any one holds (the script fuels from one planet) and whether all are full.</summary>
+    private async Task<(long MaxFuel, string Richest, bool AllFull)> SurveyHomeFarmsAsync(
+        string currentAgentId, IAutonomousPlanetOperations planets, CancellationToken cancellationToken)
+    {
+        long maxFuel = 0;
+        string richest = FuelDepotPlanetName;
+        bool allFull = true;
+        foreach (string planetName in CitadelPlanetNames)
+        {
+            PlanetReport report = await planets.LandOnPlanetAsync(currentAgentId, planetName, cancellationToken).ConfigureAwait(false);
+            await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            long fuel = report.Row(PlanetProduct.FuelOre)?.PlanetAmount ?? 0;
+            if (fuel > maxFuel)
+            {
+                maxFuel = fuel;
+                richest = planetName;
+            }
+            allFull &= IsAtProductiveLimit(report);
+        }
+        return (maxFuel, richest, allFull);
+    }
 
     public static bool CanMassColonise(GameSnapshot snapshot) =>
         snapshot.Ship?.ShipType is { } type &&
@@ -3458,16 +3509,40 @@ public sealed class AutonomousTestWorker(
         int home,
         CancellationToken cancellationToken)
     {
-        _massColoniseDeferredToMate = false;
+        // A mate's live Mass Colonise run keeps the hop-by-hop ferry off whatever stops our own run (observed
+        // 2026-11-27 04:33: the assigned colonizer ferried hop by hop beside the CEO's run).
+        (string Agent, DateTimeOffset At)? mateClaim = null;
+        if (_team.ColonizeClaim is { } liveClaim &&
+            !string.Equals(liveClaim.Agent, currentAgentId, StringComparison.OrdinalIgnoreCase) &&
+            DateTimeOffset.UtcNow - liveClaim.At < MassColoniseClaimLife &&
+            // A claim from a member the CEO has since given other work no longer holds (observed 2026-11-26: a claim
+            // left by a member made earner kept the new colonizer on the hop-by-hop ferry for half an hour). The
+            // assigned colonizer does not wait on the CEO's supplementary run: the CEO yields to it instead.
+            _team.Roles.GetValueOrDefault(liveClaim.Agent) switch
+            {
+                null or RoleColonizer => true,
+                RoleOps => _myRole != RoleColonizer,
+                _ => false
+            })
+        {
+            mateClaim = liveClaim;
+        }
+        string? assignedColonizer = _team.Roles
+            .FirstOrDefault(pair => pair.Value == RoleColonizer &&
+                                    !string.Equals(pair.Key, currentAgentId, StringComparison.OrdinalIgnoreCase)).Key;
+        _massColoniseHoldsFerry = mateClaim is not null;
         string? skip =
             !allowGameActions ? "game actions off" :
             string.IsNullOrWhiteSpace(teamId) ? "no team" :
             !_team.CaughtUp ? "corp bus not read yet" :
             gameScriptRunner is null ? "no script runner" :
             !RoleAllows(CorpTask.Colonize) ? $"role {_myRole}" :
+            // The CEO only supplements colonizing: with a colonizer assigned it keeps to its other duties.
+            _myRole == RoleOps && assignedColonizer is not null ? $"{assignedColonizer} is the colonizer" :
             situation.Snapshot is not { } skipSnapshot ? "no snapshot" :
             !CanMassColonise(skipSnapshot)
                 ? $"ship cannot (type {skipSnapshot.Ship?.ShipType}, alignment {skipSnapshot.Alignment?.ToString() ?? "unknown"}, holds {skipSnapshot.HoldsTotal?.ToString() ?? "unknown"})" :
+            DateTimeOffset.UtcNow < _colonizeFullUntil ? $"home planets at their productive limit until {_colonizeFullUntil:HH:mm}" :
             DateTimeOffset.UtcNow < _massColoniseBlockedUntil ? $"backing off until {_massColoniseBlockedUntil:HH:mm}" :
             !IsCommandPromptEligible(situation) ? "not at a Command prompt" :
             null;
@@ -3482,15 +3557,9 @@ public sealed class AutonomousTestWorker(
             }
             return null;
         }
-        _massColoniseDeferredToMate = false;
-        if (_team.ColonizeClaim is { } claim &&
-            !string.Equals(claim.Agent, currentAgentId, StringComparison.OrdinalIgnoreCase) &&
-            DateTimeOffset.UtcNow - claim.At < MassColoniseClaimLife &&
-            // A claim from a member the CEO has since given other work no longer holds (observed 2026-11-26: a claim
-            // left by a member made earner kept the new colonizer on the hop-by-hop ferry for half an hour).
-            _team.Roles.GetValueOrDefault(claim.Agent) is null or RoleColonizer or RoleOps)
+        if (mateClaim is { } claim)
         {
-            _massColoniseDeferredToMate = true; // a mate is colonizing; the old hop-by-hop ferry must not run beside it either
+            // a mate is colonizing; the old hop-by-hop ferry must not run beside it either (flag set above)
             if (DateTimeOffset.UtcNow >= _nextMassColoniseSkipNoteAt && agentStore is not null)
             {
                 _nextMassColoniseSkipNoteAt = DateTimeOffset.UtcNow.AddMinutes(15);
@@ -3519,6 +3588,10 @@ public sealed class AutonomousTestWorker(
         {
             return fuelResult;
         }
+        // From here on this member is the colonizer: a trip in progress (fuel run or the way home) must keep the turn,
+        // not hand it to the hop-by-hop ferry (observed 2026-11-27 01:31: the ferry replaced the trip to the fuel port
+        // with one to Terra).
+        _massColoniseHoldsFerry = true;
         if (_fuelDepotStage != "None")
         {
             return null; // a fuel trip is under way
@@ -3539,20 +3612,13 @@ public sealed class AutonomousTestWorker(
         {
             // The script takes fuel from any planet holding a hold load: the best-stocked farm counts (observed
             // 2026-11-26: Farm 3 makes 9,774 Fuel Ore a day and held 11,772 while Farm 2 held 75).
-            _depotFuel = 0;
-            string richest = FuelDepotPlanetName;
-            foreach (string planetName in CitadelPlanetNames)
-            {
-                PlanetReport depot = await depotPlanets.LandOnPlanetAsync(currentAgentId, planetName, cancellationToken).ConfigureAwait(false);
-                await depotPlanets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
-                long fuel = depot.Row(PlanetProduct.FuelOre)?.PlanetAmount ?? 0;
-                if (fuel > _depotFuel)
-                {
-                    _depotFuel = fuel;
-                    richest = planetName;
-                }
-            }
+            (long maxFuel, string richest, bool farmsFull) = await SurveyHomeFarmsAsync(currentAgentId, depotPlanets, cancellationToken).ConfigureAwait(false);
+            _depotFuel = maxFuel;
             _depotFuelSeenAt = DateTimeOffset.UtcNow;
+            if (farmsFull)
+            {
+                return await RecordColonizeFullAsync(currentAgentId, situation, "every home farm is already at its productive limit", cancellationToken).ConfigureAwait(false);
+            }
             if (_depotFuel < (snapshot.HoldsTotal ?? 160) * 2)
             {
                 _fuelDepotStage = "Buy";
@@ -3586,20 +3652,39 @@ public sealed class AutonomousTestWorker(
             {
                 await gameScriptRunner.StopScriptByNameAsync(currentAgentId, MassColoniseScriptFileName, cancellationToken).ConfigureAwait(false);
             }
-            // A quick end with fuel on hand means no planet takes more colonists (the script's "overfull" test); the
-            // depot was just checked above, so a fuel shortage cannot be mistaken for full planets any more (observed
-            // 2026-11-26: 75 and 100 Fuel Ore on the farms, the script quit in 5 s, and the member posted "full").
-            bool allFull = ran < TimeSpan.FromMinutes(3) && _depotFuel >= (snapshot.HoldsTotal ?? 160);
-            _depotFuelSeenAt = DateTimeOffset.MinValue; // the run burned fuel: look again next time
-            _massColoniseBlockedUntil = DateTimeOffset.UtcNow + (allFull ? TimeSpan.FromHours(6) : TimeSpan.FromMinutes(30));
-            if (allFull)
+            // Why it stopped is read from the farms themselves, not from how long it ran: a 30 s run burned 444 Fuel
+            // Ore at 72 a trip and was posted as "every planet full" (2026-11-26 21:59, Farm 3 left with 15).
+            string why;
+            if (ran >= MassColoniseMaximumRun || gameScriptRunner is not IAutonomousPlanetOperations afterPlanets)
             {
-                _colonizeFullUntil = DateTimeOffset.UtcNow.AddHours(6);
-                await PostTeamAsync(currentAgentId, "colonize-full", $"{currentAgentId}|verified", cancellationToken).ConfigureAwait(false);
+                why = ran >= MassColoniseMaximumRun ? " (stopped at the time limit)" : string.Empty;
+                _depotFuelSeenAt = DateTimeOffset.MinValue;
+                _massColoniseBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
             }
-            note = allFull
-                ? $"Mass Colonise ended after {ran.TotalSeconds:0}s: every home planet is at its productive limit; next look in 6 hours."
-                : $"Mass Colonise ran {ran.TotalMinutes:0.0} min of TransWarp colonist runs{(ran >= MassColoniseMaximumRun ? " (stopped at the time limit)" : string.Empty)}.";
+            else
+            {
+                (long fuelLeft, _, bool farmsFull) = await SurveyHomeFarmsAsync(currentAgentId, afterPlanets, cancellationToken).ConfigureAwait(false);
+                _depotFuel = fuelLeft;
+                _depotFuelSeenAt = DateTimeOffset.UtcNow;
+                if (farmsFull)
+                {
+                    return await RecordColonizeFullAsync(currentAgentId, situation, $"Mass Colonise ran {ran.TotalMinutes:0.0} min and every home farm is now at its productive limit", cancellationToken).ConfigureAwait(false);
+                }
+                if (fuelLeft < (snapshot.HoldsTotal ?? 160))
+                {
+                    // Out of fuel, not out of room: stock the depot straight away (the depot check below the gate buys).
+                    why = $"; it ran out of Fuel Ore (best farm holds {fuelLeft:N0}), so the next step buys more";
+                    // A fuel run that just failed is backing off: wait it out rather than rerun the script dry.
+                    _massColoniseBlockedUntil = _fuelDepotBlockedUntil > DateTimeOffset.UtcNow ? _fuelDepotBlockedUntil : DateTimeOffset.MinValue;
+                    _fuelDepotStage = "Buy";
+                }
+                else
+                {
+                    why = "; the farms still take colonists";
+                    _massColoniseBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(10);
+                }
+            }
+            note = $"Mass Colonise ran {ran.TotalMinutes:0.0} min of TransWarp colonist runs{why}.";
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -3616,6 +3701,28 @@ public sealed class AutonomousTestWorker(
     }
 
     private const string MassColoniseScriptFileName = "2-masscolonise--twx30-scripts-pack2.ts";
+
+    /// <summary>
+    /// Body marker of a colonize-full post backed by the farms' own displays, Organics reservoir included (older
+    /// "|verified" and "|farms-at-limit" posts counted only each farm's cheapest group).
+    /// </summary>
+    private const string ColonizeFullMarker = "|farms-and-reservoir-full";
+
+    private async Task<AutonomousTestActionResult> RecordColonizeFullAsync(
+        string currentAgentId, GameSituationReport situation, string reason, CancellationToken cancellationToken)
+    {
+        _colonizeFullUntil = DateTimeOffset.UtcNow.AddHours(6);
+        _massColoniseBlockedUntil = _colonizeFullUntil;
+        _team.ColonizeClaim = null;
+        await PostTeamAsync(currentAgentId, "colonize-full", $"{currentAgentId}{ColonizeFullMarker}", cancellationToken).ConfigureAwait(false);
+        string note = $"{reason}; next look in 6 hours.";
+        if (agentStore is not null)
+        {
+            await agentStore.AppendJournalEntryAsync(currentAgentId,
+                new AgentJournalEntry(DateTimeOffset.UtcNow, "Colonize", note), cancellationToken).ConfigureAwait(false);
+        }
+        return RecordPlanetStep(currentAgentId, situation, "Mass Colonise", "MassColonise", note);
+    }
 
     // ------------------------------------------------------------------------------------------------------------
     // Fuel for colonizing (user, 2026-11-26): "SBB ports are the best to build home sectors so you can upgrade them and
@@ -3637,6 +3744,10 @@ public sealed class AutonomousTestWorker(
     private long _depotFuel;
     private DateTimeOffset _depotFuelSeenAt = DateTimeOffset.MinValue;
     private DateTimeOffset _fuelDepotBlockedUntil;
+    private readonly Dictionary<int, DateTimeOffset> _fuelPortSkippedUntil = [];
+    private DateTimeOffset _fuelFundsDrawnAt = DateTimeOffset.MinValue;
+    private const long FuelBuyCashFloor = 25_000;   // a 160-hold load of Fuel Ore costs well under this
+    private const long FuelBuyWithdrawal = 250_000; // covers the six-load stocking run with room to spare
 
     /// <summary>Ports seen selling Fuel Ore (pattern S??) in this cycle's sector displays and holo scans.</summary>
     private void RecordFuelPorts(GameSituationReport situation)
@@ -3691,10 +3802,66 @@ public sealed class AutonomousTestWorker(
                 case "Buy":
                 {
                     // The nearest known Fuel Ore seller by route from home (Spanner III, SSB, one hop from home).
+                    // Observed 2026-11-27 05:48: the CEO flew to Spanner III with 20 credits (37.9M in the treasury), bought
+                    // 0 Fuel Ore, dropped the port, re-learned it from the next sector display and docked again for minutes.
+                    long credits = snapshot.SynchronizedCredits ?? 0;
+                    if (credits < FuelBuyCashFloor)
+                    {
+                        if (DateTimeOffset.UtcNow - _fuelFundsDrawnAt < TimeSpan.FromMinutes(10) ||
+                            _lastTreasuryBalance is { } balance && balance < FuelBuyWithdrawal)
+                        {
+                            // Already drew funds and still cannot pay, or the treasury cannot cover it: stop, don't loop.
+                            _fuelDepotStage = "None";
+                            _fuelDepotBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
+                            _massColoniseBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
+                            return null;
+                        }
+                        if (sector != home)
+                        {
+                            if (sessionState.Travel is { } homeTrip && homeTrip.Destination.Sector == home)
+                            {
+                                return null;
+                            }
+                            sessionState.Travel = null;
+                            return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, home, "home",
+                                "Draw working funds from the treasury to buy Fuel Ore.", cancellationToken).ConfigureAwait(false);
+                        }
+                        _fuelFundsDrawnAt = DateTimeOffset.UtcNow;
+                        bool landedForFunds = false;
+                        string fundsNote;
+                        try
+                        {
+                            await planets.LandOnPlanetAsync(currentAgentId, TreasuryPlanetName, cancellationToken).ConfigureAwait(false);
+                            landedForFunds = true;
+                            IReadOnlyList<string> withdrawn = await planets.WithdrawCitadelTreasuryAsync(currentAgentId, FuelBuyWithdrawal, cancellationToken)
+                                .ConfigureAwait(false);
+                            fundsNote = $"Drew {FuelBuyWithdrawal:N0} from the {TreasuryPlanetName} treasury to buy Fuel Ore ({credits:N0} aboard): " +
+                                        string.Join(" | ", withdrawn.Where(line => line.Contains("Treasury has", StringComparison.OrdinalIgnoreCase)).TakeLast(1));
+                        }
+                        finally
+                        {
+                            if (landedForFunds)
+                            {
+                                await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                            }
+                        }
+                        if (agentStore is not null)
+                        {
+                            await agentStore.AppendJournalEntryAsync(currentAgentId,
+                                new AgentJournalEntry(DateTimeOffset.UtcNow, "Colonize", fundsNote), cancellationToken).ConfigureAwait(false);
+                        }
+                        RecordPlanetStep(currentAgentId, situation, "Treasury funds for Fuel Ore", "WithdrawTreasury", fundsNote);
+                        return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
+                    }
+
                     int? best = null;
                     int bestHops = int.MaxValue;
                     foreach (int candidate in _fuelPorts.Keys)
                     {
+                        if (_fuelPortSkippedUntil.TryGetValue(candidate, out DateTimeOffset skipped) && DateTimeOffset.UtcNow < skipped)
+                        {
+                            continue;
+                        }
                         IReadOnlyList<int> route = await gameWorldProvider.GetRouteAsync(home, candidate, cancellationToken).ConfigureAwait(false);
                         if (route.Count >= 1 && route.Count - 1 < bestHops && route.Count - 1 <= 6)
                         {
@@ -3740,8 +3907,17 @@ public sealed class AutonomousTestWorker(
                     _fuelAboard = await planets.BuyFuelOreAsync(currentAgentId, snapshot.HoldsTotal ?? 160, cancellationToken).ConfigureAwait(false);
                     if (_fuelAboard <= 0)
                     {
-                        _fuelPorts.Remove(fuelPort); // sold out (or not a seller after all): try the next one
-                        return AutonomousTestActionResult.StatusRefreshPending;
+                        // Sold out (or not a seller after all): skip it for a while - the next sector display re-adds it
+                        // to _fuelPorts, so removing it alone sent the ship straight back to dock again.
+                        _fuelPortSkippedUntil[fuelPort] = DateTimeOffset.UtcNow.AddHours(1);
+                        if (agentStore is not null)
+                        {
+                            await agentStore.AppendJournalEntryAsync(currentAgentId,
+                                new AgentJournalEntry(DateTimeOffset.UtcNow, "Colonize",
+                                    $"Bought no Fuel Ore at {_fuelPorts[fuelPort]} (sector {fuelPort}) with {credits:N0} aboard; skipping it for an hour."),
+                                cancellationToken).ConfigureAwait(false);
+                        }
+                        return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
                     }
                     _fuelDepotStage = "Deliver";
                     return RecordPlanetStep(currentAgentId, situation, "Bought Fuel Ore for colonizing", "BuyFuelOre",
@@ -5092,12 +5268,17 @@ public sealed class AutonomousTestWorker(
     private const int CommissionMinimumAlignment = 501;
     private const int EnterpriseMinimumExperience = 4_096; // "Ensign Class StarShip: 4,096 Exp. Required".
 
+    private bool ColonizeWanted() =>
+        DateTimeOffset.UtcNow >= _colonizeFullUntil &&
+        (_planetFarm.ColonizePending || _myRole == RoleColonizer) &&
+        !_corpEarner;
+
     private bool IsPlanetWorkPending() =>
         !_flyingInterdictorHunter &&
         _home is not null &&
         gameScriptRunner is IAutonomousPlanetOperations &&
         DateTimeOffset.UtcNow >= _planetFarm.BlockedUntil &&
-        (_planetFarm.CreationPending || _planetFarm.ColonizePending && !_corpEarner ||
+        (_planetFarm.CreationPending || ColonizeWanted() ||
          _planetFarm.PendingInspection is not null || _planetFarm.ColonistsAboard > 0);
 
     private async Task LoadPlanetFarmAsync(string currentAgentId, CancellationToken cancellationToken)
@@ -5317,7 +5498,10 @@ public sealed class AutonomousTestWorker(
         bool inspecting = _planetFarm.PendingInspection is not null;
         bool carryingColonists = _planetFarm.ColonistsAboard > 0;
         bool creating = _planetFarm.CreationPending;
-        bool colonizing = !creating && _planetFarm.ColonizePending && !_corpEarner;
+        // The CEO's colonizer keeps colonizing (Organics reservoir included) even when the ferry targets are met.
+        // ...but not while the farms are verified full (observed 2026-11-27 06:45: 02 ferried 160 more groups into Farm 3's
+        // full Fuel Ore group two minutes after posting "full").
+        bool colonizing = !creating && ColonizeWanted();
         if (!inspecting && !carryingColonists && !creating && !colonizing)
         {
             return null;
@@ -5564,9 +5748,9 @@ public sealed class AutonomousTestWorker(
             {
                 return massColoniseResult;
             }
-            if (_massColoniseDeferredToMate)
+            if (_massColoniseHoldsFerry)
             {
-                return null; // a mate's Mass Colonise run covers the farms; no ferry beside it
+                return null; // a Mass Colonise run (a mate's, or our own fuel trip) covers the farms; no ferry beside it
             }
 
             // Colonizing needs room for colonists (TransWarp fuel may share the holds); trading sells other cargo
@@ -6387,8 +6571,8 @@ public sealed class AutonomousTestWorker(
                     break;
                 case "colonize-full":
                     // Every home planet is at its productive limit: the CEO stops assigning a colonizer for a while.
-                    // Only a run made with fuel on hand counts ("|verified"); earlier posts mistook a fuel shortage.
-                    if (message.Body.EndsWith("|verified", StringComparison.Ordinal) &&
+                    // Only a post backed by the farm displays counts; "|verified" posts mistook running out of fuel.
+                    if (message.Body.EndsWith(ColonizeFullMarker, StringComparison.Ordinal) &&
                         DateTimeOffset.UtcNow - message.SentAt < TimeSpan.FromHours(6))
                     {
                         _colonizeFullUntil = message.SentAt.AddHours(6);
@@ -8759,10 +8943,14 @@ public sealed class AutonomousTestWorker(
             // ferrying colonists, which the others do (observed: it ran Terra trips for an hour, flat at 3.7M).
             IReadOnlyList<AgentTeamStatus> earnerBoard = await teamStore.GetRecentTeamMembersAsync(
                 teamId, currentAgentId, DateTimeOffset.UtcNow - TimeSpan.FromMinutes(10), cancellationToken).ConfigureAwait(false);
-            _corpEarner = boardSnapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true &&
-                boardSnapshot.Ship?.Fighters is >= 50_000 &&
-                earnerBoard.Count > 0 &&
-                earnerBoard.All(member => member.Credits is not { } mateCredits || mateCredits <= boardCredits);
+            // A role from the CEO decides (observed 2026-11-27 06:13: the assigned colonizer, richest with 9.3M aboard,
+            // took itself for the earner and skipped colonizing, while its colonizer role refused World Trade - idle).
+            _corpEarner = _myRole is not null
+                ? _myRole == RoleEarner
+                : boardSnapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true &&
+                  boardSnapshot.Ship?.Fighters is >= 50_000 &&
+                  earnerBoard.Count > 0 &&
+                  earnerBoard.All(member => member.Credits is not { } mateCredits || mateCredits <= boardCredits);
         }
         if (sessionState.PendingRefurbVerification is { } pendingRefurb)
         {
@@ -12033,7 +12221,11 @@ public sealed class AutonomousTestWorker(
             return AutonomousTestActionResult.Handled;
         }
 
-        if (IsMovementSituationEligible(situation) &&
+        // The decision's own situation may be older than the age limit after a slow model call; freshness is checked
+        // by the refresh-and-revalidate step below (observed 2026-11-27 06:30: the colonizer's 75 s cycles left every
+        // move "not verified for movement" for over 15 minutes, so it never left StarDock).
+        bool movementPlausible = IsMovementSituationPlausible(situation);
+        if (movementPlausible &&
             !availableAdjacentSectors.Contains(decision.TargetSector) &&
             availableAdjacentSectors.Count > 0)
         {
@@ -12047,14 +12239,14 @@ public sealed class AutonomousTestWorker(
                 situation);
             decision = decision with { TargetSector = fallback };
         }
-        if (!IsMovementSituationEligible(situation) ||
+        if (!movementPlausible ||
             decision.TargetSector <= 0 ||
             !availableAdjacentSectors.Contains(decision.TargetSector))
         {
             statusStore?.SetActivity(
                 currentAgentId,
                 $"Movement to {decision.TargetSector} blocked: " +
-                (IsMovementSituationEligible(situation) ? "no allowed exit from this sector" : "ship state is not verified for movement"),
+                (movementPlausible ? "no allowed exit from this sector" : "ship state is not verified for movement"),
                 situation);
             logger.LogWarning(
                 "Autonomous movement was blocked for agent {AgentId} because its target was not eligible in the captured game state.",
@@ -13190,6 +13382,18 @@ public sealed class AutonomousTestWorker(
     private bool HasRemainingActionBudget(int promptsHandled) =>
         maximumActionsPerSession == UnlimitedActionsPerSession ||
         promptsHandled < maximumActionsPerSession;
+
+    /// <summary>Movement eligibility apart from snapshot age: the caller revalidates freshness before moving.</summary>
+    public static bool IsMovementSituationPlausible(GameSituationReport situation) =>
+        situation.Presence == GamePresenceState.Connected &&
+        situation.Authentication == GameAuthenticationState.Authenticated &&
+        string.Equals(situation.CurrentPrompt, "Command", StringComparison.OrdinalIgnoreCase) &&
+        situation.Synchronization is GameSynchronizationState.Healthy or GameSynchronizationState.Stale &&
+        situation.Snapshot is { } snapshot &&
+        GameSnapshotValidation.IsValid(snapshot) &&
+        snapshot.CurrentSector is > 0 &&
+        snapshot.Turns is > 0 &&
+        snapshot.ObservedAt <= DateTimeOffset.UtcNow;
 
     private static bool IsMovementSituationEligible(GameSituationReport situation) =>
         IsCommandPromptEligible(situation) &&

@@ -77,6 +77,15 @@ public sealed class SpareCorpShipTests
         Assert.Equal(AutonomousTestWorker.RoleHunter, roles["learner-04"]);
         Assert.Equal(AutonomousTestWorker.RoleEarner, roles["learner-05"]);
 
+        // The serving colonizer keeps the role even when another Enterprise sorts first.
+        IReadOnlyDictionary<string, string> kept = AutonomousTestWorker.AssignCorpRoles("learner-01", ships, colonizingNeeded: true, currentColonizer: "learner-05");
+        Assert.Equal(AutonomousTestWorker.RoleColonizer, kept["learner-05"]);
+        Assert.Equal(AutonomousTestWorker.RoleEarner, kept["learner-03"]);
+
+        // ...but not once it flies a ship that cannot colonize.
+        var lost = new Dictionary<string, string>(ships) { ["learner-05"] = "Markham Space Tech *** Escape Pod ***" };
+        Assert.Equal(AutonomousTestWorker.RoleColonizer, AutonomousTestWorker.AssignCorpRoles("learner-01", lost, colonizingNeeded: true, currentColonizer: "learner-05")["learner-03"]);
+
         // Planets full: no colonizer, everyone else earns.
         IReadOnlyDictionary<string, string> full = AutonomousTestWorker.AssignCorpRoles("learner-01", ships, colonizingNeeded: false);
         Assert.Equal(AutonomousTestWorker.RoleEarner, full["learner-03"]);
@@ -104,6 +113,57 @@ public sealed class SpareCorpShipTests
             new PlanetProductionRow(PlanetProduct.Equipment, 9_530, 5, 1_385, 100_000, 1_906)
         ]);
         Assert.Null(AutonomousTestWorker.PlanFuelColonists(poor, homeFuelPerDay: 0));
+    }
+
+    [Fact]
+    public void AFarmIsFullOnlyWhenItsCheapestGroupOutgrowsProduction()
+    {
+        // Observed 2026-11-26 21:59: Farm 3 still taking Fuel Ore colonists (16,781k at 1 per unit, 16,781 a day)
+        // when Mass Colonise stopped - it had burned the farm's Fuel Ore down to 15, it was not full.
+        var farm3 = new PlanetReport(10, 20784, "Farm 3", 'L', "Mountainous",
+        [
+            new PlanetProductionRow(PlanetProduct.FuelOre, 16_781, 1, 15, 200_000, 16_781),
+            new PlanetProductionRow(PlanetProduct.Organics, 0, 2, 0, 200_000, 0),
+            new PlanetProductionRow(PlanetProduct.Equipment, 0, 10, 0, 100_000, 0)
+        ]);
+        Assert.False(AutonomousTestWorker.IsAtProductiveLimit(farm3));
+
+        // Observed 2026-11-27 02:18: Farm 3's Fuel Ore group outgrew production (20,194k for 19,806 a day), but its
+        // Organics group is empty - it is the colonist reservoir for new farms, so the farm still takes colonists.
+        var fuelFull = farm3 with
+        {
+            Production = [new PlanetProductionRow(PlanetProduct.FuelOre, 20_194, 1, 99, 200_000, 19_806),
+                          new PlanetProductionRow(PlanetProduct.Organics, 0, 2, 0, 200_000, 0)]
+        };
+        Assert.False(AutonomousTestWorker.IsAtProductiveLimit(fuelFull));
+
+        // Full once Organics production also stops keeping pace with its colonists.
+        var crowded = farm3 with
+        {
+            Production = [new PlanetProductionRow(PlanetProduct.FuelOre, 20_194, 1, 99, 200_000, 19_806),
+                          new PlanetProductionRow(PlanetProduct.Organics, 41_000, 2, 0, 200_000, 20_000)]
+        };
+        Assert.True(AutonomousTestWorker.IsAtProductiveLimit(crowded));
+
+        // An unreadable display is never taken as full.
+        Assert.False(AutonomousTestWorker.IsAtProductiveLimit(farm3 with { Production = [] }));
+    }
+
+    [Fact]
+    public void AMoveDecidedDuringASlowModelCallIsRevalidatedNotRefused()
+    {
+        // Observed 2026-11-27 06:30: the colonizer's decisions took ~75 s, so the situation they were made from was
+        // past the 60 s snapshot and 45 s prompt limits, and every move home was refused before revalidation.
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        DateTimeOffset decidedFrom = now.AddSeconds(-75);
+        var snapshot = new GameSnapshot(23005, 1_000_000, 9_285_457, new Ship("VORTEXCLIMB", "Learner", "Antarian Enterprise StarShip", 23005, 1, decidedFrom), decidedFrom);
+        var slow = new GameSituationReport(now, GamePresenceState.Connected, GameAuthenticationState.Authenticated,
+            GameSynchronizationState.Healthy, "Command", decidedFrom, snapshot, []);
+        Assert.True(AutonomousTestWorker.IsMovementSituationPlausible(slow));
+
+        // Still refused away from the Command prompt or with no turns.
+        Assert.False(AutonomousTestWorker.IsMovementSituationPlausible(slow with { CurrentPrompt = "Planet command" }));
+        Assert.False(AutonomousTestWorker.IsMovementSituationPlausible(slow with { Snapshot = snapshot with { Turns = 0 } }));
     }
 
     [Theory]
