@@ -107,11 +107,15 @@ public interface IAutonomousPlanetOperations
         string shipName,
         CancellationToken cancellationToken = default);
 
-    /// <summary>At a Command prompt: takes an unmanned owned ship in this sector under tow. Returns the server's lines.</summary>
+    /// <summary>
+    /// At a Command prompt: takes a ship in this sector under tow - an unmanned owned ship, or (manned) a corp mate's
+    /// ship with its pilot aboard, for the escort service. Returns the server's lines.
+    /// </summary>
     Task<IReadOnlyList<string>> TowOwnedShipAsync(
         string agentId,
         string shipNameOrType,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool manned = false);
 
     /// <summary>
     /// At a Command prompt: TransWarps to the target (the destination needs our fighter as a locator beam, except
@@ -120,6 +124,17 @@ public interface IAutonomousPlanetOperations
     Task<TransWarpOutcome> TransWarpAsync(
         string agentId,
         int targetSector,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// At a Command prompt in a port sector: docks and waits at the trade prompt (safe from the sector's aliens) until a
+    /// server line contains one of <paramref name="releaseOn"/> or <paramref name="hold"/> passes, then trades nothing
+    /// and leaves. Returns the server's lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> ShelterInPortAsync(
+        string agentId,
+        TimeSpan hold,
+        IReadOnlyList<string> releaseOn,
         CancellationToken cancellationToken = default);
 
     /// <summary>At a Command prompt: sets this sector's deployed defensive corporate fighters to the given count.</summary>

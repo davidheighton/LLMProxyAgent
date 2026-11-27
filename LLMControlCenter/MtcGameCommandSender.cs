@@ -3416,7 +3416,8 @@ internal sealed class MtcGameCommandSender(
     public async Task<IReadOnlyList<string>> TowOwnedShipAsync(
         string agentId,
         string shipNameOrType,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool manned = false)
     {
         ValidateAgentId(agentId);
         EnsureAtCommandPromptFor("Towing a ship");
@@ -3426,10 +3427,11 @@ internal sealed class MtcGameCommandSender(
             "W",
             false,
             [
-                new(new Regex(@"tow a manned ship", RegexOptions.IgnoreCase), (_, _) => "N"),
+                new(new Regex(@"tow a manned ship", RegexOptions.IgnoreCase), (_, _) => manned ? "Y" : "N"),
                 // "Available Ships in Sector" rows: "   4   551 Imperial Meridi Corp   0   0   0  Imperial StarShip".
+                // Not listed (a manned ship under another name, say): quit rather than tow the wrong ship.
                 new(new Regex(@"Choose which ship to tow|Which ship do you want to tow", RegexOptions.IgnoreCase),
-                    (_, _) => FindOwnedShipNumber(startedAt, shipNameOrType),
+                    (_, _) => FindOwnedShipNumber(startedAt, shipNameOrType) ?? "Q",
                     AppendEnter: true)
             ],
             IsCommandPromptText,
@@ -3527,6 +3529,55 @@ internal sealed class MtcGameCommandSender(
             ],
             IsCommandPromptText,
             cancellationToken).ConfigureAwait(false);
+        return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+    }
+
+    /// <summary>
+    /// A HoloShip in distress (user, 2026-11-27): drop a beacon, dock at the port and wait there while the capture pilot
+    /// TransWarps in; leave when it arrives (or the alien goes) or the hold runs out. Nothing is traded.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> ShelterInPortAsync(
+        string agentId,
+        TimeSpan hold,
+        IReadOnlyList<string> releaseOn,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor("Sheltering in port");
+        using IDisposable haggleSuspended = SuspendNativeHaggleForDialog("Sheltering in port");
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        bool held = false;
+        bool Released() => (getRecentServerLines?.Invoke() ?? [])
+            .Any(line => line.Timestamp >= startedAt &&
+                         releaseOn.Any(signal => signal.Length > 0 && line.Text.Contains(signal, StringComparison.OrdinalIgnoreCase)));
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Port shelter",
+            "P",
+            false,
+            [
+                new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "T"),
+                // Docked at the first trade question: wait here, then decline every trade on the way out.
+                new(new Regex(@"How many holds of .+ do you want to (?:buy|sell) \[", RegexOptions.IgnoreCase),
+                    (_, _) =>
+                    {
+                        if (!held)
+                        {
+                            held = true;
+                            while (DateTimeOffset.UtcNow - startedAt < hold && !Released() && !cancellationToken.IsCancellationRequested)
+                            {
+                                Thread.Sleep(250);
+                            }
+                        }
+                        return "0";
+                    },
+                    AppendEnter: true, MaxUses: 4),
+                new(new Regex(@"Your offer \[", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 3),
+                new(new Regex(@"Which item do you wish to buy\?", RegexOptions.IgnoreCase), (_, _) => "Q", MaxUses: 2)
+            ],
+            IsCommandPromptText,
+            cancellationToken,
+            hold + TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+        TWXProxy.Core.GlobalModules.DebugLog($"[Distress] sheltered in port {(DateTimeOffset.UtcNow - startedAt).TotalSeconds:0}s{(Released() ? ", released by signal" : string.Empty)}.\n");
         return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
     }
 
@@ -3636,12 +3687,25 @@ internal sealed class MtcGameCommandSender(
         EnsureAtCommandPromptFor(planetTypes ? "Reading planet types" : "Reading the ship catalog");
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
         string menuKey = planetTypes ? "J" : "C";
-        var pending = new Queue<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        DateTimeOffset lastPageTurnAt = startedAt;
+        // Entries are tracked by name: page 2 reuses the letters A-I, so tracking letters skipped every page-2 ship
+        // (observed 2026-11-27: no spec for the Nova, Galaxy, Defiant or any other page-2 hull was ever read).
+        var read = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var specMarks = new List<(DateTimeOffset At, string Name)>();
+        // The recent-line buffer rolls over during a long read (observed 2026-11-27: only the last 15 of 26 sheets
+        // survived to the end), so lines are collected as the dialog goes.
+        var collected = new SortedDictionary<(DateTimeOffset, string), MtcServerPrompt>();
+        void Collect()
+        {
+            foreach (MtcServerPrompt line in (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= startedAt))
+            {
+                collected.TryAdd((line.Timestamp, line.Text), line);
+            }
+        }
+        DateTimeOffset listAskedAt = startedAt;
+        bool relist = true;
         int pageTurns = 0;
+        int emptyPages = 0;
         bool opened = false;
-        bool listed = false;
         bool done = false;
         PlanetDialogResult result = await RunPlanetDialogAsync(
             planetTypes ? "Planet type catalog" : "Ship catalog",
@@ -3659,53 +3723,75 @@ internal sealed class MtcGameCommandSender(
                 }, MaxUses: 3),
                 new(new Regex(@"Which (?:ship|planet type) are you interested in", RegexOptions.IgnoreCase), (_, _) =>
                 {
+                    Collect();
                     if (done)
                     {
                         return "Q";
                     }
-                    if (!listed)
+                    // After a spec sheet the list is out of view: ask for it again, then pick from that listing.
+                    if (relist)
                     {
-                        listed = true;
+                        relist = false;
+                        listAskedAt = DateTimeOffset.UtcNow;
                         return "?";
                     }
-                    // Queue every listed entry not yet read (a second page appears after "+").
-                    foreach (Match entry in (getRecentServerLines?.Invoke() ?? [])
-                                 .Where(line => line.Timestamp >= startedAt)
-                                 .Select(line => CatalogEntry.Match(line.Text))
-                                 .Where(match => match.Success))
+                    MtcServerPrompt[] listing = (getRecentServerLines?.Invoke() ?? [])
+                        .Where(line => line.Timestamp >= listAskedAt)
+                        .ToArray();
+                    Match? next = listing
+                        .Select(line => CatalogEntry.Match(line.Text))
+                        .FirstOrDefault(match => match.Success && match.Groups["letter"].Value != "Q" &&
+                                                 !read.Contains(match.Groups["name"].Value.Trim()));
+                    if (next is not null)
                     {
-                        string letter = entry.Groups["letter"].Value;
-                        if (letter != "Q" && seen.Add(letter))
-                        {
-                            pending.Enqueue(letter);
-                        }
+                        string name = next.Groups["name"].Value.Trim();
+                        read.Add(name);
+                        specMarks.Add((DateTimeOffset.UtcNow, name));
+                        relist = true;
+                        emptyPages = 0;
+                        return next.Groups["letter"].Value;
                     }
-                    if (pending.Count > 0)
+                    // Nothing new on this page: turn it. Two pages in a row with nothing new means every page is read.
+                    if (emptyPages < 2 && pageTurns < 12 &&
+                        listing.Any(line => line.Text.Contains("<+> Next Page", StringComparison.OrdinalIgnoreCase)))
                     {
-                        return pending.Dequeue();
-                    }
-                    // Every "<+> Next Page" newer than the last page turn means another page of entries.
-                    bool morePages = (getRecentServerLines?.Invoke() ?? [])
-                        .Any(line => line.Timestamp > lastPageTurnAt &&
-                                     line.Text.Contains("<+> Next Page", StringComparison.OrdinalIgnoreCase));
-                    if (morePages && pageTurns < 10)
-                    {
+                        emptyPages++;
                         pageTurns++;
-                        lastPageTurnAt = DateTimeOffset.UtcNow;
+                        listAskedAt = DateTimeOffset.UtcNow;
                         return "+";
                     }
                     done = true;
                     return "Q";
-                }, MaxUses: 80),
+                }, MaxUses: 120),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 80),
                 // Spec sheets print "Maximum Holds:"-style labels that look like questions; they are only display.
-                new(new Regex(@".", RegexOptions.IgnoreCase), (_, _) => PlanetDialogSkip, MaxUses: 400)
+                new(new Regex(@".", RegexOptions.IgnoreCase), (_, _) => PlanetDialogSkip, MaxUses: 600)
             ],
             IsMainCommandPromptText,
             cancellationToken,
-            TimeSpan.FromSeconds(120)).ConfigureAwait(false);
-        string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
-        TWXProxy.Core.GlobalModules.DebugLog($"[Catalog] {(planetTypes ? "planet types" : "ships")}: read {seen.Count} entries, {lines.Length} lines.\n");
+            TimeSpan.FromSeconds(240)).ConfigureAwait(false);
+        // "Ship spec: <name>" before each sheet's first line, so the reader can tell which hull each sheet describes.
+        Collect();
+        foreach (MtcServerPrompt line in result.Lines)
+        {
+            collected.TryAdd((line.Timestamp, line.Text), line);
+        }
+        var lines = new List<string>();
+        int mark = 0;
+        foreach (MtcServerPrompt line in collected.Values)
+        {
+            while (mark < specMarks.Count && line.Timestamp >= specMarks[mark].At)
+            {
+                lines.Add($"{(planetTypes ? "Planet type spec" : "Ship spec")}: {specMarks[mark].Name}");
+                mark++;
+            }
+            string text = line.Text.TrimEnd();
+            if (text.Length > 0)
+            {
+                lines.Add(text);
+            }
+        }
+        TWXProxy.Core.GlobalModules.DebugLog($"[Catalog] {(planetTypes ? "planet types" : "ships")}: read {read.Count} entries, {lines.Count} lines.\n");
         return lines;
     }
 
@@ -5239,8 +5325,12 @@ internal sealed class MtcGameCommandSender(
         "Captain", "Commodore", "Rear Admiral", "Vice Admiral", "Fleet Admiral", "Admiral"
     ];
 
+    // "[Offensive]" race fighters attack on entry (observed 2026-11-27: "Fighters: 2,000 (The Klingons) [Offensive]" in
+    // a holo scan, then a HoloShip warped in and was destroyed); "[Defensive]" ones block. Both mark a race's territory.
+    private static readonly Regex RaceSpaceHeader =
+        new(@"^\s*Sector\s*:\s*\d+\s+in\s+(?!uncharted\b)(?!The Federation\b)[A-Za-z' -]+?\s+Space\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex DefensiveAlienFightersLine =
-        new(@"^\s*Fighters\s*:\s*[\d,]+\s*\((?<owner>[^)]+)\)\s*\[Defensive\]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"^\s*Fighters\s*:\s*[\d,]+\s*\((?<owner>[^)]+)\)\s*\[(?:Defensive|Offensive)\]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex PortInvestPrompt =
         new(@"How many units do you want to invest\?\s*\((?<max>[\d,]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -5337,7 +5427,10 @@ internal sealed class MtcGameCommandSender(
                     guarded = true; // "(The Vulcans)", "(The Bajorans)": a race's territory, not a trader's.
                 }
             }
-            if (mined || guarded)
+            // "Sector  : 24989 in Klingons Space." - a race's own space, announced by "The Klingons are on the move!"
+            // (Maniac's alien-hunt script marks these for the corp; observed 2026-11-27: a HoloShip died entering one).
+            bool raceSpace = RaceSpaceHeader.IsMatch(lines[index].Text);
+            if (mined || guarded || raceSpace)
             {
                 hostile.Add(sector);
             }

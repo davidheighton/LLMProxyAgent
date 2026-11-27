@@ -156,7 +156,7 @@ public sealed class SpareCorpShipTests
         // past the 60 s snapshot and 45 s prompt limits, and every move home was refused before revalidation.
         DateTimeOffset now = DateTimeOffset.UtcNow;
         DateTimeOffset decidedFrom = now.AddSeconds(-75);
-        var snapshot = new GameSnapshot(23005, 1_000_000, 9_285_457, new Ship("VORTEXCLIMB", "Learner", "Antarian Enterprise StarShip", 23005, 1, decidedFrom), decidedFrom);
+        var snapshot = new GameSnapshot(23005, 9_285_457, 1_000_000, new Ship("VORTEXCLIMB", "Learner", "Antarian Enterprise StarShip", 23005, 1, decidedFrom), decidedFrom);
         var slow = new GameSituationReport(now, GamePresenceState.Connected, GameAuthenticationState.Authenticated,
             GameSynchronizationState.Healthy, "Command", decidedFrom, snapshot, []);
         Assert.True(AutonomousTestWorker.IsMovementSituationPlausible(slow));
@@ -172,6 +172,10 @@ public sealed class SpareCorpShipTests
     [InlineData(AutonomousTestWorker.RoleOps, AutonomousTestWorker.CorpTask.Citadel, true)]
     [InlineData(AutonomousTestWorker.RoleHunter, AutonomousTestWorker.CorpTask.CollectFighters, false)]
     [InlineData(AutonomousTestWorker.RoleHunter, AutonomousTestWorker.CorpTask.Hunt, true)]
+    [InlineData(AutonomousTestWorker.RoleCapturer, AutonomousTestWorker.CorpTask.Hunt, true)]
+    [InlineData(AutonomousTestWorker.RoleCapturer, AutonomousTestWorker.CorpTask.WorldTrade, false)]
+    [InlineData(AutonomousTestWorker.RoleDefender, AutonomousTestWorker.CorpTask.Defense, true)]
+    [InlineData(AutonomousTestWorker.RoleDefender, AutonomousTestWorker.CorpTask.WorldTrade, false)]
     [InlineData(AutonomousTestWorker.RoleColonizer, AutonomousTestWorker.CorpTask.Colonize, true)]
     [InlineData(AutonomousTestWorker.RoleColonizer, AutonomousTestWorker.CorpTask.WorldTrade, false)]
     [InlineData(AutonomousTestWorker.RoleEarner, AutonomousTestWorker.CorpTask.Colonize, false)]
