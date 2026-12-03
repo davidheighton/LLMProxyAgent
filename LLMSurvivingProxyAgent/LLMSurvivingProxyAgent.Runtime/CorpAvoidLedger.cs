@@ -21,13 +21,21 @@ public sealed class CorpAvoidLedger
 
     public bool TryGet(int sector, out Entry entry) => _entries.TryGetValue(sector, out entry!);
 
-    /// <summary>Records an "avoid" post; a later post for the same sector replaces the older one.</summary>
+    /// <summary>
+    /// Records an "avoid" post; a later post for the same sector replaces the older one. Race space stays race space:
+    /// a later, weaker sighting there (a retreat, a fighter stack, an old post) only refreshes it, so permanent territory
+    /// never gains a lifetime and expires. Only an "unavoid" removes it.
+    /// </summary>
     public Entry Record(int sector, AvoidKind kind, long fighters, DateTimeOffset at, string reason)
     {
         var entry = new Entry(sector, kind, fighters, at, reason);
         if (_entries.TryGetValue(sector, out Entry? known) && known.ConfirmedAt > at)
         {
             return known;
+        }
+        if (known is { Kind: AvoidKind.RaceSpace } && kind != AvoidKind.RaceSpace)
+        {
+            entry = known with { ConfirmedAt = at };
         }
         _entries[sector] = entry;
         return entry;

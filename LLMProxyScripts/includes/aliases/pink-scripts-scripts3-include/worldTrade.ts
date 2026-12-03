@@ -19,7 +19,12 @@ end
   
 send "d"
 setVar $Move~ScanHolo 0
+# The caller's grid drop survives each move (MTC clears $Move~ExtraSend when it loads the script, so a saved menu value
+# never runs); scripts that set none get no extra commands.
 setVar $Move~ExtraSend ""
+if ($WorldTrade~GridSend <> "") and ($WorldTrade~GridSend <> "0")
+setVar $Move~ExtraSend $WorldTrade~GridSend
+end
 gosub :Move~Move
   
 goto :start

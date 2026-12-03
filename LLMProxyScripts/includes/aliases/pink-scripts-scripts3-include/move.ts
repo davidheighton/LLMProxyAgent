@@ -245,7 +245,9 @@ if ($bestScore > 400) and ($evasion = 1)
 clientMessage "No safe options!"
 halt
 end
-if ($bestWarp = 0) or ($bestScore >= 100000)
+# Blocked exits score 100000; the port and dead-end bonuses (-3 each) and the tie-break (+1-5) can take one a few points
+# below that, so the refusal uses a margin no ordinary score reaches.
+if ($bestWarp = 0) or ($bestScore >= 90000)
 clientMessage "Only fighter-held sectors ahead!"
 halt
 end

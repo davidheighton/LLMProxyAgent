@@ -64,6 +64,9 @@ setVar $Move~ScanHolo 0
 # routine skips FedSpace, StarDock and any sector with fighters).
 setVar $Move~ExtraSend "f1" & #42 & "ct"
 replaceText $Move~ExtraSend #42 "*"
+# worldTrade.ts copies this into $Move~ExtraSend before every move: the move routine drops it only in sectors with no
+# fighters, outside FedSpace and StarDock.
+setVar $WorldTrade~GridSend $Move~ExtraSend
 # Pay toll fighters ("py") instead of attacking them.
 setVar $Move~Attack 3
 setVar $Move~DensityOnlyScanner 0

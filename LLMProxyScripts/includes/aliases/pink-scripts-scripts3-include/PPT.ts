@@ -76,7 +76,8 @@ return
 end
   
 if ($SectorA <> STARDOCK) and ($SectorA > 10)
-if ($DropFigs = 1)
+# Only where no fighters stand: "f1" sets the count to one and would pull a defensive stack aboard.
+if ($DropFigs = 1) and (SECTOR.FIGS.QUANTITY[$SectorA] = 0)
 send "f1*ct"
 end
     

@@ -63,6 +63,19 @@ public sealed class CorpAvoidLedgerTests
     }
 
     [Fact]
+    public void AWeakerLaterSightingNeverDowngradesRaceSpace()
+    {
+        var ledger = new CorpAvoidLedger();
+        ledger.Record(26991, AvoidKind.RaceSpace, 0, Now.AddHours(-1), "race space");
+        ledger.Record(26991, AvoidKind.Retreat, 0, Now, "retreated from guarded sector");
+        ledger.Record(26991, AvoidKind.Legacy, 0, Now.AddMinutes(1), "alien territory (defensive fighters or mines)");
+
+        Assert.True(ledger.TryGet(26991, out CorpAvoidLedger.Entry entry));
+        Assert.Equal(AvoidKind.RaceSpace, entry.Kind);
+        Assert.Empty(ledger.Expired(Now.AddDays(30)));
+    }
+
+    [Fact]
     public void AFreshSightingKeepsAStillHostileSectorAvoided()
     {
         var ledger = new CorpAvoidLedger();

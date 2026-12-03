@@ -34,13 +34,51 @@ public sealed class AgentJournalAppendOnlyTests
         }
         finally
         {
-            SqliteConnection.ClearAllPools();
-            foreach (var suffix in new[] { "", "-shm", "-wal", "-journal" })
+            DeleteDatabase(databasePath);
+        }
+    }
+
+    [Fact]
+    public async Task OutOfOrderAndSameTimeEntriesAreNeitherDuplicatedNorDropped()
+    {
+        // A strategic review that finishes late appends an older time after newer entries; two entries can share a time.
+        var databasePath = Path.Combine(Path.GetTempPath(), $"agent-{Guid.NewGuid():N}.db");
+        var connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath, Pooling = false }.ToString();
+        try
+        {
+            var store = new SqliteAgentStore(connectionString);
+            await store.InitializeAsync();
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            var agent = new AgentContainer { AgentId = "meridian", DisplayName = "Meridian", Description = "Player" };
+            agent.Journal.Add(new AgentJournalEntry(now.AddMinutes(-3), "System", "Created."));
+            agent.Journal.Add(new AgentJournalEntry(now.AddMinutes(-1), "Combat", "Fled."));
+            await store.SaveAgentAsync(agent);
+
+            // The late review, dated before "Fled.", then a distinct entry at the same time as "Fled.".
+            await store.AppendJournalEntryAsync("meridian", new AgentJournalEntry(now.AddMinutes(-2), "StrategicAssessment", "Late review."));
+            agent.Journal.Add(new AgentJournalEntry(now.AddMinutes(-1), "Treasury", "Deposited."));
+            await store.SaveAgentAsync(agent);
+            await store.SaveAgentAsync(agent);
+
+            AgentContainer reloaded = (await store.GetAgentAsync("meridian"))!;
+            Assert.Equal(
+                ["Created.", "Late review.", "Fled.", "Deposited."],
+                reloaded.Journal.OrderBy(entry => entry.OccurredAt).ThenBy(entry => entry.Message == "Deposited.").Select(entry => entry.Message));
+        }
+        finally
+        {
+            DeleteDatabase(databasePath);
+        }
+    }
+
+    private static void DeleteDatabase(string databasePath)
+    {
+        SqliteConnection.ClearAllPools();
+        foreach (var suffix in new[] { "", "-shm", "-wal", "-journal" })
+        {
+            if (File.Exists(databasePath + suffix))
             {
-                if (File.Exists(databasePath + suffix))
-                {
-                    File.Delete(databasePath + suffix);
-                }
+                File.Delete(databasePath + suffix);
             }
         }
     }
