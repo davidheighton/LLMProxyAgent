@@ -152,6 +152,12 @@ public sealed record AutonomousTestActionDecision(
     public string CitedKnowledgeNodeId { get; init; } = string.Empty;
     public string ScriptInputResponse { get; init; } = string.Empty;
     public string? InteractionId { get; init; }
+
+    /// <summary>Playbook tip id (from relevantKnowledge) the Pilot chose not to follow, if any.</summary>
+    public string OverriddenPlaybookEntryId { get; init; } = string.Empty;
+
+    /// <summary>Required whenever <see cref="OverriddenPlaybookEntryId"/> is set.</summary>
+    public string OverrideReason { get; init; } = string.Empty;
 }
 
 public sealed record AutonomousTestActionContext(
@@ -202,6 +208,9 @@ public sealed record AutonomousTestActionContext(
 
     /// <summary>The chosen home sector (deepest sector of the best bubble) where planets are built, if known.</summary>
     public AutonomousHomeCandidate? Home { get; init; }
+
+    /// <summary>Situation tags used to select playbook entries for this decision.</summary>
+    public IReadOnlyList<string> SituationTags { get; init; } = [];
 }
 
 /// <summary>
