@@ -47,6 +47,13 @@ internal sealed class TradeWarsLoginPromptSequence(
     /// <summary>Re-entering the game from the TWGS menu: the BBS name was already accepted on this connection.</summary>
     public void MarkLoginNameAccepted() => _loginNameSent = true;
 
+    /// <summary>Back at the game's own menu (a destroyed ship ends there): the game is already selected.</summary>
+    public void MarkGameSelected()
+    {
+        _loginNameSent = true;
+        _gameLetterSent = true;
+    }
+
     public void SetTraderAlias(string traderAlias) => _traderAlias = traderAlias;
 
     public void SetExistingGamePassword(string password) => _password = password;
@@ -91,6 +98,11 @@ internal sealed class TradeWarsLoginPromptSequence(
                 return LoginPromptResult.InputSent;
             case "GameSelection" when _gameLetterSent:
                 return LoginPromptResult.Ignored;
+            // A stray quit question is never part of a login: decline it, or both the login and the in-game watchdog
+            // wait on each other (observed 2026-11-27: a capture pilot sat at "Confirmed? (Y/N)?" for minutes).
+            case "QuitConfirmation":
+                await SendAsync("N", sendAsync, cancellationToken).ConfigureAwait(false);
+                return LoginPromptResult.InputSent;
             case "Pause" when _pauseResponses < MaximumPauseResponses:
                 _pauseResponses++;
                 await SendAsync("*", sendAsync, cancellationToken).ConfigureAwait(false);

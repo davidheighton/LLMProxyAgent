@@ -20,6 +20,10 @@ public static class CorpChat
         string? line = kind switch
         {
             "role" when parts is [var member, var role] => $"{nameOf(member)}, you're on {RoleDuty(role)}.",
+            // Only a bundle beyond the role's defaults is news: the strongest combat hull's pilot made Flagger.
+            "duties" when parts is [var member, var role, var list] &&
+                          CorpDuties.Parse(list).Except(CorpDuties.DefaultBundle(role)).Any() =>
+                $"{nameOf(member)}, you're {CorpDuties.Format(CorpDuties.Parse(list))}: you fly the corp's biggest stick.",
             "fleet" when parts is [var member, var ship, ..] && ship.Length > 0 =>
                 $"{nameOf(member)}, your ship is the {ship}" + (parts.Length > 2 && Reason(parts[2]) is { } why ? $": {why}." : "."),
             "threat" when parts is [var sector, var who] => $"Heads up: {who} in sector {sector}. Keep clear unless you outgun it.",
@@ -36,12 +40,28 @@ public static class CorpChat
                 $"Mayday! {alien} ({hull}, {Thousands(count)} fighters) in sector {at}. Beacon down, sheltering in port - capture crew, come get it!",
             "distress-arrived" when parts is [var whom, var at] => $"Capture crew on scene in sector {at} for {nameOf(whom)}. Interdictor on.",
             "distress-failed" when parts is [var whom, var why] => $"Can't answer {nameOf(whom)}'s call: {why}.",
+            "swap-need" when parts is [_, var at, _, _, var why] => $"Beacon down in sector {at}: bring me a fresh trade ship ({why}).",
+            "swap-ack" when parts is [var whom] => $"{nameOf(whom)}, a fresh ship is on its way to your beacon.",
+            "swap-ready" when parts is [var whom, var at, var spare] => $"{nameOf(whom)}, {spare} is waiting for you in sector {at}. Hop aboard.",
+            "swap-done" when parts is [_, var old, var given] => $"Moved into the fresh ship and sent {Thousands(given)} credits home. {old} is all yours.",
+            "spare" when parts is [var spare, var at, "ready"] => $"{spare} is stocked and ready at home (sector {at}).",
+            "yard" when parts is [var ship, var at, var hull] => $"Bringing {ship} ({hull}) home from sector {at}.",
             "escort-need" when parts is [_, var at, var to, var where, ..] =>
                 $"Need an escort: beacon down in sector {at}, bound for {where} {to}. Holding position.",
             "escort-ack" when parts is [var whom] => $"On my way to you, {nameOf(whom)}. Hold at your beacon.",
             "escort-done" when parts is [var whom, var to] => $"{nameOf(whom)} delivered to sector {to}. Releasing the tow.",
+            "handover" when parts is [_, var whom, var given] && given != "0" =>
+                $"Thanks for the lift, {nameOf(whom)}. Sent {Thousands(given)} credits with you for the treasury.",
+            "strike" when parts is [_, var at, var target, var alien, var ship, var fighters, var whom, var leave] =>
+                $"{nameOf(whom)}, strike on {alien} ({ship}, {Thousands(fighters)} fighters) in sector {target}. Meet me in {at}; wear it down to {Thousands(leave)} and I take the rest.",
+            "strike-ready" => "In position. Say when.",
+            "strike-go" => "Go go go!",
+            "strike-softened" when parts is [_, var left] => $"Salvos done, {Thousands(left)} fighters left on it. It's yours.",
+            "strike-cancel" when parts is [_, var why] => $"Strike called off: {why}.",
             "escort-cancel" when parts is [var whom, var why] => $"Escort for {nameOf(whom)} called off: {why}.",
             "colonize-claim" => null,
+            // The CEO strategist's word to the corp (Phase 2).
+            "strategy" when CorpStrategist.Decode(body) is { Message: { } said } => said,
             _ => null
         };
         return line is null ? null : Clean(line);
@@ -49,11 +69,11 @@ public static class CorpChat
 
     private static string RoleDuty(string role) => role switch
     {
-        CorpFleetPlanner.RoleOps => "operations at home",
-        CorpFleetPlanner.RoleCapturer or "hunter" => "capture duty: bring us an alien ship",
-        CorpFleetPlanner.RoleDefender => "defense: guard home and destroy threats",
-        CorpFleetPlanner.RoleColonizer => "colonizing the home farms",
-        CorpFleetPlanner.RoleEarner => "earning: trade and bank the profits",
+        CorpFleetPlanner.RoleOps => "CEO + XO + Intel: operations at home",
+        CorpFleetPlanner.RoleCapturer or "hunter" => "Hunter + Capper: bring us an alien ship",
+        CorpFleetPlanner.RoleDefender => "Flagger + Killer: guard home and destroy threats",
+        CorpFleetPlanner.RoleColonizer => "Colonizer + Builder: grow the home farms",
+        CorpFleetPlanner.RoleEarner => "Trader + Gridder: trade and bank the profits",
         _ => $"{role} duty"
     };
 

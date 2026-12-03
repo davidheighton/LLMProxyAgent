@@ -328,6 +328,8 @@ public partial class MainWindow
         AddWorkspaceNavigationHeader(content, "CONTROL PLANE");
         AddWorkspaceNavigationButton(content, "fleet", "Fleet overview",
             () => NavigateDashboardAsync("fleet", "/"));
+        AddWorkspaceNavigationButton(content, "corp", "Corp status",
+            () => NavigateDashboardAsync("corp", "/corp"));
         AddWorkspaceNavigationButton(content, "agents", "Agent registry",
             () => NavigateDashboardAsync("agents", "/agents"));
         AddWorkspaceNavigationButton(content, "knowledge", "Knowledge",

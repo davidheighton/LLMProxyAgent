@@ -257,6 +257,9 @@ public static class DashboardApplication
         // Strategic reviews run on a larger model with a long prompt and can take well over the default 100 seconds.
         builder.Services.AddHttpClient<IStrategicReasoningProvider, OllamaReasoningProvider>(
             client => client.Timeout = TimeSpan.FromMinutes(5));
+        // The CEO strategist (Phase 2) uses the same larger model in the background.
+        builder.Services.AddHttpClient<ICorpStrategyProvider, OllamaCorpStrategyProvider>(
+            client => client.Timeout = TimeSpan.FromMinutes(5));
         if (autonomousTestingEnabled)
         {
         if (!ollamaEndpoint.IsLoopback)
@@ -336,7 +339,9 @@ public static class DashboardApplication
                       (episodeOptions.ResultPath is { } resultPath
                           ? new EpisodeResultFileWriter(resultPath, serviceProvider.GetRequiredService<ITrajectoryStore>())
                           : null),
-                identityModelName: reactiveModel);
+                identityModelName: reactiveModel,
+                corpStrategyProvider: serviceProvider.GetService<ICorpStrategyProvider>(),
+                strategicModelName: strategicModel);
         }
 
         if (autonomousTestingAutoStart)

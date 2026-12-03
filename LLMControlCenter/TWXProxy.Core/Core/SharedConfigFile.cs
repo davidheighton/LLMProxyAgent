@@ -17,20 +17,35 @@ public static class SharedConfigFile
     public static XDocument CreateEmptyDocument()
         => new(new XElement(RootElementName));
 
+    // Several MTC instances share one config file. A read that met another instance's half-written file used to come
+    // back empty, and the next save wrote that empty document back (observed 2026-11-28 13:48: ScriptsDirectory reset to
+    // the default "scripts" folder, and one agent's World Trade failed 83 times). Reads retry; saves replace atomically.
+    private const int LoadAttempts = 20;
+    private static readonly TimeSpan LoadRetryDelay = TimeSpan.FromMilliseconds(50);
+
+    /// <summary>
+    /// The config document, or an empty one when no file exists. An existing file that stays unreadable throws rather than
+    /// passing for empty, so no caller saves an empty document over it.
+    /// </summary>
     public static XDocument LoadOrCreate(string? path = null)
     {
         string resolvedPath = path ?? SharedPaths.ConfigFilePath;
+        return File.Exists(resolvedPath) ? LoadWithRetry(resolvedPath) : CreateEmptyDocument();
+    }
 
-        try
+    private static XDocument LoadWithRetry(string path)
+    {
+        for (int attempt = 1; ; attempt++)
         {
-            if (File.Exists(resolvedPath))
-                return XDocument.Load(resolvedPath);
+            try
+            {
+                return XDocument.Load(path);
+            }
+            catch (Exception exception) when (attempt < LoadAttempts && exception is IOException or System.Xml.XmlException or UnauthorizedAccessException)
+            {
+                System.Threading.Thread.Sleep(LoadRetryDelay);
+            }
         }
-        catch
-        {
-        }
-
-        return CreateEmptyDocument();
     }
 
     public static XDocument LoadFirstExisting(IEnumerable<string> candidatePaths)
@@ -39,14 +54,8 @@ public static class SharedConfigFile
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            try
-            {
-                if (File.Exists(candidatePath))
-                    return XDocument.Load(candidatePath);
-            }
-            catch
-            {
-            }
+            if (File.Exists(candidatePath))
+                return LoadWithRetry(candidatePath);
         }
 
         return CreateEmptyDocument();
@@ -90,7 +99,27 @@ public static class SharedConfigFile
         string resolvedPath = path ?? SharedPaths.ConfigFilePath;
         EnsureRoot(document);
         Directory.CreateDirectory(Path.GetDirectoryName(resolvedPath)!);
-        document.Save(resolvedPath);
+        // Write a temporary file and swap it in, so a reader in another instance sees the old file or the new one, never
+        // a half-written one.
+        string temporaryPath = $"{resolvedPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        document.Save(temporaryPath);
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(temporaryPath, resolvedPath, overwrite: true);
+                return;
+            }
+            catch (Exception exception) when (attempt < LoadAttempts && exception is IOException or UnauthorizedAccessException)
+            {
+                System.Threading.Thread.Sleep(LoadRetryDelay);
+            }
+            catch
+            {
+                try { File.Delete(temporaryPath); } catch { }
+                throw;
+            }
+        }
     }
 
     private static XElement EnsureRoot(XDocument document)

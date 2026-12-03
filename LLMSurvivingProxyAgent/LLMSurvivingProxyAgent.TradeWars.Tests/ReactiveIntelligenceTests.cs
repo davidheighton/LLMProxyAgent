@@ -75,6 +75,38 @@ public sealed class ReactiveIntelligenceTests
     }
 
     [Fact]
+    public async Task AVerifiedShipStateChangeIsRecordedWithoutAModelCallOrReview()
+    {
+        var (directory, connectionString) = CreateDatabase();
+        try
+        {
+            var eventStore = await CreateEventStoreAsync(connectionString);
+            var reflexProvider = new RecordingReflexReasoningProvider();
+            var service = new ReactiveIntelligenceService(
+                eventStore,
+                reflexProvider,
+                new ModelConfiguration("Ollama", "qwen3:1.7b", new Uri("http://localhost:11434/")));
+
+            // 7,749 of these went to the Reflex model on 2026-11-30 (09:00-17:00); none needs one.
+            var stateChange = await service.ProcessAsync(CreateEvent(
+                ReactiveEventType.WorldObservationChanged,
+                ReactiveEventSource.GameSession,
+                message: "Verified ship-state values changed: currentSector=17565, credits=529466, fighters=75000"));
+            Assert.Equal(0, reflexProvider.CallCount);
+            Assert.Equal(ReactiveMode.Informational, stateChange.Decision.Mode);
+            Assert.False(stateChange.Decision.RequestsStrategicReview);
+
+            // An event the rules cannot settle still reaches the model.
+            await service.ProcessAsync(CreateEvent(ReactiveEventType.Unknown, ReactiveEventSource.OperatorSimulation));
+            Assert.Equal(1, reflexProvider.CallCount);
+        }
+        finally
+        {
+            TestDirectoryCleanup.Delete(directory);
+        }
+    }
+
+    [Fact]
     public async Task ReactiveModelUsesItsConfiguredFastModelOnlyForDeliberativeEvents()
     {
         var (directory, connectionString) = CreateDatabase();

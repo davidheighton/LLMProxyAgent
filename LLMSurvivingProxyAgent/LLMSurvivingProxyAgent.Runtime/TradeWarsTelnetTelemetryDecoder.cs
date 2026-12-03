@@ -17,6 +17,11 @@ public sealed class TradeWarsTelnetTelemetryDecoder(
     private static readonly Regex AnsiEscape = new(@"\x1B\[[0-?]*[ -/]*[@-~]", RegexOptions.Compiled);
     private static readonly Regex CitadelCommandPrompt = new(@"Citadel\s+command\s*\[\s*TL\s*=", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex PlanetCommandPrompt = new(@"Planet\s+command\s*(?:\[\s*TL\s*=|\(\s*\?\s*=\s*help\s*\))", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    // "Computer command [TL=" and "Corporate command [TL=" are sub-menus, not the main Command prompt (observed 2026-11-28
+    // 12:05: the CEO sat in the Computer menu, the agent took it for the Command prompt, sent "I" - there "examine a
+    // sector" - and the stuck refresh ended in a reconnect).
+    private static readonly Regex ComputerCommandPrompt = new(@"Computer\s+command\s*\[\s*TL\s*=", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex CorporateCommandPrompt = new(@"Corporate\s+command\s*\[\s*TL\s*=", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex CommandPrompt = new(@"Command\s*\[\s*TL\s*=", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex StopInSectorPrompt = new(
         @"Stop in this sector\s*\(Y,N,E,I,R,S,D,P,\?\)\s*\(\?=Help\)\s*\[N\]\s*\?",
@@ -26,6 +31,11 @@ public sealed class TradeWarsTelnetTelemetryDecoder(
         @"^\s*Option\?\s*\(A,D,I,R,P?,?S,\?\)\s*:\s*\??\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
     // Asked when a warp target has no known route or is marked avoided; mombot answers N.
+    // "<Quit>" then "Confirmed? (Y/N)?": a stray Q at the Command prompt asking to leave the game (observed 2026-11-27).
+    private static readonly Regex QuitConfirmationPrompt = new(
+        @"^\s*Confirmed\?\s*\(Y/N\)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     private static readonly Regex WarpConfirmationPrompt = new(
         @"Do you really want to warp there\?\s*\(Y/N\)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -106,6 +116,8 @@ public sealed class TradeWarsTelnetTelemetryDecoder(
         "UnsupportedAccountSetup",
         "Citadel",
         "Planet",
+        "Computer",
+        "Corporate",
         "Command",
         "MoveSector",
         "StopInSector",
@@ -115,6 +127,7 @@ public sealed class TradeWarsTelnetTelemetryDecoder(
         "PortTradeOffer",
         "PortTradeQuantity",
         "WarpConfirmation",
+        "QuitConfirmation",
         "GameSelection",
         "CombatAction",
         "FighterDeployQuantity"
@@ -413,6 +426,11 @@ public sealed class TradeWarsTelnetTelemetryDecoder(
             surface = "WarpConfirmation";
             return true;
         }
+        if (QuitConfirmationPrompt.IsMatch(text))
+        {
+            surface = "QuitConfirmation";
+            return true;
+        }
         if (GameSelectionPrompt.IsMatch(text))
         {
             surface = "GameSelection";
@@ -461,6 +479,16 @@ public sealed class TradeWarsTelnetTelemetryDecoder(
         if (FighterEncounterPrompt.IsMatch(text))
         {
             surface = "FighterEncounter";
+            return true;
+        }
+        if (ComputerCommandPrompt.IsMatch(text))
+        {
+            surface = "Computer";
+            return true;
+        }
+        if (CorporateCommandPrompt.IsMatch(text))
+        {
+            surface = "Corporate";
             return true;
         }
         if (CommandPrompt.IsMatch(text))

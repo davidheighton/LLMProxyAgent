@@ -15,7 +15,8 @@ public sealed class ReactiveIntelligenceService(
         ValidateEvent(reactiveEvent);
         ReactiveDecision deterministicAssessment = ReactiveRuleEngine.Classify(reactiveEvent);
         ReactiveDecision decision = deterministicAssessment;
-        if (deterministicAssessment.Mode != ReactiveMode.Fast &&
+        // Only events the rules cannot settle go to the model: fast threats and informational records are decided here.
+        if (deterministicAssessment.Mode == ReactiveMode.Deliberative &&
             (reflexProvider is not null || reflexModel is not null))
         {
             if (reflexProvider is null || reflexModel is null)

@@ -161,6 +161,10 @@ public sealed record AutonomousTestActionContext(
     public string AgentId { get; init; } = string.Empty;
     public string TeamId { get; init; } = string.Empty;
     public IReadOnlyList<AgentTeamStatus> TeamMembers { get; init; } = [];
+    /// <summary>The corp role the CEO gave this member (ops, earner, colonizer, defender, capturer); null in solo play.</summary>
+    public string? CorpRole { get; init; }
+    /// <summary>False when the corp role leaves World Trade to another member; always true in solo play.</summary>
+    public bool WorldTradeAllowed { get; init; } = true;
     public bool GameActionsEnabled { get; init; }
     public AutonomousActionObjective? ActiveObjective { get; init; }
     public int? StarDockSector { get; init; }
@@ -323,6 +327,17 @@ public interface IAutonomousGameWorldProvider
 {
     Task<int?> GetStarDockSectorAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Sectors one warp from <paramref name="sector"/> (warping into it) where the map records our own or our corp's
+    /// fighters. TWX keeps these from sector displays, the deployed-fighter scan (G) and fighter-loss reports.
+    /// </summary>
+    /// <summary>Our own or our corp's fighters the map records in a sector (null when unknown or not ours).</summary>
+    Task<int?> GetOwnedFighterCountAsync(int sector, CancellationToken cancellationToken = default) =>
+        Task.FromResult<int?>(null);
+
+    Task<IReadOnlyList<int>> GetOwnedFighterSectorsNextToAsync(int sector, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<int>>([]);
+
     /// <summary>Class 0 ports this member's map knows (Sol, Rylos, Alpha Centauri): sector to port name.</summary>
     Task<IReadOnlyDictionary<int, string>> GetClassZeroPortsAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyDictionary<int, string>>(new Dictionary<int, string>());
@@ -394,6 +409,25 @@ public interface IAutonomousGameWorldProvider
     Task<IReadOnlyList<AutonomousHomeCandidate>> GetHomeCandidatesAsync(
         CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<AutonomousHomeCandidate>>([]);
+
+    /// <summary>
+    /// The sectors of the one-gate bubble holding <paramref name="sector"/>, deepest first (gate excluded); empty when
+    /// it lies in no such bubble. Unlike the home candidates, the corp's own planets and fighters never rule it out.
+    /// </summary>
+    Task<IReadOnlyList<int>> GetBubbleSectorsDeepestFirstAsync(
+        int sector,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<int>>([]);
+
+    /// <summary>
+    /// Live trading ports (classes 1-8) the map knows within <paramref name="maxHops"/> warps of
+    /// <paramref name="sector"/>, nearest first, with the trading amounts last seen on each (null when never seen).
+    /// </summary>
+    Task<IReadOnlyList<AutonomousNearbyPort>> GetPortsWithinHopsAsync(
+        int sector,
+        int maxHops,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AutonomousNearbyPort>>([]);
 
     /// <summary>The nearest reachable StarDock or fresh Class 0 port, or null.</summary>
     Task<int?> GetNearestRefurbPortSectorAsync(
@@ -501,6 +535,20 @@ public interface IAutonomousGameScriptRunner
     Task<bool> IsMassColoniseRunningAsync(string agentId, CancellationToken cancellationToken = default) =>
         Task.FromResult(false);
 
+    const string MassUpgradeScriptReference = "trading-cashing/2-massupgrade-agent.ts";
+    const string MassUpgradeScriptFileName = "2-massupgrade-agent.ts";
+
+    /// <summary>
+    /// At a Command prompt in a sector with corp planets: starts the Pack2 Mass Upgrade script (its GO! option
+    /// selected, Seek on). It builds or upgrades every planet's citadel there, gathering the colonists, Fuel Ore,
+    /// Organics and Equipment each needs from other planets and from ports instead of stopping short (user, 2026-11-27).
+    /// </summary>
+    Task StartMassUpgradeAsync(string agentId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Mass Upgrade is not supported by this session.");
+
+    Task<bool> IsMassUpgradeRunningAsync(string agentId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+
     /// <summary>Stops a running script by its file name (for a script that overran its time limit).</summary>
     Task StopScriptByNameAsync(string agentId, string scriptFileName, CancellationToken cancellationToken = default) =>
         Task.CompletedTask;
@@ -599,4 +647,20 @@ public sealed record AutonomousHomeCandidate(
     int HopsFromTerra,
     int HopsFromStarDock,
     int PortsInside,
-    double Score);
+    double Score)
+{
+    /// <summary>The bubble's sectors behind the gate, deepest first (planet farm sites; the gate itself excluded).</summary>
+    public IReadOnlyList<int> SectorsDeepestFirst { get; init; } = [];
+}
+
+/// <summary>
+/// A trading port near a sector: its class (1-8), warps away, and the units it last showed trading of each product
+/// (for a product it buys, how much more it will take; null when the port's report was never seen).
+/// </summary>
+public sealed record AutonomousNearbyPort(
+    int Sector,
+    int PortClass,
+    int Hops,
+    int? FuelOreAmount = null,
+    int? OrganicsAmount = null,
+    int? EquipmentAmount = null);

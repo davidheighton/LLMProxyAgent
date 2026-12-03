@@ -157,6 +157,24 @@ send $SectorB "*"
 else
 send $SectorB
 end
+# An avoided pair sector asks "Do you really want to warp there? (Y/N)"; nothing may be sent until it is answered
+# (2026-12-01 17:16: 04 warped toward avoided 414, the fighter drop "f1*ct" typed into the question and the script ended
+# in the computer's planet-type browser until World Trade was stopped). Decline and give up this pair.
+setTextLineTrigger PPTAvoidB :PPTAvoidB "to be avoided!"
+setTextTrigger PPTArrivedB :PPTArrivedB "Command [TL="
+pause
+:PPTAvoidB
+killTrigger PPTArrivedB
+send "n"
+waitOn "Command [TL="
+if ($Haggle~HaggleFactor = 0) and ($DisplayOFF)
+send "cn 9 qq"
+end
+setVar $Sector $SectorA
+setVar $Aborted "1"
+return
+:PPTArrivedB
+killTrigger PPTAvoidB
   
 if ($FirstRun = 1)
 setVar $FirstRun 0
@@ -164,13 +182,12 @@ setVar $FirstRun 0
 if ($Haggle~HaggleFactor = 0)
 setVar $DisplayOFF 1
 send "cn 9 qq"
-end
-if ($SectorB <> STARDOCK) and ($SectorB > 10) and ($DropFigs = 1)
-send "f1*ct"
-end
-    
-waitOn "Warping to Sector " & $SectorB
 waitOn "Command [TL="
+end
+if ($SectorB <> STARDOCK) and ($SectorB > 10) and ($DropFigs = 1) and (SECTOR.FIGS.QUANTITY[$SectorB] = 0)
+send "f1*ct"
+waitOn "Command [TL="
+end
   
 getSector $SectorB $SectorB
 setVar $X 1

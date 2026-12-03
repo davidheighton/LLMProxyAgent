@@ -86,6 +86,17 @@ public interface IAutonomousPlanetOperations
         char areaKey,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Read-only: at StarDock's Command prompt, opens the Shipyards and each given option in turn (for example S "Sell
+    /// extra Ships", R "Change Ship Registration"), answering every question N or Q so nothing is sold or renamed.
+    /// Returns the captured lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> ProbeShipyardOptionsAsync(
+        string agentId,
+        string optionKeys,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
+
     /// <summary>Planets ("(M) Name") listed in the most recent display of the current sector.</summary>
     IReadOnlyList<string> GetPlanetsInCurrentSector(string agentId, int sector);
 
@@ -152,15 +163,48 @@ public interface IAutonomousPlanetOperations
         int quantity,
         CancellationToken cancellationToken = default);
 
-    /// <summary>At a Command prompt: transports the pilot into another owned ship in this sector (X). Returns the lines.</summary>
+    /// <summary>
+    /// At StarDock's Command prompt: sells one corp escape pod parked in this sector at the shipyard (S, "Sell an old Ship").
+    /// Only a row naming an Escape Pod in this sector is chosen; anything else backs out. Returns the server's lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> SellEscapePodAsync(string agentId, int dockSector, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// At StarDock's Command prompt: sells one owned ship orbiting StarDock, named by "#number" (the fleet listing's ship
+    /// number) or by name or type. Anything not listed in the dock sector backs out. Returns the server's lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> SellOwnedShipAsync(string agentId, int dockSector, string shipNameOrType,
+        CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>([]);
+
+    /// <summary>
+    /// At StarDock's Command prompt: re-registers the ship the pilot is in under a new name at the shipyard's registrar
+    /// (R, 10,000 credits). Returns the server's lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> RenameShipAsync(string agentId, string newName,
+        CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>([]);
+
+    /// <summary>
+    /// From Planet command on a planet with a citadel Transporter: beams the pilot's ship to <paramref name="targetSector"/>
+    /// (a sector holding corp fighters), first buying range upgrades (50,000 each, one hop per upgrade) until the range
+    /// reaches <paramref name="neededRange"/> or <paramref name="maxUpgradeSpend"/> is used up. Returns the server's lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> BeamShipFromCitadelAsync(string agentId, int targetSector, int neededRange, long maxUpgradeSpend,
+        CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>([]);
+
+    /// <summary>
+    /// At a Command prompt: transports the pilot into another owned ship (X), in this sector unless maxHops allows a ship
+    /// further away within the transporter's range. Returns the lines.
+    /// </summary>
     Task<IReadOnlyList<string>> TransportToShipAsync(
         string agentId,
         string shipNameOrType,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        int maxHops = 0);
 
     /// <summary>
     /// At StarDock's Command prompt: buys one single-unit Hardware Emporium item (R Holographic long-range scanner,
-    /// F Planet Scanner, Y Psychic Probe, W Type 2 TransWarp drive), accepting the offer. Returns the server's lines.
+    /// D the Density long-range scanner, F Planet Scanner, Y Psychic Probe, W Type 2 TransWarp drive), accepting the
+    /// offer. Returns the server's lines.
     /// </summary>
     Task<IReadOnlyList<string>> BuyEmporiumEquipmentAsync(
         string agentId,
@@ -180,6 +224,21 @@ public interface IAutonomousPlanetOperations
 
     /// <summary>At a Command prompt while towing: releases the tractor beam (W). Returns the server's lines.</summary>
     Task<IReadOnlyList<string>> ReleaseTowAsync(string agentId, CancellationToken cancellationToken = default);
+
+    /// <summary>Reads a menu's "?" help, read-only, and backs out to the parent prompt (the Command or planet prompt).</summary>
+    Task<IReadOnlyList<string>> ReadMenuHelpAsync(string agentId, string openKey, bool fromPlanet, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
+
+    /// <summary>The game's instructions ("Z", "Y"), paged through to the end.</summary>
+    Task<IReadOnlyList<string>> ReadGameInstructionsAsync(string agentId, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
+
+    /// <summary>
+    /// Makes the ship flown now a corporate ship (Computer, O Change Ship Settings, a blank password, C), so the corp's
+    /// fleet housekeeping can tow and sell it. Returns the dialog's lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> MakeShipCorporateAsync(string agentId, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
 
     /// <summary>
     /// At a Command prompt: frees the holds for colonists. Sells everything this sector's port buys (buying nothing),
@@ -357,6 +416,13 @@ public interface IAutonomousPlanetOperations
     /// Military Reaction Level (M) to <paramref name="offensivePercent"/>, the share of planet fighters that attack a
     /// lander (the rest defend), then returns to Planet command. Returns the captured lines.
     /// </summary>
+    /// <summary>
+    /// Landed on a planet with a citadel: opens Transporter Control (B). Without a Transporter it accepts only the
+    /// "place a subspace order for one? (Y/N)" offer (100,000 credits); any other prompt is left with Q. Returns the lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> OrderCitadelTransporterAsync(string agentId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Citadel transporters are not supported by this session.");
+
     Task<IReadOnlyList<string>> SetMilitaryReactionAsync(string agentId, int offensivePercent, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("Citadel settings are not supported by this session.");
 
@@ -413,6 +479,17 @@ public interface IAutonomousPlanetOperations
         CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("Citadel treasury transfers are not supported by this session.");
 
+    /// <summary>
+    /// As above, but never leaves less than <paramref name="keepInTreasury"/>: the amount is capped against the balance the
+    /// citadel shows just before it asks ("the Treasury has N"). Sessions that cannot read it withdraw the amount as asked.
+    /// </summary>
+    Task<IReadOnlyList<string>> WithdrawCitadelTreasuryAsync(
+        string agentId,
+        long amount,
+        long keepInTreasury,
+        CancellationToken cancellationToken = default) =>
+        WithdrawCitadelTreasuryAsync(agentId, CitadelTreasury.CappedWithdrawal(amount, null, keepInTreasury), cancellationToken);
+
     /// <summary>From Planet command on a citadel planet: deposits credits in the treasury; ends at Planet command.</summary>
     Task<IReadOnlyList<string>> DepositCitadelTreasuryAsync(
         string agentId,
@@ -431,4 +508,15 @@ public interface IAutonomousPlanetOperations
         string agentId,
         PlanetProduct product,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// From Planet command: S, (T)ake colonists from the given production group, up to <paramref name="groups"/> (one group
+    /// per hold, a thousand colonists). Returns the captured lines; ends at Planet command.
+    /// </summary>
+    Task<IReadOnlyList<string>> TakeColonistsFromPlanetAsync(
+        string agentId,
+        PlanetProduct product,
+        int groups,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Taking colonists from a planet is not supported by this session.");
 }

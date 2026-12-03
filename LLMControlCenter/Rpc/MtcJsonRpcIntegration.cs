@@ -291,6 +291,9 @@ public partial class MainWindow
             // Pack2 Mass Colonise: like World Trade, it opens a settings menu whose GO! option must be selected.
             bool isMassColoniseScript = scriptReference.EndsWith(
                 "planet-citadel/2-masscolonise--twx30-scripts-pack2.ts", StringComparison.OrdinalIgnoreCase);
+            // Pack2 Mass Upgrade opens the same kind of settings menu (Seek defaults on).
+            bool isMassUpgradeScript = scriptReference.EndsWith(
+                "trading-cashing/2-massupgrade-agent.ts", StringComparison.OrdinalIgnoreCase);
             DateTimeOffset now = DateTimeOffset.UtcNow;
             GameAgentContextSnapshot contextSnapshot = BuildGameAgentContextSnapshot();
             string? worldTradeBlockReason = WorldTradeScriptStartPolicy.GetBlockReason(
@@ -444,6 +447,19 @@ public partial class MainWindow
                         bool stopped = Core.ProxyGameOperations.StopScriptByName(interpreter, scriptReference);
                         return Task.FromResult(MtcRpcActionResult.Fail(
                             "Mass Colonise loaded but its GO! menu option could not be selected." +
+                            (stopped ? " The waiting script was stopped." : " The waiting script could not be stopped.")));
+                    }
+
+                    if (isMassUpgradeScript &&
+                        !Core.ProxyGameOperations.TryHandleScriptMenuOption(
+                            interpreter,
+                            scriptReference,
+                            "MASSUPGRADE",
+                            "GO"))
+                    {
+                        bool stopped = Core.ProxyGameOperations.StopScriptByName(interpreter, scriptReference);
+                        return Task.FromResult(MtcRpcActionResult.Fail(
+                            "Mass Upgrade loaded but its GO! menu option could not be selected." +
                             (stopped ? " The waiting script was stopped." : " The waiting script could not be stopped.")));
                     }
 

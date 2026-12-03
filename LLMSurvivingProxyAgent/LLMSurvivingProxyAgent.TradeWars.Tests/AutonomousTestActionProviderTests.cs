@@ -633,6 +633,49 @@ public sealed class AutonomousTestActionProviderTests
     }
 
     [Theory]
+    [InlineData(null, true, true)]          // solo play: no role, World Trade offered
+    [InlineData("earner", true, true)]      // the corp's earners trade
+    [InlineData("colonizer", false, false)] // 2026-11-30: 671 refused World Trade choices by the colonizer Galaxy
+    [InlineData("ops", false, false)]       // and 732 by the CEO
+    public async Task ThePilotMenuOffersWorldTradeOnlyWhereTheRoleAllowsIt(string? role, bool allowed, bool offered)
+    {
+        var handler = new RecordingHttpHandler(JsonSerializer.Serialize(
+            new { message = new { content = """{"action":"none","targetSector":0,"rationale":"Hold.","citedKnowledgeNodeId":""}""" } }));
+        using var client = new HttpClient(handler);
+        var provider = new OllamaAutonomousTestActionProvider(client);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var situation = new GameSituationReport(
+            now, GamePresenceState.Connected, GameAuthenticationState.Authenticated, GameSynchronizationState.Healthy,
+            "Command", now, new GameSnapshot(551, 6_403, 300, null, now) { HoloScannerInstalled = true }, []);
+
+        await provider.DecideAsync(
+            new ModelConfiguration("Ollama", "qwen3:1.7b", new Uri("http://localhost:11434/")),
+            new AutonomousTestActionContext(situation, [])
+            {
+                GameActionsEnabled = true,
+                ActiveObjective = new AutonomousActionObjective("Earn with World Trade.", "At StarDock with a scanner."),
+                StarDockSector = 551,
+                TeamId = role is null ? string.Empty : "corp-x",
+                CorpRole = role,
+                WorldTradeAllowed = allowed
+            });
+
+        using var request = JsonDocument.Parse(handler.RequestBody);
+        string?[] actions = request.RootElement.GetProperty("format").GetProperty("properties")
+            .GetProperty("action").GetProperty("enum").EnumerateArray().Select(value => value.GetString()).ToArray();
+        Assert.Equal(offered, actions.Contains("startWorldTradeMode"));
+        string? payload = request.RootElement.GetProperty("messages")[1].GetProperty("content").GetString();
+        if (role is null)
+        {
+            Assert.DoesNotContain("\"corpRole\":\"", payload, StringComparison.Ordinal); // solo: no role is sent
+        }
+        else
+        {
+            Assert.Contains($"\"corpRole\":\"{role}\"", payload, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
     public async Task OllamaProviderAllowsFixedWorldTradeModeWithEitherScannerAtVerifiedStarDock(

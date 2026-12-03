@@ -199,41 +199,14 @@ public sealed class StrategicReviewTests
                 .GetProperty("enum")
                 .EnumerateArray()
                 .Select(value => value.GetString()));
-        JsonElement[] objectiveCombinations = format.GetProperty("anyOf").EnumerateArray().ToArray();
-        JsonElement proposeAndSelect = Assert.Single(objectiveCombinations.Where(combination =>
-            combination.GetProperty("properties")
-                .GetProperty("objectiveDecision")
-                .GetProperty("const")
-                .GetString() == "proposeAndSelect"));
-        Assert.Equal(
-            "null",
-            proposeAndSelect.GetProperty("properties")
-                .GetProperty("selectedProposalId")
-                .GetProperty("type")
-                .GetString());
-        Assert.Equal(
-            "object",
-            proposeAndSelect.GetProperty("properties")
-                .GetProperty("newObjective")
-                .GetProperty("type")
-                .GetString());
-        JsonElement selectProposal = Assert.Single(objectiveCombinations.Where(combination =>
-            combination.GetProperty("properties")
-                .GetProperty("objectiveDecision")
-                .GetProperty("const")
-                .GetString() == "selectProposal"));
-        Assert.Equal(
-            "null",
-            selectProposal.GetProperty("properties")
-                .GetProperty("newObjective")
-                .GetProperty("type")
-                .GetString());
-        Assert.Equal(
-            "string",
-            selectProposal.GetProperty("properties")
-                .GetProperty("selectedProposalId")
-                .GetProperty("type")
-                .GetString());
+        // One schema with every field required: a root anyOf of objective-only branches made the 8b answer with those
+        // three fields alone, and every review was rejected (148 of 148 on 2026-11-30).
+        Assert.False(format.TryGetProperty("anyOf", out _));
+        string?[] required = format.GetProperty("required").EnumerateArray().Select(value => value.GetString()).ToArray();
+        Assert.Contains("progress", required);
+        Assert.Contains("summary", required);
+        Assert.Contains("recommendation", required);
+        Assert.Contains("objectiveDecision", required);
         Assert.Equal(
             ["starDockShopper", "worldTrade"],
             format.GetProperty("properties")
@@ -275,13 +248,17 @@ public sealed class StrategicReviewTests
         var invalidHistory = new LlmInteractionHistoryStore();
         var invalidProvider = new OllamaReasoningProvider(invalidClient, invalidHistory);
 
-        await Assert.ThrowsAsync<InvalidDataException>(() => invalidProvider.AssessAsync(
+        // A "continue" that also filled the transition fields is kept as a continue, not thrown away (observed 2026-12-02/03:
+        // qwen3:8b fills both fields whatever it decides, and the strict check failed 118 of 123 reviews).
+        StrategicAssessment normalized = await invalidProvider.AssessAsync(
             new ModelConfiguration("Ollama", "qwen3:4b", new Uri("http://localhost:11434/")),
-            context));
+            context);
+        Assert.Equal(ObjectiveDecision.Continue, normalized.ObjectiveDecision);
+        Assert.Null(normalized.SelectedProposalId);
+        Assert.Null(normalized.NewObjective);
 
         var invalidInteraction = Assert.Single(invalidHistory.GetRecent("meridian"));
-        Assert.False(invalidInteraction.Succeeded);
-        Assert.Contains("inconsistent", invalidInteraction.Error!, StringComparison.OrdinalIgnoreCase);
+        Assert.True(invalidInteraction.Succeeded);
     }
 
     [Fact]
@@ -662,7 +639,8 @@ public sealed class StrategicReviewTests
                 LastPortCimAt: observedAt,
                 [],
                 [],
-                [])
+                // World Trade is a runnable script, so its catalog entry reaches the review (others are left out).
+                [new IntegratedGameScriptCapability("worldTrade", "trading-cashing/2-worldtrade.ts", "World Trade", true)])
             {
                 ScriptCatalogStatus = "Loaded 1 safe relative TWX script references.",
                 ScriptCatalogTotalEntries = 1,
@@ -930,6 +908,32 @@ public sealed class StrategicReviewTests
             [],
             new GameSnapshot(12, 50_000, 100, null, DateTimeOffset.UtcNow),
             [new GoalEvidence(node, [])]);
+    }
+
+    [Fact]
+    public void ExtraObjectiveFieldsAreDroppedNotRejected()
+    {
+        var context = new StrategicReviewContext(
+            new GameSnapshot(20784, 0, 0, null, DateTimeOffset.UtcNow), [], null, [new ReviewObjective("proposal-a", "Goal", "Reason", null)], [],
+            new FailureDetectionSummary(3, false, null, false, [], []), EmptyReviewHistory(), []);
+        var objective = new NewObjectiveProposal("Trade the home pair", "why", 0.7m, [], []);
+        // 19 of 40 rejected reviews (2026-12-02/03): proposeAndSelect with a proposal id too.
+        StrategicAssessment propose = OllamaReasoningProvider.NormalizeObjectiveFields(
+            CreateAssessment(ObjectiveDecision.ProposeAndSelect, "proposal-a", newObjective: objective), context);
+        Assert.Equal(ObjectiveDecision.ProposeAndSelect, propose.ObjectiveDecision);
+        Assert.Null(propose.SelectedProposalId);
+        Assert.NotNull(propose.NewObjective);
+
+        StrategicAssessment keep = OllamaReasoningProvider.NormalizeObjectiveFields(
+            CreateAssessment(ObjectiveDecision.SelectProposal, "proposal-a", newObjective: objective), context);
+        Assert.Equal("proposal-a", keep.SelectedProposalId);
+        Assert.Null(keep.NewObjective);
+
+        // An unknown proposal id with a new objective becomes a proposal of that objective.
+        StrategicAssessment unknown = OllamaReasoningProvider.NormalizeObjectiveFields(
+            CreateAssessment(ObjectiveDecision.SelectProposal, "proposal-zzz", newObjective: objective), context);
+        Assert.Equal(ObjectiveDecision.ProposeAndSelect, unknown.ObjectiveDecision);
+        Assert.Null(unknown.SelectedProposalId);
     }
 
     private static StrategicAssessment CreateAssessment(

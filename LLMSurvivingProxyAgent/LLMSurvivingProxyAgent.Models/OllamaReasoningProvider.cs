@@ -205,6 +205,7 @@ public sealed class OllamaReasoningProvider(
                 StrategicAssessment assessment =
                     JsonSerializer.Deserialize<StrategicAssessment>(payload.Message.Content, JsonOptions)
                     ?? throw new InvalidDataException("Ollama returned an empty strategic assessment object.");
+                assessment = NormalizeObjectiveFields(assessment, context);
                 ValidateObjectiveFields(assessment, context);
                 succeeded = true;
                 return assessment with
@@ -238,6 +239,32 @@ public sealed class OllamaReasoningProvider(
                 succeeded,
                 interactionError));
         }
+    }
+
+    /// <summary>
+    /// Drops the objective fields the decision does not use. qwen3:8b fills both fields whatever it decides, and the strict
+    /// check rejected the whole review (observed 2026-12-02/03: 5 of 123 reviews succeeded; of 40 rejected, 19 were
+    /// "proposeAndSelect" with a proposal id too, 15 "continue" with a new objective, 5 "selectProposal" with a new objective).
+    /// A proposal id the context does not list falls back to the model's new objective when it gave one.
+    /// </summary>
+    public static StrategicAssessment NormalizeObjectiveFields(StrategicAssessment assessment, StrategicReviewContext context)
+    {
+        bool knownProposal = !string.IsNullOrWhiteSpace(assessment.SelectedProposalId) &&
+                             context.PendingObjectives.Any(item => item.ProposalId == assessment.SelectedProposalId);
+        return assessment.ObjectiveDecision switch
+        {
+            ObjectiveDecision.Continue or ObjectiveDecision.Complete or ObjectiveDecision.Hold =>
+                assessment with { SelectedProposalId = null, NewObjective = null },
+            ObjectiveDecision.SelectProposal when knownProposal =>
+                assessment with { NewObjective = null },
+            ObjectiveDecision.SelectProposal when assessment.NewObjective is not null =>
+                assessment with { ObjectiveDecision = ObjectiveDecision.ProposeAndSelect, SelectedProposalId = null },
+            ObjectiveDecision.ProposeAndSelect when assessment.NewObjective is not null =>
+                assessment with { SelectedProposalId = null },
+            ObjectiveDecision.ProposeAndSelect when knownProposal =>
+                assessment with { ObjectiveDecision = ObjectiveDecision.SelectProposal },
+            _ => assessment
+        };
     }
 
     private static void ValidateObjectiveFields(
@@ -353,45 +380,9 @@ public sealed class OllamaReasoningProvider(
             }
             : new JsonObject { ["type"] = "null" };
 
-        var objectiveCombinations = new JsonArray();
-        foreach (string decision in allowedDecisions)
-        {
-            JsonObject decisionProperties = new()
-            {
-                ["objectiveDecision"] = new JsonObject { ["const"] = decision }
-            };
-            switch (decision)
-            {
-                case "selectProposal":
-                    decisionProperties["selectedProposalId"] = new JsonObject
-                    {
-                        ["type"] = "string",
-                        ["enum"] = JsonSerializer.SerializeToNode(pendingProposalIds, JsonOptions)
-                    };
-                    decisionProperties["newObjective"] = new JsonObject { ["type"] = "null" };
-                    break;
-                case "proposeAndSelect":
-                    decisionProperties["selectedProposalId"] = new JsonObject { ["type"] = "null" };
-                    decisionProperties["newObjective"] = new JsonObject { ["type"] = "object" };
-                    break;
-                default:
-                    decisionProperties["selectedProposalId"] = new JsonObject { ["type"] = "null" };
-                    decisionProperties["newObjective"] = new JsonObject { ["type"] = "null" };
-                    break;
-            }
-
-            objectiveCombinations.Add(new JsonObject
-            {
-                ["type"] = "object",
-                ["properties"] = decisionProperties,
-                ["required"] = new JsonArray(
-                    "objectiveDecision",
-                    "selectedProposalId",
-                    "newObjective")
-            });
-        }
-        root["anyOf"] = objectiveCombinations;
-
+        // No root anyOf of objective-only branches: Ollama's grammar follows one branch, so the model wrote only
+        // objectiveDecision/selectedProposalId/newObjective and every review failed validation (148 of 148 on
+        // 2026-11-30). The decision's field consistency is checked after parsing (ValidateObjectiveFields).
         using var document = JsonDocument.Parse(root.ToJsonString(JsonOptions));
         return document.RootElement.Clone();
     }

@@ -85,6 +85,9 @@ public sealed class AutonomousExistingAccountLoginSession
 
     public bool IsAuthenticated { get; private set; }
 
+    /// <summary>The player is at the game's own menu ("Enter your choice:"), the game already selected.</summary>
+    public void MarkAtGameMenu() => _sequence.MarkGameSelected();
+
     public async Task<AutonomousExistingAccountLoginResult> HandlePromptAsync(
         string promptSurface,
         Func<ReadOnlyMemory<byte>, CancellationToken, Task> sendAsync,

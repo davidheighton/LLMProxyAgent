@@ -100,9 +100,129 @@ public sealed class CorpFleetPlannerTests
         // The Commander with 119k experience defends in the biggest warship.
         Assert.Equal(CorpFleetPlanner.RoleDefender, plan["learner-02"].Role);
         Assert.Equal("Galaxy StarShip", plan["learner-02"].Ship);
-        // Colonizing is paused: the rest earn, in the 250-hold HoloShip rather than a 160-hold Enterprise.
-        Assert.Equal(new FleetAssignment(CorpFleetPlanner.RoleEarner, "Colonial HoloShip", plan["learner-03"].Reason), plan["learner-03"]);
-        Assert.Equal("Colonial HoloShip", plan["learner-05"].Ship);
+        // Colonizing is paused: the rest earn, in the 55,000-fighter Enterprise rather than the 500-fighter HoloShip, whose
+        // full holds kept dying (user, 2026-11-30).
+        Assert.Equal(new FleetAssignment(CorpFleetPlanner.RoleEarner, "Enterprise StarShip", plan["learner-03"].Reason), plan["learner-03"]);
+        Assert.Equal("Enterprise StarShip", plan["learner-05"].Ship);
+    }
+
+    private static List<ShipSpec> GameXWarships() =>
+    [
+        .. FirstPage().Where(spec => spec.Name != "Nova StarShip"),
+        new("Nova StarShip", 1_326_000, 180, 75_000, 6_000, 4, true, 2.6, 32_768),
+        new("Galaxy StarShip", 2_120_000, 240, 130_000, 10_000, 5, true, 2.9, 131_072)
+    ];
+
+    [Fact]
+    public void AVeteranSoyuzPilotMovesUpToDefenderAndTheSoyuzPassesOn()
+    {
+        // Game X, 2026-11-30: VORTEXCLIMB (02, 145,746 experience) flew the Soyuz and Vorathion (05, 52,773) defended in a
+        // Nova; 02's experience buys a Galaxy, far stronger than the Nova.
+        List<ShipSpec> specs = GameXWarships();
+        FleetMember[] corp =
+        [
+            new("learner-01", "Bofors Nova StarShip", 49_325),
+            new("learner-02", "4 Dragons Ltd Soyuz Destroyer", 145_746),
+            new("learner-03", "Martin Ind Colonial HoloShip", 6_387),
+            new("learner-04", "AldenShrike Colonial HoloShip", 3_651),
+            new("learner-05", "Talos Nova StarShip", 52_773)
+        ];
+        IReadOnlyDictionary<string, FleetAssignment> plan = CorpFleetPlanner.PlanCorpFleet(
+            "learner-01", corp, specs, colonizingNeeded: true, capturePilot: "learner-02", corpFunds: 15_000_000);
+        Assert.Equal(CorpFleetPlanner.RoleColonizer, plan["learner-02"].Role);
+        Assert.Equal("Galaxy StarShip", plan["learner-02"].Ship);
+        Assert.Equal(CorpFleetPlanner.RoleCapturer, plan["learner-05"].Role);
+        Assert.Equal("Soyuz Destroyer", plan["learner-05"].Ship);
+        Assert.Equal(CorpFleetPlanner.RoleEarner, plan["learner-03"].Role);
+
+        // Mid-swap (02 in its Galaxy, the Soyuz parked, the record still naming 02) and after it: the roles hold.
+        FleetMember[] parked = [.. corp.Where(member => member.Id != "learner-02"), new("learner-02", "MC Galaxy 02 Galaxy StarShip", 145_746)];
+        IReadOnlyDictionary<string, FleetAssignment> midSwap = CorpFleetPlanner.PlanCorpFleet(
+            "learner-01", parked, specs, colonizingNeeded: true, capturePilot: "learner-02", corpFunds: 15_000_000);
+        Assert.Equal(CorpFleetPlanner.RoleColonizer, midSwap["learner-02"].Role);
+        Assert.Equal(CorpFleetPlanner.RoleCapturer, midSwap["learner-05"].Role);
+        FleetMember[] done = [.. parked.Where(member => member.Id != "learner-05"), new("learner-05", "Meridian Interdictor Soyuz Destroyer", 52_773)];
+        IReadOnlyDictionary<string, FleetAssignment> after = CorpFleetPlanner.PlanCorpFleet(
+            "learner-01", done, specs, colonizingNeeded: true, capturePilot: "learner-05", corpFunds: 15_000_000);
+        Assert.Equal(CorpFleetPlanner.RoleColonizer, after["learner-02"].Role);
+        Assert.Equal(CorpFleetPlanner.RoleCapturer, after["learner-05"].Role);
+    }
+
+    [Fact]
+    public void ALowTreasuryNeverOrdersAMemberOutOfTheWarshipItFlies()
+    {
+        FleetMember[] corp =
+        [
+            new("learner-01", "Bofors Nova StarShip", 49_325),
+            new("learner-02", "Murene Galaxy StarShip", 145_746),
+            new("learner-03", "Martin Ind Colonial HoloShip", 9_883),
+            new("learner-05", "4 Dragons Ltd Soyuz Destroyer", 60_128)
+        ];
+        // 2026-11-30 04:30: the treasury had fallen to 1,704,887.
+        IReadOnlyDictionary<string, FleetAssignment> plan = CorpFleetPlanner.PlanCorpFleet(
+            "learner-01", corp, GameXWarships(), colonizingNeeded: false, capturePilot: "learner-05", corpFunds: 1_704_887);
+        Assert.Equal("Galaxy StarShip", plan["learner-02"].Ship);
+        Assert.Equal(CorpFleetPlanner.RoleDefender, plan["learner-02"].Role);
+        Assert.Equal("Nova StarShip", plan["learner-01"].Ship);
+        Assert.Equal(CorpFleetPlanner.RoleCapturer, plan["learner-05"].Role);
+        // No new warship is bought on it: an earner is not ordered into one.
+        Assert.Equal(CorpFleetPlanner.RoleEarner, plan["learner-03"].Role);
+
+        // Already moved into a HoloShip, with the Galaxy parked: it is ordered back into the Galaxy, which costs nothing.
+        FleetMember[] moved = [.. corp.Where(member => member.Id != "learner-02"), new("learner-02", "MC Colonial 02 Colonial HoloShip", 145_746)];
+        IReadOnlyDictionary<string, FleetAssignment> back = CorpFleetPlanner.PlanCorpFleet(
+            "learner-01", moved, GameXWarships(), colonizingNeeded: false, capturePilot: "learner-05", corpFunds: 1_704_887,
+            parkedHulls: ["Galaxy StarShip"]);
+        Assert.Equal("Galaxy StarShip", back["learner-02"].Ship);
+        Assert.Equal(CorpFleetPlanner.RoleDefender, back["learner-02"].Role);
+        IReadOnlyDictionary<string, FleetAssignment> none = CorpFleetPlanner.PlanCorpFleet(
+            "learner-01", moved, GameXWarships(), colonizingNeeded: false, capturePilot: "learner-05", corpFunds: 1_704_887);
+        Assert.Equal(CorpFleetPlanner.RoleEarner, none["learner-02"].Role); // none parked and none affordable
+    }
+
+    [Fact]
+    public void AnEscapePodIsOrderedAHullTheTreasuryCanPayFor()
+    {
+        List<ShipSpec> specs = GameXWarships();
+        specs.Add(new ShipSpec("Intrepid GunStar", 1_145_000, 100, 25_000, 4_000, 2, true, 1.9, 0));
+        FleetMember[] corp =
+        [
+            new("learner-01", "Bofors Nova StarShip", 49_325),
+            new("learner-03", "Markham Space Tech *** Escape Pod ***", 9_745, Commissioned: false)
+        ];
+        IReadOnlyDictionary<string, FleetAssignment> poor = CorpFleetPlanner.PlanCorpFleet(
+            "learner-01", corp, specs, colonizingNeeded: false, capturePilot: null, corpFunds: 1_116_113);
+        Assert.Equal("Constellation StarShip", poor["learner-03"].Ship); // 151,000, not the 1,145,000 Intrepid
+        IReadOnlyDictionary<string, FleetAssignment> rich = CorpFleetPlanner.PlanCorpFleet(
+            "learner-01", corp, specs, colonizingNeeded: false, capturePilot: null, corpFunds: 12_000_000);
+        Assert.Equal("Intrepid GunStar", rich["learner-03"].Ship);
+    }
+
+    [Fact]
+    public void ASoyuzPilotWithoutAClearlyStrongerWarshipKeepsTheSoyuz()
+    {
+        FleetMember[] corp =
+        [
+            new("learner-01", "Bofors Nova StarShip", 49_325),
+            new("learner-02", "4 Dragons Ltd Soyuz Destroyer", 60_000), // a Nova at best: no stronger than the Soyuz
+            new("learner-05", "Talos Nova StarShip", 52_773)
+        ];
+        IReadOnlyDictionary<string, FleetAssignment> plan = CorpFleetPlanner.PlanCorpFleet(
+            "learner-01", corp, GameXWarships(), colonizingNeeded: false, capturePilot: "learner-02", corpFunds: 15_000_000);
+        Assert.Equal(CorpFleetPlanner.RoleCapturer, plan["learner-02"].Role);
+        Assert.Equal(CorpFleetPlanner.RoleDefender, plan["learner-05"].Role);
+    }
+
+    [Fact]
+    public void TheMemberAlreadyFlyingTheWarshipKeepsTheDefenderRole()
+    {
+        // learner-03 already flies the Galaxy; learner-02 has more experience but would need a new ship.
+        FleetMember[] corp = [.. Corp.Where(member => member.Id != "learner-03"), new("learner-03", "Bofors Galaxy StarShip", 101_000)];
+        IReadOnlyDictionary<string, FleetAssignment> plan = CorpFleetPlanner.PlanCorpFleet(
+            "learner-01", corp, WithPageTwo(), colonizingNeeded: false, capturePilot: "learner-04", corpFunds: 35_000_000);
+
+        Assert.Equal(CorpFleetPlanner.RoleDefender, plan["learner-03"].Role);
+        Assert.Equal(CorpFleetPlanner.RoleEarner, plan["learner-02"].Role);
     }
 
     [Fact]
@@ -114,7 +234,7 @@ public sealed class CorpFleetPlannerTests
 
         Assert.Equal(new FleetAssignment(CorpFleetPlanner.RoleOps, null, plan["learner-01"].Reason), plan["learner-01"]);
         Assert.Equal(CorpFleetPlanner.RoleEarner, plan["learner-02"].Role);
-        Assert.Equal("Colonial HoloShip", plan["learner-02"].Ship);
+        Assert.Equal("Enterprise StarShip", plan["learner-02"].Ship);
         Assert.DoesNotContain(plan.Values, assignment => assignment.Role == CorpFleetPlanner.RoleDefender);
     }
 
@@ -160,8 +280,9 @@ public sealed class CorpFleetPlannerTests
 
         Assert.Equal("Defiant FlagShip", plan["learner-01"].Ship);
         Assert.Equal((CorpFleetPlanner.RoleDefender, "Galaxy StarShip"), (plan["learner-02"].Role, plan["learner-02"].Ship));
-        Assert.Equal((CorpFleetPlanner.RoleEarner, "Colonial HoloShip"), (plan["learner-03"].Role, plan["learner-03"].Ship));
-        Assert.Equal("Colonial HoloShip", plan["learner-05"].Ship);
+        // Members in HoloShips are ordered into the armed Enterprise.
+        Assert.Equal((CorpFleetPlanner.RoleEarner, "Enterprise StarShip"), (plan["learner-03"].Role, plan["learner-03"].Ship));
+        Assert.Equal("Enterprise StarShip", plan["learner-05"].Ship);
     }
 
     [Fact]
@@ -186,8 +307,12 @@ public sealed class CorpFleetPlannerTests
         Assert.Equal([breen], posted);
         Assert.False(posted[0].Buyable);
 
-        // More holds than the HoloShip, but it cannot be bought: the earner is still ordered into the HoloShip.
-        Assert.Equal("Colonial HoloShip", CorpFleetPlanner.BestTradeHull(10_000, [.. FirstPage(), breen])?.Name);
+        // More holds than any StarDock hull, but it cannot be bought: the earner is still ordered into the armed Enterprise.
+        Assert.Equal("Enterprise StarShip", CorpFleetPlanner.BestTradeHull(10_000, [.. FirstPage(), breen])?.Name);
+        // Not commissioned: the Federation will not sell it the Enterprise (03, 2026-11-30 06:00).
+        Assert.Equal("Constellation StarShip", CorpFleetPlanner.BestTradeHull(10_000, FirstPage(), commissioned: false)?.Name);
+        // Below the Enterprise's experience the armed choice is the Constellation (30,000 fighters).
+        Assert.Equal("Constellation StarShip", CorpFleetPlanner.BestTradeHull(1_000, FirstPage())?.Name);
 
         // Posts from before the odds were shared still read, as catalog hulls with 1:1 defence.
         ShipSpec old = Assert.Single(CorpFleetPlanner.ParseSpecPost("Nova StarShip;1326000;180;75000;6000;4;1;2.6;0"));
@@ -210,7 +335,11 @@ public sealed class CorpFleetPlannerTests
     [Fact]
     public void NamesNewCorpShipsWithinTheGamesLimit()
     {
-        Assert.Equal("Meridian Colonial", AutonomousTestWorker.FleetShipName("Colonial HoloShip"));
-        Assert.Equal("Meridian Defiant", AutonomousTestWorker.FleetShipName("Defiant FlagShip"));
+        Assert.Equal("MC Colonial 04", AutonomousTestWorker.FleetShipName("Colonial HoloShip", "learner-e109e0-04"));
+        Assert.Equal("MC Defiant 01", AutonomousTestWorker.FleetShipName("Defiant FlagShip", "learner-e109e0-01"));
+        // Each member's Nova gets its own name, within the 15 characters a ship list shows.
+        Assert.NotEqual(AutonomousTestWorker.FleetShipName("Nova StarShip", "learner-e109e0-03"),
+            AutonomousTestWorker.FleetShipName("Nova StarShip", "learner-e109e0-05"));
+        Assert.True(AutonomousTestWorker.FleetShipName("Interdictor Cruiser", "learner-e109e0-05").Length <= 15);
     }
 }

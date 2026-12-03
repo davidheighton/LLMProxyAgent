@@ -74,6 +74,7 @@ public partial class MainWindow
                     runDockShopperScript: RunMtcRpcScriptAsync,
                     isDockShopperRunning: IsStarDockShopperRunningAsync,
                     isMassColoniseRunning: IsMassColoniseRunningAsync,
+                    isMassUpgradeRunning: IsMassUpgradeRunningAsync,
                     stopScriptByName: name => StopMtcRpcScriptAsync(null, name),
                     getRecentServerLines: GetRecentAgentServerLines,
                     getCurrentScriptInputPrompt: _gameAgent.GetCurrentScriptInputPrompt,
@@ -683,6 +684,15 @@ public partial class MainWindow
                 StringComparison.OrdinalIgnoreCase));
     }
 
+    private async Task<bool> IsMassUpgradeRunningAsync()
+    {
+        IReadOnlyList<GameAgentRunningScriptSnapshot> scripts = await ListMtcRpcScriptsAsync()
+            .ConfigureAwait(false);
+        return scripts.Any(script =>
+            script.Name.StartsWith("2-massupgrade", StringComparison.OrdinalIgnoreCase) ||
+            script.Reference.Replace('\\', '/').EndsWith("trading-cashing/2-massupgrade-agent.ts", StringComparison.OrdinalIgnoreCase));
+    }
+
     private async Task<bool> IsStarDockShopperRunningAsync()
     {
         IReadOnlyList<GameAgentRunningScriptSnapshot> scripts = await ListMtcRpcScriptsAsync()
@@ -695,11 +705,16 @@ public partial class MainWindow
                 StringComparison.OrdinalIgnoreCase));
     }
 
+    private static readonly TimeSpan CimCompletionTimeout = TimeSpan.FromMinutes(8);
+
     private async Task WaitForCimCompletionAsync(
         DateTimeOffset submittedAt,
         CancellationToken cancellationToken)
     {
-        DateTimeOffset deadline = DateTimeOffset.UtcNow.AddMinutes(3);
+        // A full port and warp download of a 30,000-sector game takes just over three minutes (observed 2026-12-01: 3m07s,
+        // 3m06s and 3m07s), so a three-minute wait failed every run, left the data "stale", and the CEO downloaded again
+        // at its next chance. Eight minutes leaves room for the map to grow.
+        DateTimeOffset deadline = DateTimeOffset.UtcNow + CimCompletionTimeout;
         while (DateTimeOffset.UtcNow < deadline)
         {
             IReadOnlyList<GameAgentEvent> recentEvents = _gameAgent.GetRecentEvents(700);

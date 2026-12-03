@@ -2362,6 +2362,997 @@ public sealed class AutonomousTestWorkerTests
     }
 
     [Fact]
+    public void RecognizesACommandPromptThatOnlyAgedWhileDeciding()
+    {
+        GameSituationReport fresh = CreateMovementEligibleSituation() with
+        {
+            CurrentPrompt = "Command",
+            CurrentPromptObservedAt = DateTimeOffset.UtcNow
+        };
+        Assert.False(AutonomousTestWorker.IsAgedCommandPrompt(fresh));
+        Assert.True(AutonomousTestWorker.IsAgedCommandPrompt(fresh with
+        {
+            CurrentPromptObservedAt = DateTimeOffset.UtcNow.AddMinutes(-3)
+        }));
+        Assert.False(AutonomousTestWorker.IsAgedCommandPrompt(fresh with
+        {
+            CurrentPrompt = "PortTradeQuantity",
+            CurrentPromptObservedAt = DateTimeOffset.UtcNow.AddMinutes(-3)
+        }));
+    }
+
+    [Fact]
+    public void LearnsAHullThatCarriesOnlyTheDensityScanner()
+    {
+        // 03's Holo purchase in its Sydney Shuttle (2026-11-29 14:23).
+        string[] reply =
+        [
+            "Which would you like? (H/D/Quit) H",
+            "Sorry, your ship can only carry a Density Scanner.",
+            "You have 201,895 credits."
+        ];
+        Assert.True(AutonomousTestWorker.HoloRefusedForDensity(reply));
+        Assert.False(AutonomousTestWorker.HoloRefusedForDensity(["You now have a Holographic Scanner."]));
+        Assert.False(AutonomousTestWorker.IsDensityOnlyHull("Test Density Barge"));
+        AutonomousTestWorker.LearnDensityOnlyHull("Density Barge");
+        Assert.True(AutonomousTestWorker.IsDensityOnlyHull("Test Density Barge"));
+        Assert.False(AutonomousTestWorker.IsDensityOnlyHull("Colonial HoloShip"));
+    }
+
+    [Fact]
+    public void HandsAnEscortTheProfitsAboveTheWorkingCash()
+    {
+        // 04 at StarDock after its escort (2026-11-29 14:57).
+        Assert.Equal(1_478_389, AutonomousTestWorker.EscortHandoverAmount(1_778_389));
+        Assert.Equal(0, AutonomousTestWorker.EscortHandoverAmount(700_000)); // not worth a transfer
+        Assert.Equal(0, AutonomousTestWorker.EscortHandoverAmount(0));
+        Assert.False(AutonomousTestWorker.EscortHandoverReady(20688, 23005)); // snapshot still at the beacon
+        Assert.True(AutonomousTestWorker.EscortHandoverReady(23005, 23005));
+    }
+
+    [Fact]
+    public void ADistressShelterEndsOnlyWhenHelpComesOrTheAlienLeaves()
+    {
+        string[] release = AutonomousTestWorker.DistressShelterRelease("VORTEXCLIMB", "Grand Merchant Rospor");
+        // 04's port shelter in 17221 (2026-11-29 16:16:32): far-off fighter reports must not end it.
+        Assert.False(AutonomousTestWorker.DistressShelterReleased(
+            [
+                "Species 8472 Iinn'Sss'K Ssss'Sss destroyed 1 of your fighters in sector 18642",
+                "Borg 10 of SubJunction  18 destroyed 1 of your fighters in sector 15536",
+                "Vorathion warps out of the sector."
+            ],
+            release));
+        Assert.True(AutonomousTestWorker.DistressShelterReleased(["Grand Merchant Rospor warps out of the sector."], release));
+        Assert.True(AutonomousTestWorker.DistressShelterReleased(["VORTEXCLIMB warps into the sector."], release));
+    }
+
+    [Fact]
+    public void TheHunterDrawsOnlyItsRefillFromTheTreasury()
+    {
+        // 02's errand at 16:54 (2026-11-29): 122,835 of 128,000 fighters, 146,386 credits aboard.
+        Assert.Equal(1_186_614, AutonomousTestWorker.HunterTreasuryDraw(122_835, 146_386));
+        Assert.Equal(0, AutonomousTestWorker.HunterTreasuryDraw(128_000, 200_000)); // full, with working cash
+        Assert.Equal(15_000_000, AutonomousTestWorker.HunterTreasuryDraw(0, 0)); // one errand's cap
+    }
+
+    [Fact]
+    public void ACorpEarnerStartsWorldTradeWhereverItIs()
+    {
+        Assert.True(AutonomousTestWorker.WorldTradeStartsHere(23005, 23005, corpEarner: false)); // StarDock, solo
+        Assert.False(AutonomousTestWorker.WorldTradeStartsHere(8205, 23005, corpEarner: false));
+        Assert.True(AutonomousTestWorker.WorldTradeStartsHere(8205, 23005, corpEarner: true)); // 03 after the restart
+        Assert.True(AutonomousTestWorker.WorldTradeStartsHere(8205, null, corpEarner: true));
+        Assert.False(AutonomousTestWorker.WorldTradeStartsHere(3, 23005, corpEarner: true)); // not in sectors 1-10
+    }
+
+    [Fact]
+    public void AnArmedShipTravelsWithoutStrippingForAnEscort()
+    {
+        Assert.False(AutonomousTestWorker.EscortWorthStripping(502)); // 03's fresh spare, 2026-11-29 19:43
+        Assert.True(AutonomousTestWorker.EscortWorthStripping(0));
+        Assert.True(AutonomousTestWorker.EscortWorthStripping(null));
+    }
+
+    [Fact]
+    public void AScannerlessShipTakesAnUnexploredHopAfterRepeatedRefusals()
+    {
+        (int Sector, int Refusals) block = default;
+        for (int refusal = 1; refusal < AutonomousTestWorker.ScannerlessRefusalsBeforeHop; refusal++)
+        {
+            Assert.False(AutonomousTestWorker.ScannerlessBlockGivesWay(ref block, 20290));
+        }
+        Assert.True(AutonomousTestWorker.ScannerlessBlockGivesWay(ref block, 20290));
+        Assert.False(AutonomousTestWorker.ScannerlessBlockGivesWay(ref block, 20290)); // counting starts over
+        Assert.False(AutonomousTestWorker.ScannerlessBlockGivesWay(ref block, 3200));
+    }
+
+    [Fact]
+    public void AMemberRebornInAShuttleTradesItInAndRefillsItsBank()
+    {
+        Assert.True(AutonomousTestWorker.TradesInForOrder("Bofors Sydney Shuttle"));
+        Assert.True(AutonomousTestWorker.TradesInForOrder("Markham Space Tech *** Escape Pod ***")); // traded in at StarDock
+        Assert.False(AutonomousTestWorker.TradesInForOrder("Talos Nova StarShip")); // a real hull is kept as a corp ship
+        Assert.False(AutonomousTestWorker.TradesInForOrder(null));
+        // Savings spent on the new ship: a trip to StarDock once there is enough to refill the 500,000 account.
+        Assert.True(AutonomousTestWorker.BankRefillDue(0, 900_000, 500_000));
+        Assert.False(AutonomousTestWorker.BankRefillDue(0, 600_000, 500_000)); // not enough yet
+        Assert.False(AutonomousTestWorker.BankRefillDue(500_000, 3_000_000, 500_000)); // already full
+        Assert.False(AutonomousTestWorker.BankRefillDue(null, 3_000_000, 500_000)); // balance unknown
+    }
+
+    [Fact]
+    public void AFreshSwapWaitsForTheSnapshotToShowTheNewShip()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        GameSnapshot lagging = new(3356, 300_000, 0, new Ship("XenonVark", string.Empty, "Sverdlov Sydney Shuttle", 0, 10, now), now);
+        (string, DateTimeOffset) swap = ("MC Spare 4", now.AddSeconds(-10));
+        Assert.True(AutonomousTestWorker.SwapSnapshotLagging(lagging, swap, now));
+        Assert.False(AutonomousTestWorker.SwapSnapshotLagging(lagging with { Ship = lagging.Ship! with { Name = "MC Spare 4" } }, swap, now));
+        Assert.False(AutonomousTestWorker.SwapSnapshotLagging(lagging, swap, now.AddMinutes(3))); // never longer than two minutes
+        Assert.False(AutonomousTestWorker.SwapSnapshotLagging(lagging, null, now));
+    }
+
+    [Fact]
+    public void AWorldTradingEarnerStopsToSendProfitsHomeWhenASpareIsReady()
+    {
+        Assert.True(AutonomousTestWorker.WorldTradeSendsProfitsHome(9_284_027, AutonomousTestWorker.RoleEarner, spareReadyAtHome: true));
+        Assert.False(AutonomousTestWorker.WorldTradeSendsProfitsHome(9_284_027, AutonomousTestWorker.RoleEarner, spareReadyAtHome: false));
+        Assert.False(AutonomousTestWorker.WorldTradeSendsProfitsHome(2_000_000, AutonomousTestWorker.RoleEarner, spareReadyAtHome: true));
+        Assert.False(AutonomousTestWorker.WorldTradeSendsProfitsHome(9_284_027, AutonomousTestWorker.RoleOps, spareReadyAtHome: true));
+    }
+
+    [Fact]
+    public void ADockedAlienLiftingOffOrOutgunningHalfOurFleetIsLeft()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        ObservedGameText[] lines = [new(now.AddSeconds(-5), "a Klingon ship lifts off from Drea-Orth Alpha.")];
+        Assert.True(AutonomousTestWorker.AlienLiftedOffSince(lines, now.AddSeconds(-30), now));
+        Assert.False(AutonomousTestWorker.AlienLiftedOffSince(lines, now.AddSeconds(-1), now)); // already redisplayed
+        Assert.False(AutonomousTestWorker.AlienLiftedOffSince([new(now, "VORTEXCLIMB lifts off from Terra.")], now.AddSeconds(-30), now));
+        // The Soyuz beside Tan'lok's Vor'Cha (2026-11-30 00:14): not a hunt at 1.3x, more than half our fleet.
+        Assert.True(AutonomousTestWorker.ShouldLeaveBeforeItFires(125_167, 93_320, huntable: false));
+        Assert.False(AutonomousTestWorker.ShouldLeaveBeforeItFires(125_167, 93_320, huntable: true));
+        Assert.False(AutonomousTestWorker.ShouldLeaveBeforeItFires(125_167, 40_000, huntable: false));
+    }
+
+    [Fact]
+    public void TheCeoHuntsOnlySmallUndiscoveredPrey()
+    {
+        // The CEO's Nova with 75,000 fighters.
+        Assert.True(AutonomousTestWorker.CeoHuntsSmallPrey(5_000, 75_000, 1.1, undiscoveredHull: true));
+        Assert.False(AutonomousTestWorker.CeoHuntsSmallPrey(5_000, 75_000, 1.1, undiscoveredHull: false)); // stats already known
+        Assert.False(AutonomousTestWorker.CeoHuntsSmallPrey(14_094, 75_000, 2.19, undiscoveredHull: true)); // the 2026-11-28 Defiant Escort
+        Assert.False(AutonomousTestWorker.CeoHuntsSmallPrey(0, 75_000, 1.1, undiscoveredHull: true)); // strength unknown
+    }
+
+    [Fact]
+    public void AHandOffStopsWhenTheCeoOrdersTheOldShipBack()
+    {
+        Assert.True(AutonomousTestWorker.HandOffOrderReversed("Boarded", "Colonial HoloShip", "Galaxy StarShip", "Galaxy StarShip"));
+        Assert.False(AutonomousTestWorker.HandOffOrderReversed("Boarded", "Colonial HoloShip", "Galaxy StarShip", "Colonial HoloShip"));
+        Assert.False(AutonomousTestWorker.HandOffOrderReversed("Done", "Colonial HoloShip", "Galaxy StarShip", "Galaxy StarShip"));
+    }
+
+    [Fact]
+    public void TenMinutesWithoutARouteRelaxesTheAvoidList()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        Assert.True(AutonomousTestWorker.NoRouteRelaxes(now.AddMinutes(-90), now)); // the Soyuz in 2072
+        Assert.False(AutonomousTestWorker.NoRouteRelaxes(now.AddMinutes(-3), now));
+    }
+
+    [Fact]
+    public void AnIdleTradeSpareDonatesItsFightersOnlyOnceNoEarnerNeedsSwaps()
+    {
+        (string, int, int, string, int)[] yard = [("MC Lander 2", 20_784, 0, "Enterprise StarShip", 54_997)];
+        Assert.Null(AutonomousTestWorker.ParkedFighterDonor(yard, 20_784)); // kept armed for a swap
+        Assert.Equal("MC Lander 2", AutonomousTestWorker.ParkedFighterDonor(yard, 20_784, sparesIdle: true)?.Name); // 2026-12-01
+        Assert.True(AutonomousTestWorker.TraderWantsSpareFighters(16_389, 75_000)); // 04's Nova at 07:58
+        Assert.False(AutonomousTestWorker.TraderWantsSpareFighters(55_000, 75_000));
+    }
+
+    [Fact]
+    public void AnOrderedHullParkedElsewhereIsReachedInPersonWhenFightersAreAboard()
+    {
+        Assert.True(AutonomousTestWorker.HandOffCarriesFighters(parkedElsewhere: true, carriedFighters: 54_997)); // 04, 07:01
+        Assert.False(AutonomousTestWorker.HandOffCarriesFighters(parkedElsewhere: true, carriedFighters: 300)); // a pod beams
+        Assert.False(AutonomousTestWorker.HandOffCarriesFighters(parkedElsewhere: false, carriedFighters: 54_997)); // same sector
+    }
+
+    [Fact]
+    public void AMemberHoldingOnDutyHoldsAtHome()
+    {
+        Assert.True(AutonomousTestWorker.DutyHoldGoesHome(23_005, 20_784, movementEnabled: true, travelling: false)); // Galaxy at StarDock
+        Assert.False(AutonomousTestWorker.DutyHoldGoesHome(20_784, 20_784, movementEnabled: true, travelling: false)); // home
+        Assert.False(AutonomousTestWorker.DutyHoldGoesHome(23_005, 20_784, movementEnabled: true, travelling: true));
+    }
+
+    [Fact]
+    public void ACommandPromptLeftForMinutesGetsALivenessKick()
+    {
+        Assert.True(AutonomousTestWorker.NeedsLivenessKick(TimeSpan.FromMinutes(8), TimeSpan.MaxValue)); // the Soyuz, 08:16-08:24
+        Assert.False(AutonomousTestWorker.NeedsLivenessKick(TimeSpan.FromSeconds(40), TimeSpan.MaxValue)); // a busy cycle
+        Assert.False(AutonomousTestWorker.NeedsLivenessKick(TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(30))); // just kicked
+        Assert.False(AutonomousTestWorker.NeedsLivenessKick(TimeSpan.MaxValue, TimeSpan.MaxValue)); // no prompt time known
+    }
+
+    [Fact]
+    public void FighterReportsDoNotRestartAStalledPromptsClock()
+    {
+        DateTimeOffset since = DateTimeOffset.Parse("2026-12-01T07:02:36Z");
+        (DateTimeOffset, string)[] reportsOnly =
+        [
+            (since.AddSeconds(30), "Computer command [TL=00:00:00]:[23035] (?=Help)? "),
+            (since.AddSeconds(30), "Deployed Fighters Report Sector 28969: Dominion Koret'klan's Cargo Vessel entered sector."),
+            (since.AddSeconds(31), "Dominion Koret'klan destroyed 1 of your fighters in sector 28969"),
+        ];
+        Assert.True(AutonomousTestWorker.OnlyBroadcastsSince(reportsOnly, since)); // 03, 07:03: still stalled
+        (DateTimeOffset, string)[] scriptActed = [.. reportsOnly, (since.AddSeconds(40), "Commerce report for Opaka II: 12:03:14 AM")];
+        Assert.False(AutonomousTestWorker.OnlyBroadcastsSince(scriptActed, since)); // World Trade did something: restart
+    }
+
+    [Theory]
+    [InlineData(null, false)]       // solo play keeps its Pilot
+    [InlineData("earner", false)]   // earners keep theirs
+    [InlineData("ops", true)]       // the CEO's routines run its work
+    [InlineData("colonizer", true)]
+    [InlineData("defender", true)]
+    [InlineData("capturer", true)]
+    public void OnlyRoutineDrivenCorpRolesHoldWithoutAskingThePilot(string? role, bool holds) =>
+        Assert.Equal(holds, AutonomousTestWorker.PilotIdleForCorpRole(role));
+
+    [Fact]
+    public void StrikeShipsKeepTheirHoldsForFuel()
+    {
+        Assert.False(AutonomousTestWorker.PortTradesAllowed("capturer", fliesSoyuz: true, strikeDefender: false)); // 05, 05:27
+        Assert.False(AutonomousTestWorker.PortTradesAllowed("colonizer", fliesSoyuz: false, strikeDefender: true)); // the Galaxy
+        Assert.True(AutonomousTestWorker.PortTradesAllowed("colonizer", fliesSoyuz: false, strikeDefender: false));
+        Assert.True(AutonomousTestWorker.PortTradesAllowed("earner", fliesSoyuz: false, strikeDefender: false));
+    }
+
+    [Fact]
+    public void AnUnshieldedShipReArmsBeforeFetchingStrikeFuel()
+    {
+        Assert.True(AutonomousTestWorker.ReArmsBeforeStrikeFuel(0, 5_219_388)); // the Soyuz at StarDock, 05:19
+        Assert.False(AutonomousTestWorker.ReArmsBeforeStrikeFuel(8_000, 5_219_388)); // shielded: fetch the fuel
+        Assert.False(AutonomousTestWorker.ReArmsBeforeStrikeFuel(0, 10_000)); // nothing to re-arm with
+    }
+
+    [Fact]
+    public void AnEarnerWithATransWarpHullFliesItsProfitsHomeItself()
+    {
+        Assert.False(AutonomousTestWorker.SpareSwapApplies(spareReady: true, hullTransWarps: true)); // 03 Enterprise, 17:08
+        Assert.True(AutonomousTestWorker.SpareSwapApplies(spareReady: true, hullTransWarps: false)); // a HoloShip swaps
+        Assert.False(AutonomousTestWorker.SpareSwapApplies(spareReady: false, hullTransWarps: false));
+    }
+
+    [Fact]
+    public void AReplayedFuelFailureDoesNotPauseStrikesAgain()
+    {
+        DateTimeOffset posted = DateTimeOffset.Parse("2026-11-30T14:13:55Z");
+        DateTimeOffset ends = AutonomousTestWorker.StrikeFuelPauseEnds(default, posted);
+        Assert.Equal(posted.AddMinutes(15), ends);
+        Assert.True(ends < DateTimeOffset.Parse("2026-11-30T16:31:18Z")); // replayed at the 16:31 restart: no pause
+        Assert.Equal(ends, AutonomousTestWorker.StrikeFuelPauseEnds(ends, posted.AddMinutes(-60))); // an older post never shortens it
+    }
+
+    [Fact]
+    public void AFullBankAccountTeachesItsMaximum()
+    {
+        Assert.Equal(500_000, AutonomousTestWorker.LearnedBankMaximum(null, 0, 500_000)); // 03 at 16:34
+        Assert.Null(AutonomousTestWorker.LearnedBankMaximum(null, 250_000, 500_000)); // it took the money
+        Assert.Equal(900_000, AutonomousTestWorker.LearnedBankMaximum(900_000, 0, null)); // balance unread
+    }
+
+    [Fact]
+    public void ADeadEndsOnlyExitStaysOpenForItsWindow()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        Assert.True(AutonomousTestWorker.DeadEndExitAllowed(29_592, now.AddMinutes(5), 29_592, now)); // 2072's only exit
+        Assert.False(AutonomousTestWorker.DeadEndExitAllowed(29_592, now.AddMinutes(5), 14_743, now)); // any other hop
+        Assert.False(AutonomousTestWorker.DeadEndExitAllowed(29_592, now.AddMinutes(-1), 29_592, now)); // window over
+    }
+
+    [Fact]
+    public void TheHunterSpendsWhatItCarriesBeforeDrawingMore()
+    {
+        Assert.False(AutonomousTestWorker.HunterNeedsTreasuryFunds(1_533_835)); // the Soyuz at 14:14, still carrying a draw
+        Assert.True(AutonomousTestWorker.HunterNeedsTreasuryFunds(147_878)); // spent down: fetch more
+    }
+
+    [Fact]
+    public void AnEarnerCarryingWellPastItsLineBanksBeforeTheCooldownEnds()
+    {
+        Assert.True(AutonomousTestWorker.TreasuryDepositDue(5_960_804, 3_000_000, cooldownOver: false)); // 03 at 10:50
+        Assert.False(AutonomousTestWorker.TreasuryDepositDue(4_000_000, 3_000_000, cooldownOver: false));
+        Assert.True(AutonomousTestWorker.TreasuryDepositDue(4_000_000, 3_000_000, cooldownOver: true));
+        Assert.False(AutonomousTestWorker.TreasuryDepositDue(2_000_000, 3_000_000, cooldownOver: true));
+    }
+
+    [Fact]
+    public void ACapturedHullIsInventoriedAndUsed()
+    {
+        var nova = new ShipSpec("Nova StarShip", 1_326_000, 180, 75_000, 6_000, 4, true, 2.6, 32_768, 1.8);
+        var nebula = new ShipSpec("Nebula StarShip", 1_000_000, 200, 25_000, 8_000, 3, false, 1.5, 0);
+        // 2026-12-02 01:04: Gold Hammer, a captured D'Kora Marauder, parked at home with no spec yet.
+        var parked = ("Gold Hammer", 20784, 0, "D'Kora Marauder", 2_086);
+        Assert.True(AutonomousTestWorker.NeedsInventory(parked, 20784, [nova, nebula]));
+        Assert.False(AutonomousTestWorker.NeedsInventory(("Kvertoo", 20784, 0, "Soyuz Destroyer", 15_000), 20784, [nova]));
+
+        ShipSpec marauder = AutonomousTestWorker.CapturedSpec("D'Kora Marauder", 250, 2_086, 0, 90_000, true, 3, 3.067);
+        Assert.Equal(90_000, marauder.MaxFighters);
+        Assert.Equal(ShipSpec.CapturedSource, marauder.Source);
+        Assert.False(AutonomousTestWorker.NeedsInventory(parked, 20784, [nova, nebula, marauder]));
+
+        // Parked and owned: a free trade hull for any experience; not owned: never ordered.
+        Assert.Same(marauder, CorpFleetPlanner.BestTradeHull(0, [nova, nebula, marauder], ownedParked: ["D'Kora Marauder"]));
+        Assert.NotSame(marauder, CorpFleetPlanner.BestTradeHull(0, [nova, nebula, marauder]));
+        Assert.Same(marauder, CorpFleetPlanner.BestWarship(0, [nova, nebula, marauder], 0, ownedParked: ["D'Kora Marauder"]));
+    }
+
+    [Fact]
+    public void AShieldlessHullIsNotWorn()
+    {
+        Assert.False(AutonomousTestWorker.WornShip(32_000, 0, 0)); // Gold Hammer: the Marauder carries no shields
+        Assert.True(AutonomousTestWorker.WornShip(32_000, 50, 8_000)); // a Nebula down to 50 shields
+        Assert.True(AutonomousTestWorker.WornShip(40, 0, 0)); // no fighters is worn whatever the hull
+        Assert.True(AutonomousTestWorker.WornShip(5_000, 100, null)); // hull unknown: as before
+    }
+
+    [Fact]
+    public void ACapturedHullOrderIsBoardedNeverBought()
+    {
+        var marauder = new ShipSpec("D'Kora Marauder", 0, 235, 89_999, 0, 3, false, 1.0, 0, 1.0, ShipSpec.CapturedSource);
+        var nebula = new ShipSpec("Nebula StarShip", 1_000_000, 200, 25_000, 8_000, 3, false, 1.5, 0);
+        Assert.True(AutonomousTestWorker.CapturedOrder("D'Kora Marauder", [marauder, nebula]));
+        Assert.False(AutonomousTestWorker.CapturedOrder("Nebula StarShip", [marauder, nebula]));
+    }
+
+    [Fact]
+    public void OneParkedCapturedHullGoesToOnePilot()
+    {
+        var specs = new List<ShipSpec>();
+        for (int i = 0; i < 18; i++)
+        {
+            specs.Add(new ShipSpec($"Hull {i}", 100_000 + i, 50 + i, 1_000, 100, 4, false, 1.0, 0));
+        }
+        specs.Add(new ShipSpec("D'Kora Marauder", 0, 400, 90_000, 0, 3, false, 3.0, 0, 3.0, ShipSpec.CapturedSource));
+        FleetMember[] members = [new("ceo", "Hull 1", 1_000), new("e1", "Hull 2", 1_000), new("e2", "Hull 3", 1_000)];
+        var plan = CorpFleetPlanner.PlanCorpFleet("ceo", members, specs, false, null, 1_000_000, ["D'Kora Marauder"]);
+        Assert.Equal(1, plan.Values.Count(order => order.Ship == "D'Kora Marauder"));
+    }
+
+    [Fact]
+    public void AnOwnersPersonalShuttlesAreFoundInTheSectorDisplay()
+    {
+        // The home sector display, 2026-12-02 04:35.
+        string[] display =
+        [
+            "Ships   : MC Lander 2 [Owned by] Meridian Collective [1], w/ 0 ftrs,",
+            "(4 Dragons Ltd Enterprise StarShip)",
+            "XenonVark [Owned by] XenonVark, w/ 0 ftrs,",
+            "(AldenShrike Sydney Shuttle)",
+            "MC Sydney 03 [Owned by] TRADERX, w/ 250 ftrs,",
+            "(Bofors Sydney Shuttle)",
+            "MC Sydney 03 [Owned by] TRADERX, w/ 250 ftrs,",
+            "(Mainstay Ltd Sydney Shuttle)",
+            "MC Nebula 04 [Owned by] Meridian Collective [1], w/ 0 ftrs,",
+            "(Dzerhinsky Nebula StarShip)",
+        ];
+        var mine = AutonomousTestWorker.PersonalShuttlesHere(display, "TRADERX");
+        Assert.Equal(2, mine.Count);
+        Assert.Equal("MC Sydney 03", mine[0].Name);
+        Assert.Single(AutonomousTestWorker.PersonalShuttlesHere(display, "XenonVark"));
+        Assert.Empty(AutonomousTestWorker.PersonalShuttlesHere(display, "Meridian Collective")); // corp ships are the CEO's
+    }
+
+    [Fact]
+    public void ACapturedHullTakesATransWarpDrive()
+    {
+        var marauder = new ShipSpec("D'Kora Marauder", 0, 235, 89_999, 0, 3, false, 1.0, 0, 1.0, ShipSpec.CapturedSource);
+        Assert.True(AutonomousTestWorker.CapturedHullTakesDrive(marauder)); // Gold Hammer, 2026-12-02
+        Assert.False(AutonomousTestWorker.CapturedHullTakesDrive(marauder with { TransWarp = true })); // already fitted
+        Assert.False(AutonomousTestWorker.CapturedHullTakesDrive(new ShipSpec("Nebula StarShip", 1_770_000, 200, 100_000, 8_000, 5, true, 2.9, 0)));
+    }
+
+    [Fact]
+    public void APersonalShuttleIsPickedByItsTransporterNumber()
+    {
+        string[] scan =
+        [
+            "    3 20784 MC Cargo 01     Corp       8T     500    0  Cargo Vessel",
+            "   21 20784 MC Sydney 03    Corp      250     500    0  Sydney Shuttle", // already made corporate
+            "   22 20784 MC Sydney 03              250     500    0  Sydney Shuttle",
+            "   10  3356 XenonVark                 248       0   16  Sydney Shuttle",
+        ];
+        Assert.Equal("22", AutonomousTestWorker.PersonalRowNumber(scan, 20784, "MC Sydney 03"));
+        Assert.Null(AutonomousTestWorker.PersonalRowNumber(scan, 20784, "XenonVark")); // not at home
+        Assert.Null(AutonomousTestWorker.PersonalRowNumber(scan, 20784, "MC Cargo 01")); // a corp ship
+    }
+
+    [Fact]
+    public void TheDefenderNeedsAFreshScanBeforeCallingOffAStrike()
+    {
+        DateTimeOffset arrived = DateTimeOffset.Parse("2026-12-02T05:09:08Z");
+        DateTimeOffset now = arrived.AddSeconds(11);
+        Assert.True(AutonomousTestWorker.StrikeArrivalUnconfirmed(18543, arrived.AddSeconds(-20), 24732, arrived, now)); // stale scan
+        Assert.False(AutonomousTestWorker.StrikeArrivalUnconfirmed(24732, arrived.AddSeconds(2), 24732, arrived, now)); // fresh, empty
+        Assert.False(AutonomousTestWorker.StrikeArrivalUnconfirmed(18543, arrived, 24732, arrived, arrived.AddSeconds(31))); // gave up
+    }
+
+    [Fact]
+    public void TheCapturePilotMovesIntoTheStrongerSoyuz()
+    {
+        var parked = new[]
+        {
+            ("Meridian Interd", 4477, 2, "Soyuz Destroyer", 103_000),
+            ("MC Lander 2", 20784, 0, "Enterprise StarShip", 0),
+        };
+        Assert.Equal(4477, AutonomousTestWorker.StrongerParkedSoyuz(parked, 29_646, 20)?.Sector); // 04:42
+        Assert.Null(AutonomousTestWorker.StrongerParkedSoyuz(parked, 90_000, 20)); // ours is about as strong
+        Assert.Null(AutonomousTestWorker.StrongerParkedSoyuz(parked, 29_646, 1)); // out of transporter range
+    }
+
+    [Fact]
+    public void ASpareSoyuzGivesItsFightersToTheFlownOne()
+    {
+        var parked = new[] { ("MC Soyuz R1", 20784, 0, "Soyuz Destroyer", 29_000) };
+        Assert.Null(AutonomousTestWorker.ParkedFighterDonor(parked, 20784)); // the corp's only Soyuz is never stripped
+        Assert.Equal("MC Soyuz R1", AutonomousTestWorker.ParkedFighterDonor(parked, 20784, flyingSoyuz: true)?.Name);
+    }
+
+    [Fact]
+    public void ASoloSizedStrikeTargetIsHuntedNotAbandoned()
+    {
+        // 01:15: Fenpor's Dreadnaught, 27,245 fighters, beside the Soyuz's 57,256: no two-ship plan, but a solo hunt.
+        Assert.Null(CorpStrike.Plan(27_245, 57_256, 120_000, (1.2, true), 2_000));
+        Assert.True(AutonomousTestWorker.HuntOddsAcceptable(57_256, 27_245, (1.2, true)));
+        Assert.False(AutonomousTestWorker.HuntOddsAcceptable(57_256, 90_000, (1.2, true))); // a big one stays a call-off
+    }
+
+    [Fact]
+    public void AKilledStrikeTargetEndsTheStrike()
+    {
+        Assert.True(AutonomousTestWorker.StrikeTargetFinished("the enemy ship was destroyed", "Pirate Gul'Traqul", "Infamous Pirate Gul'Traqul"));
+        Assert.True(AutonomousTestWorker.StrikeTargetFinished("the ship was captured: ...", "Pirate Gul'Traqul", "Gul'Traqul"));
+        Assert.False(AutonomousTestWorker.StrikeTargetFinished("the enemy warped out", "Pirate Gul'Traqul", "Gul'Traqul"));
+        Assert.False(AutonomousTestWorker.StrikeTargetFinished("the enemy ship was destroyed", "Pirate Gul'Traqul", "Executive Merchant Lareb"));
+    }
+
+    [Fact]
+    public void TheErrandReturnsToTheSoyuzItLeft()
+    {
+        string[] scan =
+        [
+            "    2 20784 MC Lander 2     Corp        0      3T    0  Enterprise StarShip",
+            "    5  4477 Meridian Interd Corp      90T      8T    2  Soyuz Destroyer",
+            "    9 20784 Meridian Interd Corp      15T      8T    0  Soyuz Destroyer",
+        ];
+        Assert.Equal("5", AutonomousTestWorker.SoyuzRowNumberIn(scan, 4477));
+        Assert.Equal("9", AutonomousTestWorker.SoyuzRowNumberIn(scan, 20784));
+        Assert.Null(AutonomousTestWorker.SoyuzRowNumberIn(scan, 1));
+    }
+
+    [Fact]
+    public void AParkedSoyuzIsBoardedNotBoughtAgain()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        Assert.True(AutonomousTestWorker.ParkedSoyuzKnown(now.AddSeconds(-5), now)); // 22:42: trip to it under way
+        Assert.False(AutonomousTestWorker.ParkedSoyuzKnown(now.AddMinutes(-31), now));
+        Assert.False(AutonomousTestWorker.ParkedSoyuzKnown(null, now)); // none parked: buy
+    }
+
+    [Fact]
+    public void AFightsRemainingFightersBeatAStaleSnapshot()
+    {
+        DateTimeOffset at = DateTimeOffset.Parse("2026-12-01T21:48:50Z");
+        var snapshot = new GameSnapshot(20849, 0, 0, new Ship("Meridian Interdictor", "", "Soyuz Destroyer", 20849, 44_349, at), at);
+        ObservedGameText[] text =
+        [
+            new(at.AddSeconds(-30), "You lost 1,000 fighter(s), 50,000 remain."), // before the snapshot: ignored
+            new(at.AddSeconds(19), "You lost 21,806 fighter(s), 22,543 remain."),
+        ];
+        Assert.Equal(22_543, AutonomousTestWorker.FightersNow(snapshot, text));
+        Assert.Equal(44_349, AutonomousTestWorker.FightersNow(snapshot, [text[0]]));
+        // 21:49:57: Sereb's 21,584 at the hull's 1.2 rate was not a fight for 22,543.
+        Assert.False(AutonomousTestWorker.HuntOddsAcceptable(22_543, 21_584, (1.2, true)));
+    }
+
+    [Fact]
+    public void PooledFightersAreTakenBackWhenBoardingIsRefused()
+    {
+        string[] refused = ["Choose which ship to beam to (Q=Quit) 12",
+            "You are not commissioned by the Federation to captain this ship. Access denied!"];
+        Assert.True(AutonomousTestWorker.HandOffFightersStranded(true, refused));
+        Assert.False(AutonomousTestWorker.HandOffFightersStranded(true, ["Security code accepted, engaging transporter control."]));
+        Assert.False(AutonomousTestWorker.HandOffFightersStranded(false, refused));
+    }
+
+    [Fact]
+    public void ATooBigCallOffSizesTheNextGridStrike()
+    {
+        var sizing = AutonomousTestWorker.StrikeSizing(
+            "learner-e109e0-05|Breen Pova Xiimuch has 89,998 fighters: not a two-ship strike for us", "Interdictor Warship");
+        Assert.NotNull(sizing);
+        Assert.Equal(89_998, sizing!.Value.Fighters);
+        Assert.Equal(89_998, AutonomousTestWorker.GridTargetEstimate("Breen Pova Xiimuch", "Interdictor Warship",
+            [(sizing.Value.Text, sizing.Value.Fighters, DateTimeOffset.UtcNow)], DateTimeOffset.UtcNow));
+        Assert.Null(AutonomousTestWorker.StrikeSizing("learner-e109e0-05|Romulen T'Ltak is no longer next to 4725", "Battle Cruiser"));
+    }
+
+    [Fact]
+    public void AnOldCallOffDoesNotEndTheNextStrike()
+    {
+        DateTimeOffset second = DateTimeOffset.Parse("2026-12-01T21:38:42Z");
+        Assert.False(AutonomousTestWorker.CancelEndsStrike(DateTimeOffset.Parse("2026-12-01T21:38:33Z"), second));
+        Assert.True(AutonomousTestWorker.CancelEndsStrike(DateTimeOffset.Parse("2026-12-01T21:46:45Z"), second));
+    }
+
+    [Fact]
+    public void AnUnreadShipTypeKeepsTheLastKnownHull()
+    {
+        Assert.Equal("Talos Nova StarShip", AutonomousTestWorker.RememberedShipType(null, "Talos Nova StarShip"));
+        Assert.Equal("Escape Pod", AutonomousTestWorker.RememberedShipType("Escape Pod", "Talos Nova StarShip"));
+        Assert.Null(AutonomousTestWorker.RememberedShipType(" ", null));
+        // A known TransWarp hull with a spare ready banks from 3M (4.5M before the cooldown), not 6M.
+        Assert.False(AutonomousTestWorker.SpareSwapApplies(spareReady: true, hullTransWarps: true));
+        Assert.True(AutonomousTestWorker.TreasuryDepositDue(7_983_356, 3_000_000, cooldownOver: false));
+    }
+
+    [Fact]
+    public void AMovementPauseDoesNotBlockTheDestination()
+    {
+        Assert.False(AutonomousTestWorker.StopBlocksDestination("movement is disabled"));
+        Assert.True(AutonomousTestWorker.StopBlocksDestination("next hop 22937 has recorded hostile fighters or mines"));
+    }
+
+    [Fact]
+    public void TheDefenderGoesHomeAfterACalledOffStrike()
+    {
+        Assert.True(AutonomousTestWorker.DefenderGoesHome(6741, 6741, 20784)); // 20:19: left at the staging sector
+        Assert.False(AutonomousTestWorker.DefenderGoesHome(1, 6741, 20784)); // already moved on (to Sol to re-arm)
+        Assert.False(AutonomousTestWorker.DefenderGoesHome(20784, 20784, 20784)); // staged at home
+        Assert.False(AutonomousTestWorker.DefenderGoesHome(6741, 6741, null)); // no home known
+    }
+
+    [Fact]
+    public void AGridTargetIsSizedFromTheCorpsSightings()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var seen = new List<(string Text, int Fighters, DateTimeOffset At)>
+        {
+            ("Breen Pova Xiimuch (Breen Interdictor Warship, 89,998 fighters)", 89_998, now.AddMinutes(-20)),
+            ("Breen Loho Faoguj (Breen Interdictor Warship, 76,181 fighters)", 76_181, now.AddMinutes(-40)),
+            ("Klingon Pirate Bo'ket (Klingon K'Vort Bird of Prey, 74,990 fighters)", 74_990, now.AddHours(-5)), // too old
+        };
+        Assert.Equal(89_998, AutonomousTestWorker.GridTargetEstimate("Breen Xiimuch", "Interdictor Warship", seen, now)); // by name
+        Assert.Equal(76_181, AutonomousTestWorker.GridTargetEstimate("Breen Daijuz", "Interdictor Warship", seen, now)); // smallest of the hull
+        Assert.Null(AutonomousTestWorker.GridTargetEstimate("Klingon Bo'ket", "K'Vort Bird of Prey", seen, now));
+        Assert.Null(AutonomousTestWorker.GridTargetEstimate("Ferengi Neezus", "Marauder", seen, now)); // never seen: fly and look
+
+        // A call-off sized with the hull its strike post named rules out the next of that hull (observed 2026-12-02 09:09 and
+        // 09:55: Lotak's 104,993-fighter Warbird, then Vannak's 105,965).
+        (string Text, int Fighters)? lotak = AutonomousTestWorker.StrikeSizing(
+            "learner-e109e0-05|Romulen Lotak has 104,993 fighters: not a two-ship strike for us", "D'deridex Warbird");
+        Assert.NotNull(lotak);
+        Assert.Equal(104_993, AutonomousTestWorker.GridTargetEstimate("Romulen Vannak", "D'deridex Warbird",
+            [(lotak.Value.Text, lotak.Value.Fighters, now.AddMinutes(-46))], now));
+    }
+
+    [Fact]
+    public void OnlyAKnownNonTransWarpHullStopsWorldTradeForASwap()
+    {
+        Assert.False(AutonomousTestWorker.SwapHull(null, hullCanTransWarp: false)); // 19:16: hull unread
+        Assert.False(AutonomousTestWorker.SwapHull("Talos Nova StarShip", hullCanTransWarp: true));
+        Assert.True(AutonomousTestWorker.SwapHull("Merchant Cruiser", hullCanTransWarp: false));
+    }
+
+    [Fact]
+    public void AMisreadClassZeroPortIsRejected()
+    {
+        var known = new Dictionary<int, string> { [1] = "Sol", [22937] = "Rylos" };
+        Assert.False(AutonomousTestWorker.ClassZeroPortPlausible(known, 22367, "Sol")); // posted 11-28
+        Assert.False(AutonomousTestWorker.ClassZeroPortPlausible(known, 23035, "Sol")); // posted 11-29
+        Assert.False(AutonomousTestWorker.ClassZeroPortPlausible(known, 5000, "Rylos"));
+        Assert.True(AutonomousTestWorker.ClassZeroPortPlausible(known, 4167, "Alpha Centauri"));
+        Assert.True(AutonomousTestWorker.ClassZeroPortPlausible(known, 22937, "Rylos")); // the same port again
+        Assert.False(AutonomousTestWorker.ClassZeroPortPlausible(new Dictionary<int, string>(), 23035, "Sol")); // Sol is sector 1
+    }
+
+    [Fact]
+    public void ASoyuzPilotOnItsErrandIsNotSavingForASoyuz()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        Assert.True(AutonomousTestWorker.OnSoyuzErrand("Work", DateTimeOffset.MinValue, now)); // in the lander
+        Assert.True(AutonomousTestWorker.OnSoyuzErrand("None", now.AddSeconds(-10), now)); // 18:11: back aboard, snapshot lagging
+        Assert.False(AutonomousTestWorker.OnSoyuzErrand("None", now.AddMinutes(-10), now)); // a real Enterprise pilot
+        Assert.True(AutonomousTestWorker.HandOffUnderway("Retow")); // 22:24: towing the old hull home after buying the Soyuz
+        Assert.False(AutonomousTestWorker.HandOffUnderway("None"));
+        Assert.False(AutonomousTestWorker.RetowGivesUp(2));
+        Assert.True(AutonomousTestWorker.RetowGivesUp(3));
+    }
+
+    [Fact]
+    public void TheFuelCheckRefreshesStatusAtMostOnceAMinute()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        Assert.True(AutonomousTestWorker.FuelCheckRefreshes(now.AddSeconds(-30), DateTimeOffset.MinValue, now));
+        // 16:50: refreshed 30 s ago, the cycle sees a 25 s old status again: judge from it.
+        Assert.False(AutonomousTestWorker.FuelCheckRefreshes(now.AddSeconds(-25), now.AddSeconds(-30), now));
+        Assert.True(AutonomousTestWorker.FuelCheckRefreshes(now.AddSeconds(-25), now.AddSeconds(-61), now));
+        Assert.False(AutonomousTestWorker.FuelCheckRefreshes(now.AddSeconds(-5), DateTimeOffset.MinValue, now)); // fresh
+    }
+
+    [Fact]
+    public void TransWarpFuelIsToppedUpToARealLoad()
+    {
+        Assert.Equal(100, AutonomousTestWorker.TransWarpFuelToBuy(0, 180)); // 03 at 21956: was 30
+        Assert.Equal(70, AutonomousTestWorker.TransWarpFuelToBuy(30, 150));
+        Assert.Equal(40, AutonomousTestWorker.TransWarpFuelToBuy(null, 40)); // only the holds there are
+        Assert.Equal(0, AutonomousTestWorker.TransWarpFuelToBuy(120, 60));
+    }
+
+    [Fact]
+    public void WorldTradeThatStopsTradingIsCaught()
+    {
+        DateTimeOffset start = DateTimeOffset.UtcNow;
+        (long, DateTimeOffset, DateTimeOffset)? state = null;
+        bool stalled = false;
+        // 2026-12-01 15:21-16:18: 03 held 4,252,005 for an hour while bouncing between 14880 and 21956.
+        for (int minute = 0; minute <= 16; minute++)
+        {
+            (state, stalled) = AutonomousTestWorker.WorldTradeProgress(state, 4_252_005, start.AddMinutes(minute));
+            if (minute < 15) Assert.False(stalled);
+        }
+        Assert.True(stalled);
+        // Trading credits move: never stalled.
+        (state, stalled) = AutonomousTestWorker.WorldTradeProgress(state, 4_300_000, start.AddMinutes(17));
+        Assert.False(stalled);
+        // A sighting after a long gap is a new run, not a stall.
+        (state, stalled) = AutonomousTestWorker.WorldTradeProgress(state, 4_300_000, start.AddMinutes(40));
+        Assert.False(stalled);
+        // No credits line seen (the run is not docking) counts as no trade.
+        for (int minute = 41; minute <= 56; minute++)
+        {
+            (state, stalled) = AutonomousTestWorker.WorldTradeProgress(state, null, start.AddMinutes(minute));
+        }
+        Assert.True(stalled);
+    }
+
+    [Fact]
+    public void AClassZeroPortWithHostileFightersIsNotChosen()
+    {
+        // 2026-12-01: Rylos 22937 records hostile fighters; the Soyuz stopped one hop short of it six times.
+        var visited = new Dictionary<int, DateTimeOffset> { [1] = DateTimeOffset.UtcNow.AddMinutes(-10) };
+        Assert.Null(AutonomousTestWorker.ChooseClassZeroPort([1, 22937], 25718, new HashSet<int> { 22937 }, visited,
+            DateTimeOffset.UtcNow, _ => false));
+        Assert.Equal(4477, AutonomousTestWorker.ChooseClassZeroPort([1, 22937, 4477], 25718, new HashSet<int> { 22937 }, visited,
+            DateTimeOffset.UtcNow, _ => false));
+        Assert.Equal(22937, AutonomousTestWorker.ChooseClassZeroPort([1, 22937], 22937, new HashSet<int> { 22937 }, visited,
+            DateTimeOffset.UtcNow, _ => false)); // already there: buy
+    }
+
+    [Fact]
+    public void TheCaptureShipIsBoughtBeforeTheReserveIsRebuilt()
+    {
+        // 2026-12-02 17:11: 3.05M for a new Soyuz refused, the treasury at 18.0M under a 20M reserve.
+        Assert.Equal(2_000_000, AutonomousTestWorker.FleetOrderReserve("Soyuz Destroyer", false, 20_000_000));
+        Assert.Equal(20_000_000, AutonomousTestWorker.FleetOrderReserve("fighter refill", false, 20_000_000));
+        Assert.Equal(0, AutonomousTestWorker.FleetOrderReserve("Nebula StarShip", true, 20_000_000));
+    }
+
+    [Fact]
+    public void AGameForcedRetreatFromAnAlienIsFollowedThrough()
+    {
+        // 2026-12-02 15:48:05: "You fled from Romulen Lotak to sector 923"; Lotak followed 27 seconds later.
+        var at = new DateTimeOffset(2026, 12, 2, 15, 48, 10, TimeSpan.Zero);
+        var recent = new[]
+        {
+            new ObservedGameText(at.AddSeconds(-8), "Shipboard Computers Romulen Lotak destroyed 1396 shield points and 1575 fighters."),
+            new ObservedGameText(at.AddSeconds(-5), "You fled from Romulen Lotak to sector 923"),
+        };
+        Assert.Equal("Romulen Lotak", AutonomousTestWorker.ForcedRetreatFrom(recent, at));
+        Assert.Null(AutonomousTestWorker.ForcedRetreatFrom(recent, at.AddMinutes(3))); // long past
+        Assert.Null(AutonomousTestWorker.ForcedRetreatFrom([new ObservedGameText(at, "Warps to Sector(s) :  923")], at));
+    }
+
+    [Fact]
+    public void AnUpgradeOfTheFlownShipSendsThePilotBackToIt()
+    {
+        // 2026-12-02 14:11: the Soyuz's holds were ordered; the pilot stayed in the lander and flew it to StarDock.
+        Assert.True(AutonomousTestWorker.FleetDrawKeepsShip("Animoso Soyuz Destroyer Ported=13 Kills=1's holds", "Animoso Soyuz Destroyer"));
+        Assert.True(AutonomousTestWorker.FleetDrawKeepsShip("fighter refill", "Animoso Soyuz Destroyer"));
+        Assert.False(AutonomousTestWorker.FleetDrawKeepsShip("Imperial StarShip", "Animoso Soyuz Destroyer")); // a new hull
+        // Out of its Soyuz, the capture pilot does not arm the lander it is in (observed 2026-12-02 14:31-14:45).
+        Assert.True(AutonomousTestWorker.CapturePilotOutOfSoyuz("Soyuz Destroyer", "Enterprise StarShip"));
+        Assert.False(AutonomousTestWorker.CapturePilotOutOfSoyuz("Soyuz Destroyer", "Animoso Soyuz Destroyer"));
+        Assert.False(AutonomousTestWorker.CapturePilotOutOfSoyuz("Galaxy StarShip", "Enterprise StarShip"));
+        // A Class 0 port with a stronger alien seen in the last two hours is skipped (observed 2026-12-02 13:11 at Rylos).
+        var at = new DateTimeOffset(2026, 12, 2, 13, 11, 0, TimeSpan.Zero);
+        Assert.True(AutonomousTestWorker.ClassZeroPortThreatened(90_000, at.AddMinutes(-26), 26_332, at));
+        Assert.False(AutonomousTestWorker.ClassZeroPortThreatened(90_000, at.AddHours(-3), 26_332, at)); // long gone
+        Assert.False(AutonomousTestWorker.ClassZeroPortThreatened(14_066, at.AddMinutes(-5), 26_332, at)); // we outgun it
+    }
+
+    [Fact]
+    public void APilotsOwnStrikePostDoesNotReopenItsStrike()
+    {
+        // 2026-12-02 12:55: captured, ended, then reopened from its own post until 13:03.
+        Assert.False(AutonomousTestWorker.StrikePostOpensStrike("learner-e109e0-05", "learner-e109e0-05"));
+        Assert.True(AutonomousTestWorker.StrikePostOpensStrike("learner-e109e0-05", "learner-e109e0-02"));
+    }
+
+    [Fact]
+    public void AStrikeIsNotStagedBesideAnAlien()
+    {
+        // 2026-12-02 11:34: a Borg Probe sat in Rylos (22937) as the Soyuz staged there; the beacon did not hold.
+        var holo = new Dictionary<int, IReadOnlyList<SectorAlien>>
+        {
+            [22937] = [new SectorAlien("Borg", "", "1 of SubJunction 12", 1_750, "Borg Probe")],
+            [11334] = [new SectorAlien("Vulcan", "Ensign", "Spylick", 31_566, "Vulcan Defender")],
+            [16669] = [],
+        };
+        Assert.Equal("1 of SubJunction 12", AutonomousTestWorker.StagingSectorOccupied(holo, 22937));
+        Assert.Null(AutonomousTestWorker.StagingSectorOccupied(holo, 16669));
+        Assert.Null(AutonomousTestWorker.StagingSectorOccupied(holo, 25558)); // not in the scan
+    }
+
+    [Fact]
+    public void TheCaptureShotLeavesAQuarterOfTheFighters()
+    {
+        // 2026-12-01 12:13: Sewick's Vulcan Defender, 2,408 fighters and no shields left, at the measured 1.904 odds.
+        Assert.Equal(3_439, AutonomousTestWorker.VeteranCaptureShot(2_408, 0, 1.904));
+        // 2026-12-02 11:11: Rail'mos's Bird of Prey showed 8,483; 9,626 obliterated it. Three quarters at 1.08 leaves ~2,100.
+        Assert.Equal(6_872, AutonomousTestWorker.VeteranCaptureShot(8_483, 0, 1.08));
+        Assert.Equal(1, AutonomousTestWorker.VeteranCaptureShot(0, 0, 1.904));
+    }
+
+    [Fact]
+    public void AWaveWithExactCountsCalibratesTheCaptureOdds()
+    {
+        // The probe wave lost 1,084 and killed 854: the next wave uses 1.27, not the guess.
+        (double rate, bool known) = AutonomousTestWorker.CalibrateCaptureOdds(0.6, false, 1_084, 854);
+        Assert.True(known);
+        Assert.Equal(1_084 / 854.0, rate, 3);
+        Assert.Equal((0.6, false), AutonomousTestWorker.CalibrateCaptureOdds(0.6, false, 9_000, 10)); // implausible: keep the guess
+    }
+
+    [Fact]
+    public void StuckShieldsGetTwoMoreFightersEachShot()
+    {
+        Assert.Equal(2, AutonomousTestWorker.NextShieldStuckBonus(0, 40, 40)); // nothing moved
+        Assert.Equal(4, AutonomousTestWorker.NextShieldStuckBonus(2, 40, 40));
+        Assert.Equal(0, AutonomousTestWorker.NextShieldStuckBonus(4, 40, 31)); // it moved: reset
+        Assert.Equal(4, AutonomousTestWorker.NextShieldStuckBonus(4, null, 31)); // fighters phase: unchanged
+    }
+
+    [Fact]
+    public void ARetreatFromABeaconStepsToAClearNeighbour()
+    {
+        SectorAlien kruket = new("Cardassian", "Lieutenant Commander", "Gul'Kruket", 105_948, "Keldon");
+        var seen = new Dictionary<int, IReadOnlyList<SectorAlien>> { [24_732] = [kruket], [5_100] = [] };
+        // 2026-12-01 10:20: arrived by TransWarp, so the previous sector (13,000 hops away) is no neighbour.
+        Assert.Equal(5_100, AutonomousTestWorker.RetreatStep([24_732, 5_100], cameFrom: 20_795, seen, _ => false));
+        Assert.Equal(20_795, AutonomousTestWorker.RetreatStep([24_732, 20_795, 5_100], cameFrom: 20_795, seen, _ => false));
+        Assert.Null(AutonomousTestWorker.RetreatStep([24_732], cameFrom: 20_795, seen, _ => false)); // only the alien's sector
+        Assert.Null(AutonomousTestWorker.RetreatStep([5_100], cameFrom: null, seen, sector => sector == 5_100)); // avoided
+    }
+
+    [Fact]
+    public void TheCapturePilotLeavesACalledOffStrikesBeacon()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        Assert.True(AutonomousTestWorker.LeavesStrikeBeacon(29_592, 29_592, now.AddSeconds(-14), now)); // 14:13:55 -> 14:14:07
+        Assert.False(AutonomousTestWorker.LeavesStrikeBeacon(2_072, 29_592, now.AddSeconds(-14), now)); // already gone
+        Assert.False(AutonomousTestWorker.LeavesStrikeBeacon(29_592, 29_592, now.AddMinutes(-5), now)); // long since
+    }
+
+    [Fact]
+    public void ANearlySoldOutFuelPortIsSkipped()
+    {
+        Assert.True(AutonomousTestWorker.StrikeFuelPortSoldOut(2, 120)); // the Galaxy at 12936, 2026-11-30 12:13
+        Assert.False(AutonomousTestWorker.StrikeFuelPortSoldOut(118, 120));
+        Assert.False(AutonomousTestWorker.StrikeFuelPortSoldOut(0, 0));
+    }
+
+    [Fact]
+    public void AnEscapePodsRebuildMayTakeMostOfTheTreasury()
+    {
+        Assert.True(AutonomousTestWorker.TreasuryCanSpare(1_116_113, 751_000, escapePodRebuild: true)); // 03's Constellation
+        Assert.False(AutonomousTestWorker.TreasuryCanSpare(1_116_113, 751_000, escapePodRebuild: false));
+        Assert.False(AutonomousTestWorker.TreasuryCanSpare(800_000, 751_000, escapePodRebuild: true));
+    }
+
+    [Fact]
+    public void HeavyLossesToAnUnseenAttackerMeanLeaving()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        ObservedGameText[] lines =
+        [
+            new(now.AddSeconds(-6), "Shipboard Computers Klingon Tan'ton destroyed 8000 shield points and 17541 fighters."),
+            new(now.AddSeconds(-3), "Shipboard Computers Klingon Tan'ton destroyed 28310 fighters."),
+            new(now.AddSeconds(-90), "Shipboard Computers Klingon Tan'ton destroyed 50913 fighters.") // too old to count
+        ];
+        Assert.Equal(45_851, AutonomousTestWorker.UnseenAttackLosses(lines, now));
+        Assert.True(AutonomousTestWorker.LeavesUnseenAttacker(45_851, 130_000));
+        Assert.False(AutonomousTestWorker.LeavesUnseenAttacker(200, 130_000));
+        Assert.True(AutonomousTestWorker.LeavesUnseenAttacker(300, 2_000)); // a tenth of a small fleet
+    }
+
+    [Fact]
+    public void AFreshScanCallsOffAFleeFromAWornDownStrikeTarget()
+    {
+        SectorAlien worn = new("Bajoran", "Lieutenant", "Bolka Opren", 15_590, "Bajoran StarShip");
+        Assert.True(AutonomousTestWorker.FleeCalledOff("Bolka Opren", [worn], 129_999, huntableNow: true)); // 09:00:10
+        Assert.True(AutonomousTestWorker.FleeCalledOff("Bolka Opren", [], 129_999, huntableNow: false)); // it is gone
+        SectorAlien full = worn with { Fighters = 105_000 };
+        Assert.False(AutonomousTestWorker.FleeCalledOff("Bolka Opren", [full], 129_999, huntableNow: false));
+    }
+
+    [Fact]
+    public void HomeDefenseNeverPoursFightersIntoAFullHomeSector()
+    {
+        Assert.Null(AutonomousTestWorker.HomeDefenseLeave(101_042, 51_000, 10_000)); // 04, 2026-11-30 08:30
+        Assert.Equal(10_000, AutonomousTestWorker.HomeDefenseLeave(4_000, 51_000, 10_000)); // tops it up to the target only
+        Assert.Equal(6_000, AutonomousTestWorker.HomeDefenseLeave(4_000, 2_000, 10_000));
+        Assert.Null(AutonomousTestWorker.HomeDefenseLeave(4_000, 0, 10_000));
+    }
+
+    [Fact]
+    public void AGridHuntJumpsAheadOfThePreysTrail()
+    {
+        // The Cargo Vessel came from 2634 into 9777; of our fighters beside 9777, 2634 is behind it.
+        Assert.Equal([5120, 2634], AutonomousTestWorker.GridPreyBeacons([2634, 5120], cameFrom: 2634));
+        Assert.Equal([2634, 5120], AutonomousTestWorker.GridPreyBeacons([2634, 5120], cameFrom: null));
+    }
+
+    [Fact]
+    public void AFleeJumpsClearOfAnInterdictorOrAFarStrongerAlien()
+    {
+        Assert.True(AutonomousTestWorker.FleesByTransWarp(94_459, 73_965, 1.13, "Breen Interdictor Warship")); // 05:31
+        Assert.True(AutonomousTestWorker.FleesByTransWarp(100_354, 94_753, 1.98, "Ferengi D'Kora Marauder"));
+        Assert.False(AutonomousTestWorker.FleesByTransWarp(100_000, 40_000, 1.1, "Vor'Cha Attack Cruiser"));
+        Assert.True(AutonomousTestWorker.FleesByTransWarp(72_349, 61_415, 1.0, "Ferengi D'Kora Marauder")); // 2026-12-02 15:58, the CEO
+        Assert.False(AutonomousTestWorker.FleesByTransWarp(130_000, 3_000, 1.0, "Interdictor Warship")); // a small one
+    }
+
+    [Fact]
+    public void TheSoyuzBanksCashItDoesNotNeed()
+    {
+        // 05 at 05:19: 130,000 fighters (full) and 8,480,574 credits aboard.
+        Assert.Equal(8_480_574 - 300_000 - 1_000_000, AutonomousTestWorker.HunterSurplusDeposit(130_000, 8_480_574));
+        Assert.Equal(0, AutonomousTestWorker.HunterSurplusDeposit(100_000, 6_000_000)); // its refill (5.6M) still needs it
+        Assert.Equal(0, AutonomousTestWorker.HunterSurplusDeposit(130_000, 1_400_000));
+    }
+
+    [Fact]
+    public void ASoyuzRefillDrawsAtMostAThirdOfTheTreasury()
+    {
+        // 05 with 22,475 fighters and 24,710 credits; Farm 2 held 16,704,428 (2026-11-30 04:22).
+        Assert.Equal(15_000_000, AutonomousTestWorker.HunterTreasuryDraw(22_475, 24_710));
+        Assert.Equal((16_704_428 - AutonomousTestWorker.TreasuryRebuildReserve) / 3, AutonomousTestWorker.HunterTreasuryDraw(22_475, 24_710, 16_704_428));
+        Assert.Equal(0, AutonomousTestWorker.HunterTreasuryDraw(22_475, 24_710, 600_000)); // a third is under the minimum draw
+        Assert.Equal(0, AutonomousTestWorker.HunterTreasuryDraw(22_475, 24_710, 2_500_000)); // the rebuild reserve stays
+    }
+
+    [Fact]
+    public void TheLookAheadKeepsOutOfAMarauderAtItsOwnLossRate()
+    {
+        Assert.True(AutonomousTestWorker.LookAheadDanger(100_354, 94_753, 1.98)); // 05's Soyuz, 2026-11-30 04:04
+        Assert.False(AutonomousTestWorker.LookAheadDanger(55_000, 20_000, 1.1)); // a target, not a danger
+        Assert.False(AutonomousTestWorker.LookAheadDanger(100_000, 40_000, 3.0)); // under half our fleet
+    }
+
+    [Fact]
+    public void AnEarnerWithNoSpareBanksItsOwnProfitsSooner()
+    {
+        Assert.Equal((3_000_000L, 1_000_000L), AutonomousTestWorker.TreasuryDepositLine(AutonomousTestWorker.RoleEarner, spareReadyAtHome: false));
+        Assert.Equal((6_000_000L, 1_000_000L), AutonomousTestWorker.TreasuryDepositLine(AutonomousTestWorker.RoleEarner, spareReadyAtHome: true));
+        Assert.Equal((20_000_000L, 10_000_000L), AutonomousTestWorker.TreasuryDepositLine(AutonomousTestWorker.RoleOps, spareReadyAtHome: false));
+    }
+
+    [Fact]
+    public void TheColonizerStopsOnceEveryFarmHasPeaked()
+    {
+        PlanetProduct[] roles = [PlanetProduct.FuelOre, PlanetProduct.Organics, PlanetProduct.Equipment];
+        Assert.True(AutonomousTestWorker.FarmStillGrows(roles, new HashSet<PlanetProduct> { PlanetProduct.FuelOre }));
+        Assert.False(AutonomousTestWorker.FarmStillGrows(roles, new HashSet<PlanetProduct>(roles))); // 22367, 2026-11-30 03:58
+        Assert.True(AutonomousTestWorker.FarmStillGrows([], new HashSet<PlanetProduct>())); // no farm yet
+    }
+
+    [Fact]
+    public void AParkedWarshipAtHomeGivesItsFightersBeforeTheTreasuryPays()
+    {
+        (string, int, int, string, int)[] yard =
+        [
+            ("Meridian Nova", 20784, 0, "Nova StarShip", 64_613),
+            ("Meridian Nebula", 22199, 1, "Nebula StarShip", 0),
+            ("MC Colonial 03", 20784, 0, "Colonial HoloShip", 500),
+            ("Meridian Interd", 20784, 0, "Soyuz Destroyer", 130_000)
+        ];
+        Assert.Equal("Meridian Nova", AutonomousTestWorker.ParkedFighterDonor(yard, 20784)?.Name);
+        Assert.Null(AutonomousTestWorker.ParkedFighterDonor(yard, 22199)); // the Nebula there is empty
+        Assert.Null(AutonomousTestWorker.ParkedFighterDonor(yard[2..], 20784)); // spares and the Soyuz keep theirs
+    }
+
+    [Fact]
+    public void ATradeInIsNotRepeatedWhileTheSnapshotStillShowsTheOldHull()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        GameSnapshot shuttle = new(20784, 500_000, 0, new Ship("TRADERX", "Mammongam", "Sydney Shuttle", 0, 10, now), now);
+        GameSnapshot holo = shuttle with { Ship = shuttle.Ship! with { ShipType = "Colonial HoloShip" } };
+        Assert.True(AutonomousTestWorker.RebuildSnapshotLagging(shuttle, ("Colonial HoloShip", now.AddSeconds(-8)), now));
+        Assert.False(AutonomousTestWorker.RebuildSnapshotLagging(holo, ("Colonial HoloShip", now.AddSeconds(-8)), now));
+        Assert.False(AutonomousTestWorker.RebuildSnapshotLagging(shuttle, ("Colonial HoloShip", now.AddMinutes(-5)), now));
+        Assert.False(AutonomousTestWorker.RebuildSnapshotLagging(shuttle, null, now));
+    }
+
+    [Fact]
+    public void FleesAFarStrongerAlienStraightBackTheWayItCame()
+    {
+        // 04's HoloShip (500) beside two Vor'Chas in 13909, having come from 23005 (2026-11-30 00:35).
+        Assert.Equal(23005, AutonomousTestWorker.FastFleeBack(500, 93_320, 23005, [1639, 18187, 22803, 23005, 26455, 28808], 13909));
+        Assert.Null(AutonomousTestWorker.FastFleeBack(75_000, 93_320, 23005, [23005], 13909)); // not twice ours: scan and choose
+        Assert.Null(AutonomousTestWorker.FastFleeBack(500, 93_320, null, [23005], 13909));
+        Assert.Null(AutonomousTestWorker.FastFleeBack(500, 93_320, 4444, [23005], 13909)); // not an exit here
+    }
+
+    [Fact]
+    public void TheStrikeDefenderKeepsItsTransWarpFuel()
+    {
+        Assert.True(AutonomousTestWorker.StrikeFuelHeldBack(true, 60));
+        Assert.True(AutonomousTestWorker.StrikeFuelHeldBack(true, null));
+        // A jump refused for fuel doubles the next top-up (observed 2026-12-02 07:51: two strikes lost to NotEnoughFuel).
+        Assert.Equal(AutonomousTestWorker.StrikeFuelReserve, AutonomousTestWorker.StrikeFuelTarget(false));
+        Assert.Equal(AutonomousTestWorker.StrikeFuelReserve * 2, AutonomousTestWorker.StrikeFuelTarget(true));
+        // 12 Fuel Ore on the way to a fuel port: no strike call (observed 2026-12-02 09:16).
+        Assert.True(AutonomousTestWorker.CapturerTooLowOnFuelToCall(12));
+        Assert.False(AutonomousTestWorker.CapturerTooLowOnFuelToCall(84));
+        Assert.False(AutonomousTestWorker.CapturerTooLowOnFuelToCall(null));
+
+        // An operator "maintenance" post holds new hunts and strikes for its minutes (observed 2026-12-02 10:24: a restart
+        // two seconds into a TransWarp cost the Soyuz).
+        var posted = new DateTimeOffset(2026, 12, 2, 10, 50, 0, TimeSpan.Zero);
+        Assert.Equal(posted.AddMinutes(3), AutonomousTestWorker.MaintenanceHoldEnds(DateTimeOffset.MinValue, "3", posted));
+        Assert.Equal(posted.AddMinutes(5), AutonomousTestWorker.MaintenanceHoldEnds(posted.AddMinutes(5), "3", posted)); // keeps the later end
+        Assert.Equal(DateTimeOffset.MinValue, AutonomousTestWorker.MaintenanceHoldEnds(DateTimeOffset.MinValue, "soon", posted));
+        Assert.Equal(DateTimeOffset.MinValue, AutonomousTestWorker.MaintenanceHoldEnds(DateTimeOffset.MinValue, "600", posted)); // capped
+
+        // A deposit wakes the Soyuz errand that found the treasury at its reserve (observed 2026-12-02 09:26-09:28).
+        var errandStarted = new DateTimeOffset(2026, 12, 2, 9, 26, 0, TimeSpan.Zero);
+        DateTimeOffset nextErrand = errandStarted.AddMinutes(45);
+        DateTimeOffset deposit = errandStarted.AddMinutes(3);
+        Assert.Equal(errandStarted.AddMinutes(10),
+            AutonomousTestWorker.ErrandWakeOnTreasury(nextErrand, deposit, true, 52_510, 31_473_468, 20_000_000));
+        Assert.Equal(deposit.AddMinutes(20),
+            AutonomousTestWorker.ErrandWakeOnTreasury(nextErrand, deposit.AddMinutes(20), true, 52_510, 31_473_468, 20_000_000));
+        Assert.Equal(nextErrand, // nothing above the reserve to draw
+            AutonomousTestWorker.ErrandWakeOnTreasury(nextErrand, deposit, true, 52_510, 20_005_486, 20_000_000));
+        Assert.Equal(nextErrand, // a full Soyuz, or not the Soyuz
+            AutonomousTestWorker.ErrandWakeOnTreasury(nextErrand, deposit, true, 128_000, 31_473_468, 20_000_000));
+        Assert.Equal(nextErrand,
+            AutonomousTestWorker.ErrandWakeOnTreasury(nextErrand, deposit, false, 52_510, 31_473_468, 20_000_000));
+        Assert.False(AutonomousTestWorker.StrikeFuelHeldBack(true, AutonomousTestWorker.StrikeFuelReserve * 2));
+        Assert.False(AutonomousTestWorker.StrikeFuelHeldBack(false, 10)); // anyone else jumps as before
+    }
+
+    [Fact]
+    public void SweepsFedSpaceOnlyForANewCharacter()
+    {
+        DateTimeOffset at = DateTimeOffset.UtcNow;
+        GameSnapshot newcomer = new(1, 20_000, 2, new Ship("Galileo", string.Empty, "Sydney Shuttle", 1, 10, at), at)
+        {
+            Experience = 0
+        };
+        Assert.True(AutonomousTestWorker.ShouldSweepFedSpace(newcomer, 1));
+        Assert.False(AutonomousTestWorker.ShouldSweepFedSpace(newcomer, 11));
+        // 03 reborn at Sol after losing its pod (2026-11-29 13:23): 12,953 experience, corp 1.
+        Assert.False(AutonomousTestWorker.ShouldSweepFedSpace(newcomer with { Experience = 12_953 }, 1));
+        Assert.False(AutonomousTestWorker.ShouldSweepFedSpace(newcomer with { CorporationId = 1 }, 1));
+        Assert.False(AutonomousTestWorker.ShouldSweepFedSpace(newcomer with { DensityScannerInstalled = true }, 1));
+    }
+
+    [Fact]
     public async Task RoutesAffordableHoloScannerShipTowardStarDockBeforeFedSpaceSweep()
     {
         var eventHub = new ProxyGameEventHub();
@@ -4440,6 +5431,8 @@ public sealed class AutonomousTestWorkerTests
         {
             Snapshot = new GameSnapshot(1, 730, 5, null, observedAt)
             {
+                Alignment = 100, // FedSpace protects a good player under 1,000 experience: a safe place for a CIM run
+                Experience = 100,
                 HoldsEmpty = 0,
                 HoldsTotal = 20,
                 Organics = 20
@@ -4489,6 +5482,58 @@ public sealed class AutonomousTestWorkerTests
     }
 
     [Fact]
+    public async Task SkipsStalePortCimRefreshOutsideASafeSector()
+    {
+        // A CIM run leaves the agent deaf and defenceless for minutes (user, 2026-11-27): FedSpace does not protect an
+        // evil player, so the refresh waits and the pilot plans without it.
+        var eventHub = new ProxyGameEventHub();
+        var statusStore = new AutonomousTestWorkerStatusStore();
+        DateTimeOffset observedAt = DateTimeOffset.UtcNow;
+        GameSituationReport situation = CreateMovementEligibleSituation() with
+        {
+            Snapshot = new GameSnapshot(1, 730, 5, null, observedAt)
+            {
+                Alignment = -100,
+                HoldsEmpty = 20,
+                HoldsTotal = 20
+            }
+        };
+        var cimProvider = new MutablePortCimOpportunityProvider(isFresh: false);
+        var actionProvider = new RecordingActionProvider(
+            new AutonomousTestActionDecision(AutonomousTestAction.None, "Plan without CIM."));
+        var scriptRunner = new RecordingGameScriptRunner(cimProvider.MarkFresh);
+        using var worker = CreateWorker(
+            eventHub,
+            new RecordingSituationProvider(situation),
+            actionProvider,
+            new RecordingCommandSender(),
+            moveTargetProvider: new RecordingMoveTargetProvider([2, 3]),
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
+            statusStore: statusStore,
+            gameScriptRunner: scriptRunner,
+            portTradeOpportunityProvider: cimProvider);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(observedAt, "Connected")));
+            eventHub.TryPublish(new ProxySessionEvent(
+                "meridian",
+                new ProxyGameEvent(observedAt.AddMilliseconds(1), "ServerPrompt", PromptSurface: "Command")));
+
+            await WaitForActivityAsync(statusStore, "Holding");
+
+            Assert.Equal(0, scriptRunner.CimRefreshCount);
+            Assert.True(actionProvider.CallCount >= 1);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task RefreshesStalePortCimThenContinuesPlanningWithCarriedCargo()
     {
         var eventHub = new ProxyGameEventHub();
@@ -4498,6 +5543,8 @@ public sealed class AutonomousTestWorkerTests
         {
             Snapshot = new GameSnapshot(1, 730, 5, null, observedAt)
             {
+                Alignment = 100, // FedSpace protects a good player under 1,000 experience: a safe place for a CIM run
+                Experience = 100,
                 HoldsEmpty = 0,
                 HoldsTotal = 20,
                 Organics = 20
@@ -4562,6 +5609,8 @@ public sealed class AutonomousTestWorkerTests
         {
             Snapshot = new GameSnapshot(1, 730, 5, null, observedAt)
             {
+                Alignment = 100, // FedSpace protects a good player under 1,000 experience: a safe place for a CIM run
+                Experience = 100,
                 HoldsEmpty = 20,
                 HoldsTotal = 20,
                 FuelOre = 0,

@@ -42,6 +42,30 @@ public sealed class SpareCorpShipTests
     }
 
     [Fact]
+    public void TheShipYardReadsEveryUnmannedCorpShipAndWhereItIs()
+    {
+        // Transporter rows observed 2026-11-27 10:09 (names cut to a 15-character column).
+        string[] scan =
+        [
+            "Choose which ship to beam to (Q=Quit)",
+            "   17 20784 Meridian Defian Corp       2T     409   11  Defiant FlagShip",
+            "   18 23005 Meridian Spare  Corp        0       0    0  Colonial HoloShip",
+            "   20 23005 Meridian Coloni Corp      500      1T    0  Colonial HoloShip",
+            "   22 20784 MC Spare 2      Corp      500      1T   11  Colonial HoloShip",
+            "    7 13189 Negh'Dor        Corp      475       0   14  B'rel Bird of Prey"
+        ];
+
+        var ships = AutonomousTestWorker.ParseShipYardScan(scan);
+
+        Assert.Equal(5, ships.Count);
+        Assert.Equal(("Meridian Spare", 23005, 0, "Colonial HoloShip", 0), ships[1]);
+        Assert.Equal(("Meridian Coloni", 23005, 0, "Colonial HoloShip", 500), ships[2]);
+        Assert.Equal(("MC Spare 2", 20784, 11, "Colonial HoloShip", 500), ships[3]);
+        Assert.Equal(("Negh'Dor", 13189, 14, "B'rel Bird of Prey", 475), ships[4]);
+        Assert.Equal(2_000, ships[0].Fighters); // "2T" is two thousand
+    }
+
+    [Fact]
     public void DefenseTargetsScaleWithTheCorpsCredits()
     {
         // ~99M credits (88.8M treasury + 10M aboard): half of it as fighters at ~200 each is ~247,000 fighters,
@@ -176,6 +200,8 @@ public sealed class SpareCorpShipTests
     [InlineData(AutonomousTestWorker.RoleCapturer, AutonomousTestWorker.CorpTask.WorldTrade, false)]
     [InlineData(AutonomousTestWorker.RoleDefender, AutonomousTestWorker.CorpTask.Defense, true)]
     [InlineData(AutonomousTestWorker.RoleDefender, AutonomousTestWorker.CorpTask.WorldTrade, false)]
+    [InlineData(AutonomousTestWorker.RoleDefender, AutonomousTestWorker.CorpTask.Colonize, true)]
+    [InlineData(AutonomousTestWorker.RoleCapturer, AutonomousTestWorker.CorpTask.Colonize, true)]
     [InlineData(AutonomousTestWorker.RoleColonizer, AutonomousTestWorker.CorpTask.Colonize, true)]
     [InlineData(AutonomousTestWorker.RoleColonizer, AutonomousTestWorker.CorpTask.WorldTrade, false)]
     [InlineData(AutonomousTestWorker.RoleEarner, AutonomousTestWorker.CorpTask.Colonize, false)]

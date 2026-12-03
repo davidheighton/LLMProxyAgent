@@ -1,0 +1,379 @@
+@page "/corp"
+@using System.Globalization
+@using LLMSurvivingProxyAgent.Core
+@using LLMSurvivingProxyAgent.Runtime
+@implements IDisposable
+@inject IAgentTeamStore TeamStore
+@inject IConfiguration Configuration
+@inject NavigationManager Navigation
+
+<PageTitle>Corp Status</PageTitle>
+
+<div class="page-heading">
+    <div>
+        <p class="eyebrow">LLM CONTROL CENTER / CORPORATION</p>
+        <h1>Corp status</h1>
+        <p class="page-summary">
+            Team <strong>@TeamId</strong>, read live from the corp's team channel.
+            @if (_report?.LatestMessageAt is { } latest)
+            {
+                <span>Last report @Ago(latest).</span>
+            }
+        </p>
+    </div>
+    <div class="d-flex gap-2">
+        <button class="btn btn-outline-secondary" @onclick="RefreshAsync">Refresh</button>
+    </div>
+</div>
+
+@if (_error is not null)
+{
+    <section class="empty-state"><h3>Could not read the team channel</h3><p>@_error</p></section>
+}
+else if (_report is null)
+{
+    <section class="empty-state"><h3>Loading…</h3></section>
+}
+else if (_report.Members.Count == 0)
+{
+    <section class="empty-state">
+        <h3>No corp reports yet</h3>
+        <p>Nothing has been posted on team <strong>@TeamId</strong>. Open <code>/corp?team=&lt;team id&gt;</code> for another team.</p>
+    </section>
+}
+else
+{
+    <section class="metric-grid" aria-label="Corp summary">
+        <article class="metric-card">
+            <span class="eyebrow">FARM 2 TREASURY</span>
+            <strong class="metric-value">@Credits(_report.Treasury)</strong>
+            <span class="metric-caption">@(_report.TreasuryAt is { } at ? "read " + Ago(at) : "not read yet")</span>
+        </article>
+        <article class="metric-card">
+            <span class="eyebrow">MEMBERS</span>
+            <strong class="metric-value">@_report.Members.Count</strong>
+            <span class="metric-caption">CEO @Name(_report.CeoAgentId)</span>
+        </article>
+        <article class="metric-card">
+            <span class="eyebrow">CORP FIGHTERS ABOARD</span>
+            <strong class="metric-value">@_report.Members.Sum(member => (long)(member.Fighters ?? 0)).ToString("N0", CultureInfo.InvariantCulture)</strong>
+            <span class="metric-caption">Across every member's ship</span>
+        </article>
+        <article class="metric-card">
+            <span class="eyebrow">HOME / BACKUP SECTORS</span>
+            <strong class="metric-value">@(_report.HomeSector?.ToString(CultureInfo.InvariantCulture) ?? "—")</strong>
+            <span class="metric-caption">@BackupCount backup home@(BackupCount == 1 ? "" : "s"), gate @(_report.HomeGate?.ToString(CultureInfo.InvariantCulture) ?? "—")</span>
+        </article>
+        <article class="metric-card">
+            <span class="eyebrow">SOLO HUNT BUDGET</span>
+            <strong class="metric-value">@Credits(_report.HuntBudget)</strong>
+            <span class="metric-caption">Set by the CEO (3% of the treasury)</span>
+        </article>
+    </section>
+
+    <ul class="nav nav-tabs corp-tabs" role="tablist">
+        @foreach ((string key, string label) in Tabs)
+        {
+            <li class="nav-item" role="presentation">
+                <button class="nav-link @(key == _tab ? "active" : "")" role="tab" aria-selected="@(key == _tab)" @onclick="() => _tab = key">@label</button>
+            </li>
+        }
+    </ul>
+
+    <section class="corp-tab-body">
+        @switch (_tab)
+        {
+            case "members":
+                <table class="table table-sm align-middle">
+                    <thead>
+                        <tr>
+                            <th>Member</th><th>Trader</th><th>Role</th><th>Current ship</th><th class="text-end">Fighters</th>
+                            <th class="text-end">Experience</th><th>CEO's order</th><th>Farm site</th><th>Commission</th><th>Last report</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (CorpMemberStatus member in _report.Members)
+                        {
+                            <tr>
+                                <td>
+                                    @Short(member.AgentId)
+                                    @if (member.IsCeo) { <span class="badge text-bg-primary ms-1">CEO</span> }
+                                    @if (member.IsSoyuzPilot) { <span class="badge text-bg-warning ms-1">Soyuz</span> }
+                                </td>
+                                <td>@(member.TraderName ?? "—")</td>
+                                <td>
+                                    <span class="badge text-bg-secondary">@(member.Duties ?? member.Role ?? "none")</span>
+                                    @if (member.Duties is not null && member.Role is not null)
+                                    {
+                                        <small class="text-muted ms-1">@member.Role</small>
+                                    }
+                                </td>
+                                <td>@(member.ShipType ?? "—")</td>
+                                <td class="text-end">@Number(member.Fighters)</td>
+                                <td class="text-end">@Number(member.Experience)</td>
+                                <td title="@member.OrderReason">
+                                    @(member.OrderedShip ?? "keeps its ship")
+                                    @if (member.OrderedShip is { } ordered && member.ShipType is { } flown &&
+                                         !flown.Contains(ordered, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        <span class="badge text-bg-info ms-1">pending</span>
+                                    }
+                                </td>
+                                <td>@(member.FarmSite?.ToString(CultureInfo.InvariantCulture) ?? "—")</td>
+                                <td>@(member.Commissioned switch { true => "yes", false => "no", null => "—" })</td>
+                                <td>@(member.LastShipReportAt is { } seen ? Ago(seen) : "—")</td>
+                            </tr>
+                            @if (member.OrderReason is { Length: > 0 } reason)
+                            {
+                                <tr class="corp-reason"><td></td><td colspan="9">@reason</td></tr>
+                            }
+                        }
+                    </tbody>
+                </table>
+                break;
+
+            case "ships":
+                <h2 class="h5">Flown ships</h2>
+                <table class="table table-sm align-middle">
+                    <thead><tr><th>Ship</th><th>Pilot</th><th>Role</th><th class="text-end">Fighters</th></tr></thead>
+                    <tbody>
+                        @foreach (CorpMemberStatus member in _report.Members.Where(member => member.ShipType is not null))
+                        {
+                            <tr><td>@member.ShipType</td><td>@Name(member.AgentId)</td><td>@(member.Duties ?? member.Role)</td><td class="text-end">@Number(member.Fighters)</td></tr>
+                        }
+                    </tbody>
+                </table>
+                <h2 class="h5 mt-4">Unmanned corp ships (spares and the yard)</h2>
+                @if (_report.Ships.Count == 0)
+                {
+                    <p class="text-muted">No spares or parked ships reported.</p>
+                }
+                else
+                {
+                    <table class="table table-sm align-middle">
+                        <thead><tr><th>Name</th><th>Type</th><th>Sector</th><th>Status</th><th>Reported</th></tr></thead>
+                        <tbody>
+                            @foreach (CorpShipStatus ship in _report.Ships)
+                            {
+                                <tr>
+                                    <td>@ship.Name</td><td>@(ship.Type ?? "—")</td>
+                                    <td>@ship.Sector @SectorTag(ship.Sector)</td>
+                                    <td><span class="badge @(ship.Status == "ready" ? "text-bg-success" : "text-bg-secondary")">@ship.Status</span></td>
+                                    <td>@Ago(ship.At)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+                break;
+
+            case "threats":
+                <table class="table table-sm align-middle">
+                    <thead><tr><th>When</th><th>Sector</th><th>Alien</th><th class="text-end">Fighters</th><th>Source</th></tr></thead>
+                    <tbody>
+                        @foreach (CorpThreatStatus threat in _report.Threats)
+                        {
+                            <tr><td>@Ago(threat.At)</td><td>@threat.Sector</td><td>@threat.Text</td><td class="text-end">@Number(threat.Fighters)</td><td>@threat.Source</td></tr>
+                        }
+                    </tbody>
+                </table>
+                break;
+
+            case "activity":
+                <table class="table table-sm align-middle">
+                    <thead><tr><th>When</th><th>From</th><th>Kind</th><th>Detail</th></tr></thead>
+                    <tbody>
+                        @foreach (CorpEventStatus entry in _report.Events)
+                        {
+                            <tr><td>@Ago(entry.At)</td><td>@Name(entry.FromAgentId)</td><td><span class="badge text-bg-light">@entry.Kind</span></td><td>@entry.Body</td></tr>
+                        }
+                    </tbody>
+                </table>
+                break;
+
+            default:
+                if (_report.Sectors.FirstOrDefault(sector => $"sector-{sector.Sector}" == _tab) is { } shown)
+                {
+                    <h2 class="h5">@shown.Kind sector @shown.Sector</h2>
+                    <p class="text-muted">
+                        @if (shown.Sector == _report.HomeSector)
+                        {
+                            <span>The corp's home bubble, gate @(_report.HomeGate?.ToString(CultureInfo.InvariantCulture) ?? "unknown"). </span>
+                        }
+                        @(shown.AssignedMembers.Count > 0 ? "Farmed by " + string.Join(", ", shown.AssignedMembers.Select(Name)) + "." : "No member assigned to farm it.")
+                        @{ int parkedHere = _report.Ships.Count(ship => ship.Sector == shown.Sector); }
+                        @if (parkedHere > 0)
+                        {
+                            <span> @parkedHere unmanned corp ship@(parkedHere == 1 ? "" : "s") parked here.</span>
+                        }
+                    </p>
+                    @if (shown.Planets.Count == 0)
+                    {
+                        <p class="text-muted">No citadel reports from this sector yet.</p>
+                    }
+                    else
+                    {
+                        <table class="table table-sm align-middle">
+                            <thead><tr><th>#</th><th>Planet</th><th>Class</th><th class="text-end">Citadel treasury</th><th>Building</th><th>Reported</th></tr></thead>
+                            <tbody>
+                                @foreach (CorpPlanetStatus planet in shown.Planets)
+                                {
+                                    <tr>
+                                        <td>@planet.Number</td><td>@planet.Name</td><td>@planet.Class</td>
+                                        <td class="text-end">@Credits(planet.CitadelTreasury)</td><td>@(planet.Building ?? "—")</td><td>@Ago(planet.SeenAt)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                }
+                else
+                {
+                    <h2 class="h5">Overview</h2>
+                    <table class="table table-sm align-middle">
+                        <thead><tr><th>Member</th><th>Role</th><th>Ship</th><th class="text-end">Fighters</th></tr></thead>
+                        <tbody>
+                            @foreach (CorpMemberStatus member in _report.Members)
+                            {
+                                <tr><td>@Name(member.AgentId)</td><td>@(member.Duties ?? member.Role)</td><td>@(member.ShipType ?? "—")</td><td class="text-end">@Number(member.Fighters)</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                    <h2 class="h5 mt-4">Home and backup sectors</h2>
+                    <table class="table table-sm align-middle">
+                        <thead><tr><th>Sector</th><th>Kind</th><th class="text-end">Planets</th><th>Farmed by</th></tr></thead>
+                        <tbody>
+                            @foreach (CorpSectorStatus sector in _report.Sectors)
+                            {
+                                <tr>
+                                    <td><a href="javascript:void(0)" @onclick="() => _tab = SectorKey(sector)">@sector.Sector</a></td>
+                                    <td>@sector.Kind</td><td class="text-end">@sector.Planets.Count</td>
+                                    <td>@(sector.AssignedMembers.Count > 0 ? string.Join(", ", sector.AssignedMembers.Select(Name)) : "—")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                    @if (_report.ClassZeroPorts.Count > 0)
+                    {
+                        <p class="text-muted">Class 0 ports: @string.Join(", ", _report.ClassZeroPorts.Select(port => $"{port.Value} ({port.Key})"))</p>
+                    }
+                }
+                break;
+        }
+    </section>
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "team")]
+    public string? Team { get; set; }
+
+    private CorpStatusReport? _report;
+    private readonly List<AgentTeamMessage> _messages = [];
+    private long _lastMessageId;
+    private string? _error;
+    private string _tab = "overview";
+    private CancellationTokenSource? _refreshCancellation;
+
+    private string TeamId =>
+        !string.IsNullOrWhiteSpace(Team) ? Team!
+        : Configuration["AutonomousTesting:TeamId"] is { Length: > 0 } configured ? configured
+        : "corp-x";
+
+    private int BackupCount => _report?.Sectors.Count(sector => sector.Kind != "Home") ?? 0;
+
+    private IEnumerable<(string Key, string Label)> Tabs
+    {
+        get
+        {
+            yield return ("overview", "Overview");
+            yield return ("members", "Members & roles");
+            yield return ("ships", "Ships");
+            foreach (CorpSectorStatus sector in _report?.Sectors ?? [])
+            {
+                yield return (SectorKey(sector), $"{(sector.Kind == "Home" ? "Home" : "Backup")} {sector.Sector}");
+            }
+            yield return ("threats", "Threats");
+            yield return ("activity", "Activity");
+        }
+    }
+
+    private static string SectorKey(CorpSectorStatus sector) => $"sector-{sector.Sector}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshAsync();
+        _refreshCancellation = new CancellationTokenSource();
+        _ = RefreshLoopAsync(_refreshCancellation.Token);
+    }
+
+    private async Task RefreshLoopAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                await RefreshAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        try
+        {
+            // The store returns a page at a time, oldest first: read on from the last message seen.
+            while (true)
+            {
+                IReadOnlyList<AgentTeamMessage> page = await TeamStore.GetMessagesAsync(TeamId, _lastMessageId);
+                if (page.Count == 0)
+                {
+                    break;
+                }
+                _messages.AddRange(page);
+                _lastMessageId = page[^1].Id;
+            }
+            _report = LLMSurvivingProxyAgent.Runtime.CorpStatus.Build(TeamId, _messages);
+            _error = null;
+        }
+        catch (Exception exception)
+        {
+            _error = exception.Message;
+        }
+    }
+
+    private string Name(string? agentId) =>
+        agentId is null ? "—"
+        : _report?.Members.FirstOrDefault(member => member.AgentId == agentId)?.TraderName is { } trader ? $"{trader} ({Short(agentId)})"
+        : Short(agentId);
+
+    private static string Short(string agentId) => agentId.Length > 2 && agentId.Contains('-') ? agentId[(agentId.LastIndexOf('-') + 1)..] : agentId;
+
+    private string SectorTag(int sector) =>
+        sector == _report?.HomeSector ? "(home)"
+        : _report?.Sectors.Any(known => known.Sector == sector) == true ? "(backup home)"
+        : string.Empty;
+
+    private static string Number(long? value) => value?.ToString("N0", CultureInfo.InvariantCulture) ?? "—";
+
+    private static string Credits(long? value) => value is { } credits ? credits.ToString("N0", CultureInfo.InvariantCulture) : "—";
+
+    private static string Ago(DateTimeOffset at)
+    {
+        TimeSpan age = DateTimeOffset.UtcNow - at;
+        return age.TotalMinutes < 1 ? "just now"
+            : age.TotalHours < 1 ? $"{(int)age.TotalMinutes} min ago"
+            : age.TotalDays < 1 ? $"{(int)age.TotalHours} h {age.Minutes} min ago"
+            : at.ToLocalTime().ToString("MMM d HH:mm", CultureInfo.InvariantCulture);
+    }
+
+    public void Dispose()
+    {
+        _refreshCancellation?.Cancel();
+        _refreshCancellation?.Dispose();
+    }
+}
