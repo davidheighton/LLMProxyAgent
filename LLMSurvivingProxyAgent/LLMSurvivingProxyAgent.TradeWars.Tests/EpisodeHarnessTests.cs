@@ -381,6 +381,114 @@ public sealed class EpisodeHarnessTests
     }
 
     [Fact]
+    public async Task TeamRunsPlayForTheCorpRatherThanTheBatchGoal()
+    {
+        // Batch b20261115-0117-e109e0 was created with FullyUpgradedShip; resumed as corp-x, its fully upgraded
+        // members ended "Completed" a minute after login (2026-12-03/04).
+        using var database = new TemporaryDatabase();
+        using var results = new TemporaryDirectory();
+        (HarnessStore harness, SqliteTrajectoryStore trajectories, HarnessBatch batch) = await SeedBatchAsync(database);
+        IReadOnlyList<HarnessEpisode> episodes = await SeedEpisodesAsync(harness, batch, 1);
+        var launcher = new FakeLauncher(new Dictionary<int, EpisodeProcessOutcome> { [1] = new(0, false, null) });
+        var scheduler = new HarnessScheduler(
+            harness, trajectories, launcher,
+            new SchedulerSettings(1, EpisodeGoal.FullyUpgradedShip, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), TimeOnly.MinValue, results.Path, TeamId: "corp-x"),
+            TextWriter.Null);
+
+        await scheduler.RunDueAsync(episodes, CancellationToken.None);
+
+        List<string> arguments = launcher.Launches[0].Arguments.ToList();
+        Assert.Equal(nameof(EpisodeGoal.TeamCorporation), arguments[arguments.IndexOf("--episode-goal") + 1]);
+        Assert.Equal("corp-x", arguments[arguments.IndexOf("--team-id") + 1]);
+    }
+
+    [Fact]
+    public void CorpMembersAreChosenByOrdinalSuffixOrAgentId()
+    {
+        var now = DateTimeOffset.UtcNow;
+        HarnessEpisode[] episodes = Enumerable.Range(1, 5)
+            .Select(ordinal => new HarnessEpisode($"b-{ordinal:D2}", "b", ordinal, $"learner-e109e0-{ordinal:D2}", "p.json",
+                HarnessEpisodeState.Paused, 1, null, null, null, now, now))
+            .ToArray();
+
+        Assert.Equal(5, CorpOperations.SelectMembers(episodes, null).Count);
+        Assert.Equal(
+            ["learner-e109e0-02", "learner-e109e0-04"],
+            CorpOperations.SelectMembers(episodes, "04, 02,learner-e109e0-02").Select(episode => episode.AgentId));
+        Assert.Equal("learner-e109e0-03", Assert.Single(CorpOperations.SelectMembers(episodes, "3")).AgentId);
+        ArgumentException missing = Assert.Throws<ArgumentException>(() => CorpOperations.SelectMembers(episodes, "09"));
+        Assert.Contains("learner-e109e0-01", missing.Message);
+    }
+
+    [Fact]
+    public async Task CorpResetPausesFinishedMembersButLeavesRunningOnesUnlessForced()
+    {
+        // A closed MTC leaves Completed/Error/Stopped episodes the recorder will not resume (2026-12-03/04: every
+        // restart needed hand-written SQL on both tables).
+        using var database = new TemporaryDatabase();
+        (HarnessStore harness, SqliteTrajectoryStore trajectories, HarnessBatch batch) = await SeedBatchAsync(database);
+        IReadOnlyList<HarnessEpisode> seeded = await SeedEpisodesAsync(harness, batch, 3);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        await harness.UpsertEpisodeAsync(seeded[0] with { State = HarnessEpisodeState.Completed, ResumeAfter = now.AddHours(5) });
+        await harness.UpsertEpisodeAsync(seeded[1] with { State = HarnessEpisodeState.Running });
+        await harness.UpsertEpisodeAsync(seeded[2] with { State = HarnessEpisodeState.Error });
+        await trajectories.UpsertEpisodeAsync(new TrajectoryEpisode(seeded[0].EpisodeId, seeded[0].AgentId, "m", now)
+        {
+            Status = EpisodeStatus.Completed,
+            EndedAt = now,
+            EndReason = "The ship is fully upgraded."
+        });
+        IReadOnlyList<HarnessEpisode> members = await harness.GetEpisodesAsync(batch.BatchId);
+
+        IReadOnlyList<CorpResetResult> results = await CorpOperations.ResetAsync(harness, trajectories, members, force: false, now);
+
+        Assert.Equal([true, false, true], results.Select(result => result.Reset));
+        IReadOnlyList<HarnessEpisode> after = await harness.GetEpisodesAsync(batch.BatchId);
+        Assert.Equal([HarnessEpisodeState.Paused, HarnessEpisodeState.Running, HarnessEpisodeState.Paused], after.Select(episode => episode.State));
+        Assert.Null(after[0].ResumeAfter);
+        TrajectoryEpisode resumed = (await trajectories.GetEpisodeAsync(seeded[0].EpisodeId))!;
+        Assert.Equal(EpisodeStatus.PausedOutOfTurns, resumed.Status);
+        Assert.Null(resumed.EndedAt);
+        Assert.Null(resumed.EndReason);
+
+        IReadOnlyList<CorpResetResult> forced = await CorpOperations.ResetAsync(
+            harness, trajectories, CorpOperations.SelectMembers(after, "02"), force: true, now);
+        Assert.True(Assert.Single(forced).Reset);
+        Assert.All(await harness.GetEpisodesAsync(batch.BatchId), episode => Assert.Equal(HarnessEpisodeState.Paused, episode.State));
+    }
+
+    [Fact]
+    public async Task CorpHoldPostsAMaintenanceMessageTheAgentsHonour()
+    {
+        using var database = new TemporaryDatabase();
+        var teamStore = new LLMSurvivingProxyAgent.Agent.SqliteAgentTeamStore(database.ConnectionString);
+        await teamStore.InitializeAsync();
+
+        await CorpOperations.HoldAsync(teamStore, "corp-x", 3);
+
+        AgentTeamMessage hold = Assert.Single(await teamStore.GetMessagesAsync("corp-x", 0));
+        Assert.Equal(("operator", "maintenance", "3"), (hold.FromAgentId, hold.Kind, hold.Body));
+        Assert.True(AutonomousTestWorker.MaintenanceHoldEnds(DateTimeOffset.MinValue, hold.Body, hold.SentAt) > DateTimeOffset.UtcNow.AddMinutes(2));
+        await Assert.ThrowsAsync<ArgumentException>(() => CorpOperations.HoldAsync(teamStore, "corp-x", 31));
+    }
+
+    [Fact]
+    public async Task CorpStatusJoinsEachMemberWithItsLiveTeamStatus()
+    {
+        using var database = new TemporaryDatabase();
+        (HarnessStore harness, SqliteTrajectoryStore trajectories, HarnessBatch batch) = await SeedBatchAsync(database);
+        IReadOnlyList<HarnessEpisode> members = await SeedEpisodesAsync(harness, batch, 2);
+        var teamStore = new LLMSurvivingProxyAgent.Agent.SqliteAgentTeamStore(database.ConnectionString);
+        await teamStore.InitializeAsync();
+        await teamStore.UpsertStatusAsync(new AgentTeamStatus("corp-x", "learner-t-02", "s", DateTimeOffset.UtcNow, true, 4167, 900, 1_500_000, "World Trade"));
+
+        IReadOnlyList<CorpMemberReport> report = await CorpOperations.GetStatusAsync(trajectories, teamStore, "corp-x", members);
+
+        Assert.Null(report[0].Live);
+        Assert.Equal((4167, "World Trade"), (report[1].Live!.CurrentSector, report[1].Live!.ActiveGoal));
+    }
+
+    [Fact]
     public async Task RollingRunKeepsSlotsFullAndStopsAtTheEpisodeLimit()
     {
         using var database = new TemporaryDatabase();

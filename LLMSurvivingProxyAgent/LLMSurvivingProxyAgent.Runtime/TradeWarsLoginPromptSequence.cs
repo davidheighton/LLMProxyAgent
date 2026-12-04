@@ -8,7 +8,10 @@ internal sealed class TradeWarsLoginPromptSequence(
 {
     // Game X replays the message log at login, one [Pause] per screen, ending with "[Pause] - Delete messages?
     // (Y/N) [N]" (Enter keeps them). A long fight left ~40 messages and six pauses locked an Enterprise out of the game.
-    private const int MaximumPauseResponses = 80;
+    // A corp offline for a day replays every deployed-fighter report: on 2026-12-04 ~33 game hours took ~1,400 pauses
+    // at about 11 a second, and a cap of 80 stopped all five members on every retry (each fresh login replays from the
+    // start). The cap only guards against a runaway loop, so it allows several minutes of replay.
+    private const int MaximumPauseResponses = 5000;
     private int _pauseResponses;
     private string? _loginName;
     private string? _traderAlias;

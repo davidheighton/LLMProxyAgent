@@ -76,9 +76,16 @@ public sealed class AgentJournalAppendOnlyTests
         SqliteConnection.ClearAllPools();
         foreach (var suffix in new[] { "", "-shm", "-wal", "-journal" })
         {
-            if (File.Exists(databasePath + suffix))
+            try
             {
-                File.Delete(databasePath + suffix);
+                if (File.Exists(databasePath + suffix))
+                {
+                    File.Delete(databasePath + suffix);
+                }
+            }
+            catch (IOException)
+            {
+                // A pooled connection from a parallel test can still hold the temp file; leaving it does not affect the result.
             }
         }
     }

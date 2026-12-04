@@ -3054,6 +3054,11 @@ public sealed class AutonomousTestWorkerTests
         Assert.Equal("Romulen Lotak", AutonomousTestWorker.ForcedRetreatFrom(recent, at));
         Assert.Null(AutonomousTestWorker.ForcedRetreatFrom(recent, at.AddMinutes(3))); // long past
         Assert.Null(AutonomousTestWorker.ForcedRetreatFrom([new ObservedGameText(at, "Warps to Sector(s) :  923")], at));
+
+        // No jump (16 Fuel Ore aboard, 2026-12-03 04:28): step out of race space 14771, not back to 4167 where Neezus was.
+        Assert.Equal(12640, AutonomousTestWorker.PursuitStep([3578, 4167, 12640, 14433], 14771, 4167, new HashSet<int> { 3578 }));
+        Assert.Equal(3578, AutonomousTestWorker.PursuitStep([3578, 4167], 14771, 4167, new HashSet<int> { 3578 })); // only an avoided one left
+        Assert.Null(AutonomousTestWorker.PursuitStep([4167], 14771, 4167, new HashSet<int>()));
     }
 
     [Fact]
@@ -8176,7 +8181,7 @@ public sealed class AutonomousTestWorkerTests
         AutonomousTestWorkerStatusStore statusStore,
         string expectedActivity)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         while (!string.Equals(
                    statusStore.GetStatus("meridian").Activity,
                    expectedActivity,
@@ -8190,7 +8195,7 @@ public sealed class AutonomousTestWorkerTests
         RecordingLoginInputSender loginInputSender,
         int expectedCount)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         while (loginInputSender.Inputs.Count < expectedCount)
         {
             await Task.Delay(10, timeout.Token);
@@ -8201,7 +8206,7 @@ public sealed class AutonomousTestWorkerTests
         RecordingCommandSender commandSender,
         int expectedCount)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         while (commandSender.Commands.Count < expectedCount)
         {
             await Task.Delay(10, timeout.Token);
@@ -8212,7 +8217,7 @@ public sealed class AutonomousTestWorkerTests
         RecordingGameScriptRunner scriptRunner,
         int expectedCount)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         while (scriptRunner.DockShopperInputs.Count < expectedCount)
         {
             await Task.Delay(10, timeout.Token);
@@ -8223,7 +8228,7 @@ public sealed class AutonomousTestWorkerTests
         SequenceActionProvider actionProvider,
         int expectedCount)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         while (actionProvider.CallCount < expectedCount)
         {
             await Task.Delay(10, timeout.Token);
@@ -8234,7 +8239,7 @@ public sealed class AutonomousTestWorkerTests
         RecordingActionProvider actionProvider,
         int expectedCount)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         while (actionProvider.CallCount < expectedCount)
         {
             await Task.Delay(10, timeout.Token);

@@ -2302,7 +2302,6 @@ public sealed partial class AutonomousTestWorker(
             !(scan.FederationSpace && FedSpaceProtects(snapshot, fledSector)) &&
             (SolIsFleeRefuge(snapshot) ? TerraSectorNumber : _team.HomeSector ?? _home?.HomeSector) is > 0 and { } refugeSector &&
             refugeSector != fledSector &&
-            snapshot.FuelOre is > 0 &&
             gameScriptRunner is IAutonomousPlanetOperations pursuitJump)
         {
             _nextPursuitJumpAt = DateTimeOffset.UtcNow.AddSeconds(90);
@@ -2315,7 +2314,8 @@ public sealed partial class AutonomousTestWorker(
             sessionState.Travel = null;
             try
             {
-                if (await pursuitJump.TransWarpAsync(currentAgentId, refugeSector, cancellationToken).ConfigureAwait(false) == TransWarpOutcome.Arrived)
+                if (snapshot.FuelOre is > 0 &&
+                    await pursuitJump.TransWarpAsync(currentAgentId, refugeSector, cancellationToken).ConfigureAwait(false) == TransWarpOutcome.Arrived)
                 {
                     string jumped = $"TransWarped from sector {fledSector} to {refugeSector}: the game fled us from {pursuer}, which follows.";
                     statusStore?.RecordDecision(currentAgentId, "Fled a pursuing alien", "FleeAlienThreat", jumped, situation);
@@ -2326,6 +2326,18 @@ public sealed partial class AutonomousTestWorker(
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 logger.LogWarning(exception, "Pursuit TransWarp failed for agent {AgentId}.", currentAgentId);
+            }
+            // No jump (too little Fuel Ore, no beam): step on by warp at once, away from where the pursuer was and out of
+            // avoided space (observed 2026-12-03 04:28: two jumps from 14771 fell through with 16 Fuel Ore aboard, and the
+            // Soyuz sat nearly two minutes in Cardassian space, losing 982 fighters).
+            if (PursuitStep(scan.Warps, fledSector, sessionState.PreviousSector, GetRouteAvoidSectors(sessionState)) is { } stepTo)
+            {
+                await commandSender.SendAsync(currentAgentId, new GameCommandRequest(GameCommand.MoveToSector, stepTo), cancellationToken)
+                    .ConfigureAwait(false);
+                await JournalCombatAsync(currentAgentId,
+                    $"Left sector {fledSector} for {stepTo} by warp: the game fled us from {pursuer} and the TransWarp to {refugeSector} did not go.",
+                    cancellationToken).ConfigureAwait(false);
+                return AutonomousTestActionResult.StatusRefreshSent;
             }
         }
 
@@ -7045,6 +7057,14 @@ public sealed partial class AutonomousTestWorker(
             : situation.RecentServerText;
 
     private DateTimeOffset _nextPursuitJumpAt;
+
+    /// <summary>
+    /// The warp out when a pursuit TransWarp cannot go: not the sector we are in, not where we came from (the pursuer's
+    /// side), not avoided; failing that, any other exit. Null when there is none.
+    /// </summary>
+    public static int? PursuitStep(IReadOnlyCollection<int> warps, int here, int? cameFrom, IReadOnlySet<int> avoided) =>
+        warps.Where(warp => warp != here && warp != cameFrom && !avoided.Contains(warp)).Cast<int?>().FirstOrDefault() ??
+        warps.Where(warp => warp != here && warp != cameFrom).Cast<int?>().FirstOrDefault();
     private static readonly Regex ForcedRetreatLine = new(@"You fled from (?<who>.+?) to sector \d+", RegexOptions.Compiled);
 
     /// <summary>The alien the game fled us from in the last 90 seconds, if any ("You fled from Romulen Lotak to sector 923").</summary>

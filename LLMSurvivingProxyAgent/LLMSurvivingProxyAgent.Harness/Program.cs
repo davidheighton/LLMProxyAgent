@@ -1,4 +1,5 @@
 using System.Globalization;
+using LLMSurvivingProxyAgent.Agent;
 using LLMSurvivingProxyAgent.Core;
 using LLMSurvivingProxyAgent.Harness;
 using LLMSurvivingProxyAgent.Models;
@@ -26,8 +27,21 @@ internal static class HarnessCli
                   resumes its own paused episodes after the game-day reset, rebuilds the report after every episode,
                   and waits 5 minutes after an error (stops after 5 errors in a row). Stops at --max-episodes,
                   after --hours, or when the stop file appears (default <data-dir>\harness.stop); running episodes finish.
-          resume  [--batch <id>]      Restart paused episodes whose game-day reset has passed.
+          resume  [--batch <id>] [--team-id <team>] [--agents 02,03]
+                                      Restart paused episodes whose game-day reset has passed. --team-id plays them as
+                                      a corp (TeamCorporation goal); --agents limits it to those members.
           status  [--batch <id>]      List episodes and their state.
+
+        Corp commands (the Corp.ps1 launcher uses these; see docs\CORP_LAUNCHER.md):
+          corp-status --batch <id> [--team-id <team>] [--agents 02,03] [--format text|json]
+                                      Each member's harness state, episode status and end reason, and its latest live
+                                      status on the corp channel (sector, turns, credits, goal, age).
+          corp-reset  --batch <id> [--agents 02,03] [--force true]
+                                      Put members' episodes back to Paused so 'resume' starts them. Members the harness
+                                      shows as Running are skipped unless --force true (only when their MTC is closed).
+          corp-hold   --team-id <team> [--minutes 3]
+                                      Post a maintenance hold: for that long (1-30 minutes) no member starts a hunt,
+                                      patrol or strike call, so none is mid-jump when MTC is closed.
           report  --batch <id>        Rebuild the batch report.
           cleanup [--batch <id>]      Remove finished learners' registry entries and profiles (logs are archived).
           bench   --brain pilot|strategic --models <spec>,<spec>,... [--samples 40] [--agent <id>]
@@ -85,6 +99,9 @@ internal static class HarnessCli
                 "loop" => await LoopAsync(options, dataDirectory, reportDirectory, harnessStore, trajectoryStore, cancellation.Token),
                 "resume" => await ResumeAsync(options, dataDirectory, reportDirectory, harnessStore, trajectoryStore, cancellation.Token),
                 "status" => await StatusAsync(options, harnessStore, cancellation.Token),
+                "corp-status" => await CorpStatusAsync(options, dataDirectory, harnessStore, trajectoryStore, cancellation.Token),
+                "corp-reset" => await CorpResetAsync(options, harnessStore, trajectoryStore, cancellation.Token),
+                "corp-hold" => await CorpHoldAsync(options, dataDirectory, cancellation.Token),
                 "report" => await ReportAsync(options, reportDirectory, harnessStore, trajectoryStore, cancellation.Token),
                 "cleanup" => await CleanupAsync(options, dataDirectory, harnessStore, cancellation.Token),
                 "bench" => await BenchAsync(options, connectionString, reportDirectory, cancellation.Token),
@@ -238,6 +255,10 @@ internal static class HarnessCli
         ITrajectoryStore trajectoryStore,
         CancellationToken cancellationToken)
     {
+        if (Get(options, "agents") is not null && Get(options, "batch") is null)
+        {
+            throw new ArgumentException("--agents needs --batch: member names are per batch.");
+        }
         string mtc = ResolveMtc(options);
         IReadOnlyList<HarnessBatch> batches = Get(options, "batch") is { } batchId
             ? [await harnessStore.GetBatchAsync(batchId, cancellationToken) ?? throw new ArgumentException($"Batch '{batchId}' was not found.")]
@@ -247,7 +268,9 @@ internal static class HarnessCli
         {
             IReadOnlyList<HarnessEpisode> episodes = await harnessStore.GetEpisodesAsync(batch.BatchId, cancellationToken);
             HarnessScheduler scheduler = CreateScheduler(options, dataDirectory, batch, mtc, harnessStore, trajectoryStore);
-            List<HarnessEpisode> due = episodes.Where(scheduler.IsDue).ToList();
+            List<HarnessEpisode> due = CorpOperations.SelectMembers(episodes, Get(options, "agents"))
+                .Where(scheduler.IsDue)
+                .ToList();
             if (due.Count == 0)
             {
                 continue;
@@ -279,6 +302,118 @@ internal static class HarnessCli
             string resume = episode.ResumeAfter is { } after ? $" resume after {after.ToLocalTime():g}" : string.Empty;
             Console.WriteLine($"{episode.EpisodeId,-32} {episode.AgentId,-22} {episode.State,-10} segments {episode.Segments}{resume}");
         }
+        return 0;
+    }
+
+    private static async Task<IReadOnlyList<HarnessEpisode>> GetMembersAsync(
+        Dictionary<string, string> options,
+        HarnessStore harnessStore,
+        CancellationToken cancellationToken)
+    {
+        string batchId = Require(options, "batch");
+        _ = await harnessStore.GetBatchAsync(batchId, cancellationToken)
+            ?? throw new ArgumentException($"Batch '{batchId}' was not found.");
+        return CorpOperations.SelectMembers(await harnessStore.GetEpisodesAsync(batchId, cancellationToken), Get(options, "agents"));
+    }
+
+    private static SqliteAgentTeamStore CreateTeamStore(string dataDirectory) =>
+        new(new SqliteConnectionStringBuilder { DataSource = Path.Combine(dataDirectory, "agents.db") }.ToString());
+
+    private static async Task<int> CorpStatusAsync(
+        Dictionary<string, string> options,
+        string dataDirectory,
+        HarnessStore harnessStore,
+        ITrajectoryStore trajectoryStore,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<HarnessEpisode> members = await GetMembersAsync(options, harnessStore, cancellationToken);
+        string? teamId = Get(options, "team-id");
+        SqliteAgentTeamStore? teamStore = null;
+        if (teamId is not null && File.Exists(Path.Combine(dataDirectory, "agents.db")))
+        {
+            teamStore = CreateTeamStore(dataDirectory);
+            await teamStore.InitializeAsync(cancellationToken);
+        }
+        IReadOnlyList<CorpMemberReport> statuses =
+            await CorpOperations.GetStatusAsync(trajectoryStore, teamStore, teamId, members, cancellationToken);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+
+        if (string.Equals(Get(options, "format"), "json", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(statuses.Select(status => new
+            {
+                status.Episode.AgentId,
+                status.Episode.EpisodeId,
+                status.Episode.Ordinal,
+                HarnessState = status.Episode.State.ToString(),
+                status.Episode.Segments,
+                status.Episode.LastExitCode,
+                TrajectoryStatus = status.TrajectoryStatus?.ToString(),
+                status.EndReason,
+                LiveUpdatedAt = status.Live?.UpdatedAt,
+                LiveAgeSeconds = status.Live is { } live ? (int?)(now - live.UpdatedAt).TotalSeconds : null,
+                status.Live?.CurrentSector,
+                status.Live?.Turns,
+                status.Live?.Credits,
+                status.Live?.ActiveGoal
+            }), new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            return 0;
+        }
+
+        Console.WriteLine($"{"Member",-20} {"Harness",-9} {"Episode",-17} {"Seg",4} {"Live",-9} {"Sector",6} {"Turns",7} {"Credits",14}  Goal / end reason");
+        foreach (CorpMemberReport status in statuses)
+        {
+            string age = status.Live is { } live ? Ago(now - live.UpdatedAt) : "-";
+            string detail = status.Episode.State is HarnessEpisodeState.Running or HarnessEpisodeState.Paused
+                ? status.Live?.ActiveGoal ?? string.Empty
+                : status.EndReason ?? status.Episode.LastError ?? string.Empty;
+            Console.WriteLine(
+                $"{status.Episode.AgentId,-20} {status.Episode.State,-9} {status.TrajectoryStatus?.ToString() ?? "-",-17} " +
+                $"{status.Episode.Segments,4} {age,-9} {status.Live?.CurrentSector?.ToString(CultureInfo.InvariantCulture) ?? "-",6} " +
+                $"{status.Live?.Turns?.ToString(CultureInfo.InvariantCulture) ?? "-",7} " +
+                $"{status.Live?.Credits?.ToString("N0", CultureInfo.InvariantCulture) ?? "-",14}  {Truncate(detail, 70)}");
+        }
+        return 0;
+
+        static string Ago(TimeSpan span) =>
+            span.TotalSeconds < 90 ? $"{span.TotalSeconds:0}s ago"
+            : span.TotalMinutes < 90 ? $"{span.TotalMinutes:0}m ago"
+            : span.TotalHours < 48 ? $"{span.TotalHours:0}h ago"
+            : $"{span.TotalDays:0}d ago";
+
+        static string Truncate(string text, int length) => text.Length <= length ? text : text[..(length - 1)] + "…";
+    }
+
+    private static async Task<int> CorpResetAsync(
+        Dictionary<string, string> options,
+        HarnessStore harnessStore,
+        ITrajectoryStore trajectoryStore,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<HarnessEpisode> members = await GetMembersAsync(options, harnessStore, cancellationToken);
+        bool force = string.Equals(Get(options, "force"), "true", StringComparison.OrdinalIgnoreCase);
+        IReadOnlyList<CorpResetResult> results =
+            await CorpOperations.ResetAsync(harnessStore, trajectoryStore, members, force, DateTimeOffset.UtcNow, cancellationToken);
+        foreach (CorpResetResult result in results)
+        {
+            string was = $"{result.Before}/{result.TrajectoryBefore?.ToString() ?? "none"}";
+            Console.WriteLine($"{result.Episode.AgentId,-20} {was,-30} {(result.Reset ? "-> Paused" : "skipped")}: {result.Note}");
+        }
+        return results.All(result => result.Reset) ? 0 : 1;
+    }
+
+    private static async Task<int> CorpHoldAsync(
+        Dictionary<string, string> options,
+        string dataDirectory,
+        CancellationToken cancellationToken)
+    {
+        string teamId = Require(options, "team-id");
+        int minutes = ParseInt(options, "minutes", 3, minimum: 1);
+        SqliteAgentTeamStore teamStore = CreateTeamStore(dataDirectory);
+        await teamStore.InitializeAsync(cancellationToken);
+        long messageId = await CorpOperations.HoldAsync(teamStore, teamId, minutes, cancellationToken);
+        Console.WriteLine(
+            $"Posted maintenance hold #{messageId} to {teamId}: no new hunts, patrols or strike calls for {minutes} minute(s).");
         return 0;
     }
 
