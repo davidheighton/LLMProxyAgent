@@ -41,9 +41,20 @@ public static class ReactiveRuleEngine
                 "Preserve the message with its sender, channel, receipt time, and trust-at-receipt; do not update verified world state.",
                 ReactiveActionKind.RecordAttributedObservation,
                 ReactiveActionKind.RequestStrategicReview),
-            ReactiveEventType.WorldObservationChanged => Deliberative(
+            // A verified ship-state change (sector, credits, fighters...) is routine bookkeeping: recorded, never sent to a
+            // model (observed 2026-11-30 09:00-17:00: 7,749 Reflex calls, all of this kind, about 12 hours of GPU time and
+            // 1,079 false "urgent"/"emergency" verdicts). Other sources still go to review as unverified reports.
+            ReactiveEventType.WorldObservationChanged when IsGameOrSimulation(reactiveEvent.Source) => new ReactiveDecision(
+                ReactiveMode.Informational,
                 "world-observation-changed",
-                "A world observation changed; request deliberative review without taking a game action.",
+                "A verified world observation changed; record it without review.",
+                false,
+                [new ReactiveActionIntent(ReactiveActionKind.RecordAttributedObservation, "Persist the verified change.")],
+                "The event is persisted only. No review, model call or game action is performed."),
+            ReactiveEventType.WorldObservationChanged => Deliberative(
+                "world-observation-changed-unverified",
+                "A world observation was reported by a non-session source; preserve it and request review.",
+                ReactiveActionKind.RecordAttributedObservation,
                 ReactiveActionKind.RequestStrategicReview),
             _ => Deliberative(
                 "unknown-event",

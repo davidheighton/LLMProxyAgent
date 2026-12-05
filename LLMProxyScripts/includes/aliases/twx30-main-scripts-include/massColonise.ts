@@ -137,6 +137,11 @@
   if ($PlanetInfo~Full[$bestCategory] = 0) and ($bestRate < 9999)
     # found a good planet to colonise
     setVar $PlanetCheck~Found 1
+  elseif ($PlanetInfo~Rate[2] <> "N/A") and ($PlanetInfo~Full[2] = 0)
+    # MTC 2026-11-27 (user): once the cheapest group is full, fill Organics as the corp's colonist reservoir for
+    # stocking new farms; it still stops when Organics production stops keeping pace with its colonists.
+    setVar $bestCategory 2
+    setVar $PlanetCheck~Found 1
   end
   
   return

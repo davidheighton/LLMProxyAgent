@@ -17,8 +17,10 @@ public sealed record GameplayRewardWeights
 
     // Observed: 22 holds cost 14,453 credits at StarDock (reports/event-log-learning.md).
     public long HoldValue { get; init; } = 650;
-    public long FighterValue { get; init; } = 100;
-    public long ShieldValue { get; init; } = 100;
+    // Observed Class 0 refurb quotes (2026-11-13): 231 credits per fighter, 118 per shield point. Valuing them at cost
+    // keeps a refurb purchase reward-neutral instead of teaching the agent that upgrading loses money.
+    public long FighterValue { get; init; } = 231;
+    public long ShieldValue { get; init; } = 118;
     public long DensityScannerValue { get; init; } = AutonomousTradePolicy.DensityScannerPurchaseCost;
     public long HoloScannerValue { get; init; } = AutonomousTradePolicy.MinimumHoloScannerUpgradeCredits;
     public long FuelOreValue { get; init; } = 20;
@@ -32,6 +34,7 @@ public sealed record GameplayRewardWeights
     public double MaxFightersBonus { get; init; } = 5;
     public double MaxShieldsBonus { get; init; } = 5;
     public double FullyUpgradedBonus { get; init; } = 25;
+    public double NewPlayerProgressBonus { get; init; } = 25;
 
     public double GetMilestoneBonus(EpisodeMilestone milestone) => milestone switch
     {
@@ -41,6 +44,9 @@ public sealed record GameplayRewardWeights
         EpisodeMilestone.MaxFighters => MaxFightersBonus,
         EpisodeMilestone.MaxShields => MaxShieldsBonus,
         EpisodeMilestone.FullyUpgraded => FullyUpgradedBonus,
+        EpisodeMilestone.ShipPurchased => NewPlayerProgressBonus,
+        EpisodeMilestone.PlanetColonized => NewPlayerProgressBonus,
+        EpisodeMilestone.SsmStarted => NewPlayerProgressBonus,
         _ => 0
     };
 }

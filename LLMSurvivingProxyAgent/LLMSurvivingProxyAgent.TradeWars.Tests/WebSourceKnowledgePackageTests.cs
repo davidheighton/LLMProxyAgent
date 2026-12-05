@@ -93,7 +93,7 @@ public sealed class WebSourceKnowledgePackageTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 

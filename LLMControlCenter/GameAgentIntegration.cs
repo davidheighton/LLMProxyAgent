@@ -487,6 +487,15 @@ public partial class MainWindow
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.Credits, "credits", status.Credits);
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.Fighters, "fighters", status.Fighters);
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.Shields, "shields", status.Shields);
+        // Game X's Info screen omits "Shield points" entirely at zero shields. The full Info block resets shields to
+        // 0, but without this the snapshot kept the previous value (observed: an Enterprise stripped to 1,030 fighters
+        // still read 2,500 shields, skipped re-arming at StarDock and was destroyed on its next trip).
+        if (!metadata.ContainsKey("shields") &&
+            status.ObservedFields.HasFlag(Core.ShipStatusFields.Fighters) &&
+            status.ObservedFields.HasFlag(Core.ShipStatusFields.TotalHolds))
+        {
+            metadata["shields"] = Convert.ToString(status.Shields, System.Globalization.CultureInfo.InvariantCulture) ?? "0";
+        }
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.HoldsEmpty, "holdsEmpty", status.HoldsEmpty);
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.TotalHolds, "holdsTotal", status.TotalHolds);
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.FuelOre, "fuelOre", status.FuelOre);
@@ -534,12 +543,23 @@ public partial class MainWindow
             return;
         }
 
+        // Prompt events carry the classified surface ("BBSName", "Password"); the worker's login guards also need the
+        // prompt line itself (the echoed name, the masked password), which the event log already records.
+        IReadOnlyDictionary<string, string>? proxyMetadata = gameEvent.Metadata;
+        if (gameEvent.Kind == GameAgentEventKind.ServerPrompt && !string.IsNullOrEmpty(gameEvent.PlainText))
+        {
+            var withText = proxyMetadata is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(proxyMetadata, StringComparer.Ordinal);
+            withText["promptText"] = gameEvent.PlainText.Length <= 200 ? gameEvent.PlainText : gameEvent.PlainText[..200];
+            proxyMetadata = withText;
+        }
         var proxyEvent = new ProxyGameEvent(
             gameEvent.Timestamp,
             eventKind,
             gameEvent.CurrentSector > 0 ? gameEvent.CurrentSector : null,
             gameEvent.PromptSurface,
-            gameEvent.Metadata);
+            proxyMetadata);
         if (!_dashboardHost.TryPublishGameEvent(DefaultAgentId, proxyEvent))
         {
             Core.GlobalModules.DebugLog(

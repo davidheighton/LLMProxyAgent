@@ -288,6 +288,12 @@ public partial class MainWindow
 
             bool isWorldTradeScript =
                 WorldTradeScriptStartPolicy.IsWorldTradeScriptReference(scriptReference);
+            // Pack2 Mass Colonise: like World Trade, it opens a settings menu whose GO! option must be selected.
+            bool isMassColoniseScript = scriptReference.EndsWith(
+                "planet-citadel/2-masscolonise--twx30-scripts-pack2.ts", StringComparison.OrdinalIgnoreCase);
+            // Pack2 Mass Upgrade opens the same kind of settings menu (Seek defaults on).
+            bool isMassUpgradeScript = scriptReference.EndsWith(
+                "trading-cashing/2-massupgrade-agent.ts", StringComparison.OrdinalIgnoreCase);
             DateTimeOffset now = DateTimeOffset.UtcNow;
             GameAgentContextSnapshot contextSnapshot = BuildGameAgentContextSnapshot();
             string? worldTradeBlockReason = WorldTradeScriptStartPolicy.GetBlockReason(
@@ -331,6 +337,20 @@ public partial class MainWindow
                         scriptReference = ResolveWorldTradeScriptPath(
                             scriptReference,
                             scriptsDirectory);
+                    }
+
+                    if (isMassColoniseScript)
+                    {
+                        string scriptsDirectory = GetConfiguredScriptsDirectoryValue();
+                        string resolved = Path.GetFullPath(Path.Combine(
+                            Path.GetFullPath(scriptsDirectory),
+                            scriptReference.Replace('/', Path.DirectorySeparatorChar)));
+                        if (string.IsNullOrWhiteSpace(scriptsDirectory) || !File.Exists(resolved))
+                        {
+                            return Task.FromResult(MtcRpcActionResult.Fail(
+                                $"Mass Colonise was not found under the configured scripts directory ('{resolved}')."));
+                        }
+                        scriptReference = resolved;
                     }
 
                     if (RequiresTradeWarsCommandPrompt(scriptReference))
@@ -415,6 +435,32 @@ public partial class MainWindow
                         return Task.FromResult(MtcRpcActionResult.Fail(
                             "TWX World Trade could not disable holo-scanning for the verified Density-only ship." +
                             stopStatus));
+                    }
+
+                    if (isMassColoniseScript &&
+                        !Core.ProxyGameOperations.TryHandleScriptMenuOption(
+                            interpreter,
+                            scriptReference,
+                            "MASSCOLONISE",
+                            "GO"))
+                    {
+                        bool stopped = Core.ProxyGameOperations.StopScriptByName(interpreter, scriptReference);
+                        return Task.FromResult(MtcRpcActionResult.Fail(
+                            "Mass Colonise loaded but its GO! menu option could not be selected." +
+                            (stopped ? " The waiting script was stopped." : " The waiting script could not be stopped.")));
+                    }
+
+                    if (isMassUpgradeScript &&
+                        !Core.ProxyGameOperations.TryHandleScriptMenuOption(
+                            interpreter,
+                            scriptReference,
+                            "MASSUPGRADE",
+                            "GO"))
+                    {
+                        bool stopped = Core.ProxyGameOperations.StopScriptByName(interpreter, scriptReference);
+                        return Task.FromResult(MtcRpcActionResult.Fail(
+                            "Mass Upgrade loaded but its GO! menu option could not be selected." +
+                            (stopped ? " The waiting script was stopped." : " The waiting script could not be stopped.")));
                     }
 
                     if (isWorldTradeScript &&

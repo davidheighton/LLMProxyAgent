@@ -238,7 +238,17 @@ public sealed class StrategicReviewService(
             AgentId = agentId,
             ReactiveActivity = AnalyzeReactiveActivity(recentReactiveEvents, previousReviews, now),
             ReviewReason = reviewReason,
-            IntegratedGameClient = integratedGameClient
+            // Only the scripts the worker can run: the whole catalog (hundreds of unreviewed filenames such as
+            // combat-defense/*.ts) padded every 8b review prompt to ~41 KB.
+            IntegratedGameClient = integratedGameClient is null
+                ? null
+                : integratedGameClient with
+                {
+                    ScriptCatalogEntries = integratedGameClient.ScriptCatalogEntries
+                        .Where(entry => integratedGameClient.ScriptCapabilities.Any(capability =>
+                            string.Equals(capability.Reference, entry.File, StringComparison.OrdinalIgnoreCase)))
+                        .ToArray()
+                }
         };
 
         var assessment = await reasoningProvider.AssessAsync(model, context, cancellationToken);

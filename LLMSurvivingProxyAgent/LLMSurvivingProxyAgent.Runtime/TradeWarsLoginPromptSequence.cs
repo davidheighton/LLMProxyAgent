@@ -6,7 +6,12 @@ internal sealed class TradeWarsLoginPromptSequence(
     string gameLetter,
     bool allowAuthenticatedCommandPrompt = false)
 {
-    private const int MaximumPauseResponses = 6;
+    // Game X replays the message log at login, one [Pause] per screen, ending with "[Pause] - Delete messages?
+    // (Y/N) [N]" (Enter keeps them). A long fight left ~40 messages and six pauses locked an Enterprise out of the game.
+    // A corp offline for a day replays every deployed-fighter report: on 2026-12-04 ~33 game hours took ~1,400 pauses
+    // at about 11 a second, and a cap of 80 stopped all five members on every retry (each fresh login replays from the
+    // start). The cap only guards against a runaway loop, so it allows several minutes of replay.
+    private const int MaximumPauseResponses = 5000;
     private int _pauseResponses;
     private string? _loginName;
     private string? _traderAlias;
@@ -16,6 +21,8 @@ internal sealed class TradeWarsLoginPromptSequence(
     private bool _loginNameSent;
     private bool _gameLetterSent;
     private bool _menuChoiceSent;
+    private int _menuChoices;
+    private const int MaximumMenuChoices = 2;
     private bool _newCharacterOffered;
     private bool _passwordSent;
     private bool _passwordConfirmationSent;
@@ -39,6 +46,16 @@ internal sealed class TradeWarsLoginPromptSequence(
     public bool ShouldStopAfterProgress => _menuChoiceSent || _newCharacterOffered || _passwordSent;
 
     public void SetLoginName(string loginName) => _loginName = loginName;
+
+    /// <summary>Re-entering the game from the TWGS menu: the BBS name was already accepted on this connection.</summary>
+    public void MarkLoginNameAccepted() => _loginNameSent = true;
+
+    /// <summary>Back at the game's own menu (a destroyed ship ends there): the game is already selected.</summary>
+    public void MarkGameSelected()
+    {
+        _loginNameSent = true;
+        _gameLetterSent = true;
+    }
 
     public void SetTraderAlias(string traderAlias) => _traderAlias = traderAlias;
 
@@ -77,12 +94,27 @@ internal sealed class TradeWarsLoginPromptSequence(
                 return LoginPromptResult.InputSent;
             case "ServerRegistration" when _gameLetterSent:
                 return LoginPromptResult.Ignored;
+            // Newer TWGS servers end the banner with the game-selection menu; it is also where an idle player lands.
+            case "GameSelection" when _loginNameSent && !_gameLetterSent:
+                await sendAsync(Encoding.ASCII.GetBytes(gameLetter), cancellationToken).ConfigureAwait(false);
+                _gameLetterSent = true;
+                return LoginPromptResult.InputSent;
+            case "GameSelection" when _gameLetterSent:
+                return LoginPromptResult.Ignored;
+            // A stray quit question is never part of a login: decline it, or both the login and the in-game watchdog
+            // wait on each other (observed 2026-11-27: a capture pilot sat at "Confirmed? (Y/N)?" for minutes).
+            case "QuitConfirmation":
+                await SendAsync("N", sendAsync, cancellationToken).ConfigureAwait(false);
+                return LoginPromptResult.InputSent;
             case "Pause" when _pauseResponses < MaximumPauseResponses:
                 _pauseResponses++;
                 await SendAsync("*", sendAsync, cancellationToken).ConfigureAwait(false);
                 return LoginPromptResult.InputSent;
-            case "Menu" when _gameLetterSent && !_menuChoiceSent:
+            case "Menu" when _gameLetterSent && _menuChoices < MaximumMenuChoices:
+                // A redrawn menu means the server dropped the choice (observed 2026-11-26: "unexpected or repeated
+                // 'Menu' prompt" stopped two members' logins at once); choose again before giving up.
                 _menuChoiceSent = true;
+                _menuChoices++;
                 await SendAsync("T*", sendAsync, cancellationToken).ConfigureAwait(false);
                 return LoginPromptResult.InputSent;
             case "DailyLog" when _menuChoiceSent:
@@ -180,6 +212,17 @@ internal sealed class TradeWarsLoginPromptSequence(
                 await SendAsync("Y", sendAsync, cancellationToken).ConfigureAwait(false);
                 _homePlanetNameConfirmed = true;
                 return LoginPromptResult.InputSent;
+            // After a death the game issues a new ship at login and asks to christen it ("You must now christen your
+            // new Kvertoo Sydney Shuttle ... What do you want to name your ship?"), even for an existing character.
+            case "ShipName" when !_newCharacterOffered && !_shipNameSent:
+                await SendAsync((_shipName is { Length: > 0 } ? _shipName : "Galileo") + "*", sendAsync, cancellationToken)
+                    .ConfigureAwait(false);
+                _shipNameSent = true;
+                return LoginPromptResult.InputSent;
+            case "NameConfirmation" when !_newCharacterOffered && _shipNameSent && !_shipNameConfirmed:
+                await SendAsync("Y", sendAsync, cancellationToken).ConfigureAwait(false);
+                _shipNameConfirmed = true;
+                return LoginPromptResult.InputSent;
             // New characters (and characters that logged off while landed) start at the planet prompt.
             case "Planet" when _passwordSent && NewCharacterSetupComplete &&
                                _planetExitsSent < MaximumPlanetExits:
@@ -193,6 +236,11 @@ internal sealed class TradeWarsLoginPromptSequence(
             case "MoveSector" when allowAuthenticatedCommandPrompt:
             case "StopInSector" when allowAuthenticatedCommandPrompt:
             case "AutopilotConfirmation" when allowAuthenticatedCommandPrompt:
+            // A ship that logged off mid-fight (or idle-kicked during one) re-enters straight into the encounter;
+            // these prompts only appear inside the game, so the login is complete and the worker answers them.
+            case "CombatAction" when allowAuthenticatedCommandPrompt:
+            case "FighterEncounter" when allowAuthenticatedCommandPrompt:
+            case "WarpConfirmation" when allowAuthenticatedCommandPrompt:
                 return LoginPromptResult.Authenticated;
             case "UnsupportedAccountSetup":
                 throw new InvalidDataException(

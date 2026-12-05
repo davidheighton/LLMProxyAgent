@@ -49,6 +49,7 @@ public partial class MainWindow
         await _dashboardStartGate.WaitAsync();
         try
         {
+            bool startingUp = _dashboardWebView is null;
             if (_dashboardWebView is null)
             {
                 string agentId = DefaultAgentId;
@@ -72,6 +73,8 @@ public partial class MainWindow
                     commandsApproved: false,
                     runDockShopperScript: RunMtcRpcScriptAsync,
                     isDockShopperRunning: IsStarDockShopperRunningAsync,
+                    isMassColoniseRunning: IsMassColoniseRunningAsync,
+                    isMassUpgradeRunning: IsMassUpgradeRunningAsync,
                     stopScriptByName: name => StopMtcRpcScriptAsync(null, name),
                     getRecentServerLines: GetRecentAgentServerLines,
                     getCurrentScriptInputPrompt: _gameAgent.GetCurrentScriptInputPrompt,
@@ -129,7 +132,7 @@ public partial class MainWindow
                 {
                     _gameAgent.EventRecorded += OnReactiveGameAgentEventRecorded;
                 }
-                var webView = new NativeWebView
+                var webView = new SafeNativeWebView
                 {
                     Source = _dashboardAddress,
                     HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
@@ -142,13 +145,13 @@ public partial class MainWindow
             if (_dashboardAddress is null || _dashboardWebView is null)
                 throw new InvalidOperationException("The embedded dashboard did not initialize.");
 
+            // The client always opens on the Live terminal (user, 2026-11-26): the startup navigation loads the
+            // dashboard page behind it, and later dashboard clicks show the dashboard as before.
+            bool showTerminal = IsDockedSessionWindow || startingUp;
             _activeWorkspaceNavigationId = IsDockedSessionWindow
                 ? "mtc-local-session"
-                : navigationId;
-            SetWorkspaceView(
-                IsDockedSessionWindow
-                    ? WorkspaceView.AgentTerminal
-                    : WorkspaceView.Dashboard);
+                : startingUp ? "agent-live" : navigationId;
+            SetWorkspaceView(showTerminal ? WorkspaceView.AgentTerminal : WorkspaceView.Dashboard);
             _dashboardWebView.Source = new Uri(_dashboardAddress, route.TrimStart('/'));
             RefreshWorkspaceNavigationState();
             if (Interlocked.Exchange(ref _automaticAgentStartupScheduled, 1) == 0)
@@ -616,8 +619,28 @@ public partial class MainWindow
             _dashboardHost.SetAgentStartupActivity(
                 DefaultAgentId,
                 "Startup: TradeWars is connected; starting the agent and account login.");
-            await _dashboardHost.StartAgentAsync(DefaultAgentId, cancellationToken)
-                .ConfigureAwait(false);
+            // Several MTCs starting together share the SQLite stores; a transient "database is locked" once left a
+            // corp member sitting at the login prompt for an hour. Retry a few times before giving up.
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    await _dashboardHost.StartAgentAsync(DefaultAgentId, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+                }
+                catch (Exception exception) when (
+                    attempt < 6 &&
+                    exception is not OperationCanceledException &&
+                    exception.ToString().Contains("database is locked", StringComparison.OrdinalIgnoreCase))
+                {
+                    _dashboardHost.SetAgentStartupActivity(
+                        DefaultAgentId,
+                        $"Startup: agent store busy (attempt {attempt}); retrying.");
+                    GlobalModules.DebugLog($"[Startup] agent start hit a locked database (attempt {attempt}); retrying.\n");
+                    await Task.Delay(TimeSpan.FromSeconds(5 * attempt), cancellationToken).ConfigureAwait(false);
+                }
+            }
             _dashboardHost.SetAgentStartupActivity(
                 DefaultAgentId,
                 "Agent started; waiting for game authentication and the first model decision.");
@@ -650,6 +673,26 @@ public partial class MainWindow
                 StringComparison.OrdinalIgnoreCase));
     }
 
+    private async Task<bool> IsMassColoniseRunningAsync()
+    {
+        IReadOnlyList<GameAgentRunningScriptSnapshot> scripts = await ListMtcRpcScriptsAsync()
+            .ConfigureAwait(false);
+        return scripts.Any(script =>
+            script.Name.StartsWith("2-masscolonise--twx30-scripts-pack2", StringComparison.OrdinalIgnoreCase) ||
+            script.Reference.Replace('\\', '/').EndsWith(
+                "planet-citadel/2-masscolonise--twx30-scripts-pack2.ts",
+                StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task<bool> IsMassUpgradeRunningAsync()
+    {
+        IReadOnlyList<GameAgentRunningScriptSnapshot> scripts = await ListMtcRpcScriptsAsync()
+            .ConfigureAwait(false);
+        return scripts.Any(script =>
+            script.Name.StartsWith("2-massupgrade", StringComparison.OrdinalIgnoreCase) ||
+            script.Reference.Replace('\\', '/').EndsWith("trading-cashing/2-massupgrade-agent.ts", StringComparison.OrdinalIgnoreCase));
+    }
+
     private async Task<bool> IsStarDockShopperRunningAsync()
     {
         IReadOnlyList<GameAgentRunningScriptSnapshot> scripts = await ListMtcRpcScriptsAsync()
@@ -662,11 +705,16 @@ public partial class MainWindow
                 StringComparison.OrdinalIgnoreCase));
     }
 
+    private static readonly TimeSpan CimCompletionTimeout = TimeSpan.FromMinutes(8);
+
     private async Task WaitForCimCompletionAsync(
         DateTimeOffset submittedAt,
         CancellationToken cancellationToken)
     {
-        DateTimeOffset deadline = DateTimeOffset.UtcNow.AddMinutes(3);
+        // A full port and warp download of a 30,000-sector game takes just over three minutes (observed 2026-12-01: 3m07s,
+        // 3m06s and 3m07s), so a three-minute wait failed every run, left the data "stale", and the CEO downloaded again
+        // at its next chance. Eight minutes leaves room for the map to grow.
+        DateTimeOffset deadline = DateTimeOffset.UtcNow + CimCompletionTimeout;
         while (DateTimeOffset.UtcNow < deadline)
         {
             IReadOnlyList<GameAgentEvent> recentEvents = _gameAgent.GetRecentEvents(700);

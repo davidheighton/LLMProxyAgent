@@ -703,7 +703,7 @@ public sealed class MacroExecutionTests
                 var path = _databasePath + suffix;
                 if (File.Exists(path))
                 {
-                    File.Delete(path);
+                    TestDirectoryCleanup.DeleteFile(path);
                 }
             }
             return ValueTask.CompletedTask;

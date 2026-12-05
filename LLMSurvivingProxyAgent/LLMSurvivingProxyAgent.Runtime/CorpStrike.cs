@@ -1,0 +1,154 @@
+namespace LLMSurvivingProxyAgent.Runtime;
+
+/// <summary>
+/// Joint strike on a big alien ship (user, 2026-11-29): the capture pilot's interdictor holds the alien while the defender
+/// throws a few large salvos to wear its fighters down, then the defender leaves and the capture pilot takes the rest with
+/// capture-sized waves. Both stage in the sector next to the alien and warp in at the same moment.
+/// </summary>
+public static class CorpStrike
+{
+    /// <summary>
+    /// The share of the Farm 2 treasury the CEO lets one solo hunt cost in fighters (user, 2026-11-30: "the agents/CEO should
+    /// make the decision based on how expensive it is ... left to the CEO running the current corp"). Bigger targets wait for
+    /// a two-ship strike, which is always allowed.
+    /// </summary>
+    public const double SoloHuntBudgetShare = 0.03;
+
+    /// <summary>Credits a fighter costs to replace at a Class 0 port.</summary>
+    public const int FighterReplacementCost = 200;
+
+    /// <summary>The CEO's solo-hunt budget for a treasury balance.</summary>
+    public static long SoloHuntBudget(long treasury, double share = SoloHuntBudgetShare) => (long)(Math.Max(0, treasury) * share);
+
+    /// <summary>What a solo fight is expected to cost in replacement fighters.</summary>
+    public static long SoloHuntCost(int alienFighters, double lossPerKill) =>
+        (long)Math.Ceiling(Math.Max(0, alienFighters) * Math.Max(0, lossPerKill) * FighterReplacementCost);
+
+    /// <summary>
+    /// Whether a sighting is worth the trip: unknown strength may go and look (user, 2026-11-30: small unknown hulls such as
+    /// the Breen Tradeship are worth capturing to learn their stats); the scan on arrival decides the fight.
+    /// </summary>
+    public static bool SoloHuntTripAffordable(int reportedFighters, double lossPerKill, long? budget) =>
+        budget is not null && (reportedFighters <= 0 || SoloHuntAffordable(reportedFighters, lossPerKill, budget));
+
+    /// <summary>A solo fight goes ahead only on a target of known strength whose expected cost fits the CEO's budget.</summary>
+    public static bool SoloHuntAffordable(int alienFighters, double lossPerKill, long? budget) =>
+        budget is { } allowed && alienFighters > 0 && SoloHuntCost(alienFighters, lossPerKill) <= allowed;
+
+    /// <summary>The smallest alien fleet worth a two-ship strike; anything smaller the capture pilot fights alone.</summary>
+    public const int MinimumTargetFighters = 30_000;
+
+    /// <summary>
+    /// A capture pilot this weak calls no strike: the defender would have to strip the alien to a few hundred fighters
+    /// (observed 2026-11-30 09:21: the Soyuz, left with 2,589 after four solo fights, called one on a 90k Marauder).
+    /// </summary>
+    public const int MinimumCapturerFighters = 20_000;
+
+    /// <summary>Fighters the defender keeps aboard after its salvos, to leave the sector safely.</summary>
+    public const int DefenderReserve = 5_000;
+
+    /// <summary>A big hull of unknown odds is finished only at this many times its remaining fighters.</summary>
+    public const int UnknownHullFinishOdds = 3;
+
+    /// <summary>How long the caller waits for the defender to reach the staging sector.</summary>
+    public static readonly TimeSpan ReadyWait = TimeSpan.FromMinutes(4);
+
+    /// <summary>How long both ships wait in the alien's sector for the salvos before calling the strike off.</summary>
+    public static readonly TimeSpan EngageWait = TimeSpan.FromMinutes(2);
+
+    /// <summary>The lead time of a "go": both members warp into the alien's sector at this moment.</summary>
+    public static readonly TimeSpan GoLead = TimeSpan.FromSeconds(8);
+
+    /// <summary>
+    /// The plan, or null when a strike does not fit: the capture pilot could take the alien alone, or the two fleets
+    /// together are not enough. <c>Leave</c> is what the defender's salvos stop at - the most the capture pilot can finish
+    /// at its hunt margin - and <c>DefenderSpend</c> what wearing the rest down should cost the defender.
+    /// </summary>
+    public static StrikePlan? Plan(
+        int alienFighters,
+        int capturerFighters,
+        int defenderFighters,
+        (double Rate, bool Calculated) loss,
+        int capturerReserve)
+    {
+        if (alienFighters < MinimumTargetFighters || capturerFighters < MinimumCapturerFighters ||
+            capturerFighters <= capturerReserve || loss.Rate <= 0)
+        {
+            return null;
+        }
+        int leave = loss.Calculated
+            ? (int)Math.Floor((capturerFighters - capturerReserve) / (loss.Rate * 1.3))
+            : capturerFighters / UnknownHullFinishOdds;
+        if (leave >= alienFighters)
+        {
+            return null; // the capture pilot's own hunt can take it
+        }
+        leave = Math.Max(1, leave);
+        int spend = (int)Math.Ceiling((alienFighters - leave) * loss.Rate * 1.15);
+        return defenderFighters - spend >= DefenderReserve
+            ? new StrikePlan(alienFighters, leave, spend)
+            : null;
+    }
+
+    /// <summary>
+    /// The defender's next salvo: enough to bring the alien down to <paramref name="leave"/>, never cutting into the
+    /// reserve. Zero when the work is done or no fighters are left to send.
+    /// </summary>
+    public static int DefenderSalvo(int theirs, int leave, int ours, double lossPerKill)
+    {
+        if (theirs <= leave)
+        {
+            return 0;
+        }
+        int wanted = (int)Math.Ceiling((theirs - leave) * lossPerKill);
+        return Math.Max(0, Math.Min(wanted, ours - DefenderReserve));
+    }
+}
+
+/// <summary>A joint strike's numbers: the alien's fleet, what the salvos leave for the capture pilot, the defender's cost.</summary>
+public sealed record StrikePlan(int AlienFighters, int Leave, int DefenderSpend);
+
+/// <summary>The game's deployed-fighter display (G): the sectors listed under its "=====" rule, up to "Total".</summary>
+public static class DeployedFighterList
+{
+    public static IReadOnlyList<int> Parse(IEnumerable<string> lines)
+    {
+        var sectors = new List<int>();
+        bool listing = false;
+        foreach (string raw in lines)
+        {
+            string line = raw.Trim();
+            if (line.StartsWith("====", StringComparison.Ordinal))
+            {
+                listing = true;
+                continue;
+            }
+            if (!listing)
+            {
+                continue;
+            }
+            if (System.Text.RegularExpressions.Regex.IsMatch(line, @"^[\d,.]+[TMB]?\s+Total\b"))
+            {
+                break;
+            }
+            string first = line.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+            if (int.TryParse(first, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int sector) &&
+                sector > 0 && !sectors.Contains(sector))
+            {
+                sectors.Add(sector);
+            }
+        }
+        return sectors;
+    }
+
+    /// <summary>Ship types worth a two-ship strike when a grid fighter reports them (user, 2026-11-29: Breen, Klingon ...).</summary>
+    public static readonly IReadOnlyList<string> StrikeHullWords =
+    [
+        "Interdictor", "Warship", "Cruiser", "Marauder", "Dreadnaught", "Dreadnought", "Keldon", "Galor", "Vor'Cha",
+        "Warbird", "D'deridex", "Battleship", "Destroyer"
+    ];
+
+    /// <summary>Whether a grid report's ship type is a big hull worth calling a strike on.</summary>
+    public static bool IsStrikeHull(string? ship) =>
+        ship is { Length: > 0 } hull && StrikeHullWords.Any(word => hull.Contains(word, StringComparison.OrdinalIgnoreCase));
+}

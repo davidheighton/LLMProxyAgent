@@ -78,7 +78,47 @@ public sealed class SqliteAgentTeamStoreTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
+        }
+    }
+
+    [Fact]
+    public async Task TeamChannelReturnsMessagesAfterACursorScopedToTheTeam()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(directory, "agents.db"),
+                Pooling = false
+            }.ToString();
+            var store = new SqliteAgentTeamStore(connectionString);
+            await store.InitializeAsync();
+            await store.InitializeAsync(); // Idempotent: the channel table is created once.
+
+            long first = await store.PostMessageAsync("corp-x", "learner-01", null, "avoid", "26991|alien territory");
+            long second = await store.PostMessageAsync("CORP-X", "learner-02", "learner-01", "villain", "6434|Breen|Robber Pova");
+            await store.PostMessageAsync("other-team", "learner-09", null, "avoid", "1|elsewhere");
+
+            IReadOnlyList<AgentTeamMessage> all = await store.GetMessagesAsync("corp-x", 0);
+            Assert.Equal([first, second], all.Select(message => message.Id));
+            Assert.Null(all[0].ToAgentId);
+            Assert.Equal("learner-01", all[1].ToAgentId);
+            Assert.Equal("villain", all[1].Kind);
+            Assert.Equal("6434|Breen|Robber Pova", all[1].Body);
+
+            AgentTeamMessage unread = Assert.Single(await store.GetMessagesAsync("corp-x", first));
+            Assert.Equal(second, unread.Id);
+            Assert.Empty(await store.GetMessagesAsync("corp-x", second));
+
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                store.PostMessageAsync("corp-x", "learner-01", null, "note", new string('x', 4001)));
+        }
+        finally
+        {
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 }

@@ -98,7 +98,7 @@ public class AppPreferences
     public bool HasMainWindowSize { get; private set; }
     public double MainWindowWidth { get; private set; }
     public double MainWindowHeight { get; private set; }
-    public string GameAgentProvider { get; set; } = "lmstudio";
+    public string GameAgentProvider { get; set; } = "ollama";
     public string GameAgentLmStudioEndpoint { get; set; } = "http://127.0.0.1:1234/v1/chat/completions";
     public int GameAgentLmStudioPort { get; set; } = 1234;
     public int GameAgentOllamaPort { get; set; } = 11434;
@@ -620,7 +620,7 @@ public class AppPreferences
             "anthropic" => "anthropic",
             "lmstudio" => "lmstudio",
             "lm-studio" => "lmstudio",
-            _ => "lmstudio",
+            _ => "ollama",
         };
     }
 

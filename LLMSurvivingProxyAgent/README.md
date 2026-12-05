@@ -413,6 +413,9 @@ FROM trajectory_steps WHERE reward_verified = 1 GROUP BY action ORDER BY avg_rew
 
 ## Episode harness
 
+> To start, stop or watch a corp, use the launcher at the repository root (`.\Corp.ps1`). It does the whole
+> sequence below for you; see [docs/CORP_LAUNCHER.md](../docs/CORP_LAUNCHER.md).
+
 `LLMSurvivingProxyAgent.Harness` runs repeatable learning episodes. Each episode is a brand-new character in
 its own MTC process, scored automatically from the trajectory data above.
 

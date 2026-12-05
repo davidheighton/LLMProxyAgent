@@ -11,6 +11,9 @@ namespace LLMSurvivingProxyAgent.TradeWars.Tests;
 
 public sealed class AutonomousLoginWorkerTests
 {
+    // Generous: these only wait on in-process work, which stalls under a loaded full-suite run.
+    private static readonly TimeSpan LoadTolerantTimeout = TimeSpan.FromSeconds(30);
+
     [Fact]
     public async Task DecoderRecognizesNameAndNewCharacterPrompts()
     {
@@ -100,7 +103,7 @@ public sealed class AutonomousLoginWorkerTests
         {
             await worker.StartAsync(CancellationToken.None);
             using var client = await proxyListener.AcceptTcpClientAsync()
-                .WaitAsync(TimeSpan.FromSeconds(5));
+                .WaitAsync(LoadTolerantTimeout);
             var stream = client.GetStream();
 
             await stream.WriteAsync(new byte[] { 255, 253 });
@@ -109,7 +112,7 @@ public sealed class AutonomousLoginWorkerTests
             var negotiationResponse = new byte[6];
             await stream.ReadExactlyAsync(negotiationResponse)
                 .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(5));
+                .WaitAsync(LoadTolerantTimeout);
             Assert.Equal(new byte[] { 255, 252, 246, 255, 254, 1 }, negotiationResponse);
 
             await SendPromptAndExpectAsync(
@@ -235,7 +238,7 @@ public sealed class AutonomousLoginWorkerTests
         {
             await worker.StartAsync(CancellationToken.None);
             using var client = await proxyListener.AcceptTcpClientAsync()
-                .WaitAsync(TimeSpan.FromSeconds(5));
+                .WaitAsync(LoadTolerantTimeout);
             var stream = client.GetStream();
 
             await SendPromptAndExpectAsync(
@@ -285,28 +288,28 @@ public sealed class AutonomousLoginWorkerTests
         {
             await worker.StartAsync(CancellationToken.None);
             using var client = await proxyListener.AcceptTcpClientAsync()
-                .WaitAsync(TimeSpan.FromSeconds(5));
+                .WaitAsync(LoadTolerantTimeout);
             var stream = client.GetStream();
             await stream.WriteAsync(Encoding.ASCII.GetBytes(
                 "Please enter your name (ENTER for none):\r\n"));
             var name = Encoding.ASCII.GetBytes("existing-trader\r");
             var actualName = new byte[name.Length];
-            await stream.ReadExactlyAsync(actualName).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            await stream.ReadExactlyAsync(actualName).AsTask().WaitAsync(LoadTolerantTimeout);
             Assert.Equal(name, actualName);
 
             await stream.WriteAsync(Encoding.ASCII.GetBytes(
                 "Server registered to: test server\r\n"));
             var letter = new byte[1];
-            await stream.ReadExactlyAsync(letter).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            await stream.ReadExactlyAsync(letter).AsTask().WaitAsync(LoadTolerantTimeout);
             Assert.Equal(Encoding.ASCII.GetBytes("E"), letter);
             await stream.WriteAsync(Encoding.ASCII.GetBytes("Enter your choice:\r\n"));
             var trade = new byte[2];
-            await stream.ReadExactlyAsync(trade).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            await stream.ReadExactlyAsync(trade).AsTask().WaitAsync(LoadTolerantTimeout);
             Assert.Equal(Encoding.ASCII.GetBytes("T\r"), trade);
 
             await stream.WriteAsync(Encoding.ASCII.GetBytes("Password:\r\n"));
             var result = new byte[1];
-            var read = await stream.ReadAsync(result).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            var read = await stream.ReadAsync(result).AsTask().WaitAsync(LoadTolerantTimeout);
             Assert.Equal(0, read);
         }
         finally
@@ -335,7 +338,7 @@ public sealed class AutonomousLoginWorkerTests
         {
             await worker.StartAsync(CancellationToken.None);
             using var client = await proxyListener.AcceptTcpClientAsync()
-                .WaitAsync(TimeSpan.FromSeconds(5));
+                .WaitAsync(LoadTolerantTimeout);
             var stream = client.GetStream();
 
             await SendPromptAndExpectAsync(
@@ -350,7 +353,7 @@ public sealed class AutonomousLoginWorkerTests
             await SendPromptAndExpectAsync(stream, "Password:\r\n", "local-test-password\r");
             await stream.WriteAsync(Encoding.ASCII.GetBytes("Password:\r\n"));
             var result = new byte[1];
-            var read = await stream.ReadAsync(result).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            var read = await stream.ReadAsync(result).AsTask().WaitAsync(LoadTolerantTimeout);
             Assert.Equal(0, read);
         }
         finally
@@ -449,7 +452,7 @@ public sealed class AutonomousLoginWorkerTests
         var actual = new byte[expected.Length];
         await stream.ReadExactlyAsync(actual)
             .AsTask()
-            .WaitAsync(TimeSpan.FromSeconds(5));
+            .WaitAsync(LoadTolerantTimeout);
         Assert.Equal(expected, actual);
     }
 

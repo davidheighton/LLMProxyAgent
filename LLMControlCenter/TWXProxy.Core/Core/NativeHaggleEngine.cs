@@ -420,6 +420,11 @@ public sealed class NativeHaggleEngine
     private bool _hasLastKnownEmptyHolds;
     private int _lastKnownExperience = 1000;
     private bool _tradeSuppressed;
+    // Set once a price quote has been handled in the current trade. Observed 2026-11-25: a World Trade script's own
+    // offer ("4324") was let through as a "pre-offer" send because the engine had not yet booked its first bid, so
+    // both answered the quote; the engine's second bid then reached the Command prompt and the game offered a
+    // move/TransWarp to that "sector".
+    private bool _offerSeenInTrade;
     private RetryHint? _retryHint;
     private int _completedHaggles;
     private int _successfulHaggles;
@@ -719,6 +724,9 @@ public sealed class NativeHaggleEngine
     private bool AllowScriptTradeSetupSend(string text)
     {
         if (!HasMeaningfulActiveTrade())
+            return false;
+
+        if (_offerSeenInTrade)
             return false;
 
         bool preOfferPending =
@@ -1189,6 +1197,9 @@ public sealed class NativeHaggleEngine
     {
         if (_session == null || _session.TradeQty <= 0)
             return null;
+
+        // From the first price quote on, any script send in this trade is a haggle answer, not trade setup.
+        _offerSeenInTrade = true;
 
         if (!string.IsNullOrEmpty(buySell) &&
             !string.Equals(_session.BuySell, buySell, StringComparison.OrdinalIgnoreCase))
@@ -3147,6 +3158,7 @@ public sealed class NativeHaggleEngine
 
     private void ClearTradeState()
     {
+        _offerSeenInTrade = false;
         _session = null;
         _pendingProductKey = null;
         _pendingBuySell = null;

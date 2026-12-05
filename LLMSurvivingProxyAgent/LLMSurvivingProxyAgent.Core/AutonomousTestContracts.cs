@@ -52,7 +52,8 @@ public enum AutonomousTestAction
     BuyCargoHolds,
     BuyFighters,
     BuyShields,
-    CloseRefurbMenu
+    CloseRefurbMenu,
+    TravelToSector
 }
 
 public enum StarDockShopperStage
@@ -166,6 +167,10 @@ public sealed record AutonomousTestActionContext(
     public string AgentId { get; init; } = string.Empty;
     public string TeamId { get; init; } = string.Empty;
     public IReadOnlyList<AgentTeamStatus> TeamMembers { get; init; } = [];
+    /// <summary>The corp role the CEO gave this member (ops, earner, colonizer, defender, capturer); null in solo play.</summary>
+    public string? CorpRole { get; init; }
+    /// <summary>False when the corp role leaves World Trade to another member; always true in solo play.</summary>
+    public bool WorldTradeAllowed { get; init; } = true;
     public bool GameActionsEnabled { get; init; }
     public AutonomousActionObjective? ActiveObjective { get; init; }
     public int? StarDockSector { get; init; }
@@ -193,10 +198,29 @@ public sealed record AutonomousTestActionContext(
     public IReadOnlyList<AdjacentSectorKnowledge> AdjacentSectorKnowledge { get; init; } = [];
     public IReadOnlyList<AutonomousActionKnowledgeItem> RelevantKnowledge { get; init; } = [];
     public bool ExplorationRequired { get; init; }
+    /// <summary>Multi-hop destinations the worker can travel to without further model calls.</summary>
+    public IReadOnlyList<AutonomousTravelDestination> TravelDestinations { get; init; } = [];
+    /// <summary>The travel routine currently in progress, if any.</summary>
+    public AutonomousTravelDestination? ActiveTravel { get; init; }
+
+    /// <summary>Per-action results learned from this agent's recent episodes (best first).</summary>
+    public IReadOnlyList<LearnedActionOutcome> LearnedOutcomes { get; init; } = [];
+
+    /// <summary>The chosen home sector (deepest sector of the best bubble) where planets are built, if known.</summary>
+    public AutonomousHomeCandidate? Home { get; init; }
 
     /// <summary>Situation tags used to select playbook entries for this decision.</summary>
     public IReadOnlyList<string> SituationTags { get; init; } = [];
 }
+
+/// <summary>
+/// A destination for the TravelToSector routine. The worker follows the plotted route one verified
+/// adjacent hop at a time and only returns to the Pilot on arrival or when the route is interrupted.
+/// </summary>
+public sealed record AutonomousTravelDestination(
+    int Sector,
+    string Label,
+    int Hops);
 
 public sealed record AutonomousActionObjective(
     string Goal,
@@ -259,7 +283,11 @@ public enum GameCommand
     TradeAtCurrentPort,
     PlotCourseToSector,
     ContinuePausePrompt,
-    ResolveFighterEncounter
+    ResolveFighterEncounter,
+    DeclineWarpConfirmation,
+    FleeCombat,
+    LeaveFighterDeploymentUnchanged,
+    BackOutOfStalledMenu
 }
 
 public sealed record GameCommandRequest(
@@ -308,6 +336,21 @@ public interface IAutonomousGameWorldProvider
 {
     Task<int?> GetStarDockSectorAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Sectors one warp from <paramref name="sector"/> (warping into it) where the map records our own or our corp's
+    /// fighters. TWX keeps these from sector displays, the deployed-fighter scan (G) and fighter-loss reports.
+    /// </summary>
+    /// <summary>Our own or our corp's fighters the map records in a sector (null when unknown or not ours).</summary>
+    Task<int?> GetOwnedFighterCountAsync(int sector, CancellationToken cancellationToken = default) =>
+        Task.FromResult<int?>(null);
+
+    Task<IReadOnlyList<int>> GetOwnedFighterSectorsNextToAsync(int sector, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<int>>([]);
+
+    /// <summary>Class 0 ports this member's map knows (Sol, Rylos, Alpha Centauri): sector to port name.</summary>
+    Task<IReadOnlyDictionary<int, string>> GetClassZeroPortsAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyDictionary<int, string>>(new Dictionary<int, string>());
+
     Task<int?> GetNextSectorTowardStarDockAsync(
         int currentSector,
         CancellationToken cancellationToken = default);
@@ -329,9 +372,83 @@ public interface IAutonomousGameWorldProvider
         int sector,
         CancellationToken cancellationToken = default);
 
+    /// <summary>The recorded trading port class (1-8) of a sector, or null when no live port is recorded.</summary>
+    Task<int?> GetPortClassAsync(
+        int sector,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<int?>(null);
+
     Task<int?> GetNextSectorTowardNearestRefurbPortAsync(
         int currentSector,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Shortest known route including both endpoints, or empty when no route is known.</summary>
+    Task<IReadOnlyList<int>> GetRouteAsync(
+        int currentSector,
+        int targetSector,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<int>>(Array.Empty<int>());
+
+    /// <summary>Shortest known route that never enters <paramref name="avoidSectors"/> (endpoints excepted).</summary>
+    Task<IReadOnlyList<int>> GetRouteAvoidingAsync(
+        int currentSector,
+        int targetSector,
+        IReadOnlySet<int> avoidSectors,
+        CancellationToken cancellationToken = default) =>
+        avoidSectors.Count == 0
+            ? GetRouteAsync(currentSector, targetSector, cancellationToken)
+            : Task.FromResult<IReadOnlyList<int>>(Array.Empty<int>());
+
+    /// <summary>
+    /// Like <see cref="GetRouteAvoidingAsync"/> but allowed through sectors that only hold recorded hostile fighters
+    /// or mines; the fighter-encounter handler pays, clears (aliens only) or retreats there. Used when every route
+    /// is fighter-blocked (observed: all approaches to a busy StarDock).
+    /// </summary>
+    Task<IReadOnlyList<int>> GetRouteThroughHostilesAsync(
+        int currentSector,
+        int targetSector,
+        IReadOnlySet<int> avoidSectors,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<int>>(Array.Empty<int>());
+
+    /// <summary>
+    /// Ranked home-sector candidates: the deepest sector of single-gate bubbles free of hostile fighters, mines, and
+    /// foreign planets, best first. Empty when the provider has no map.
+    /// </summary>
+    Task<IReadOnlyList<AutonomousHomeCandidate>> GetHomeCandidatesAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AutonomousHomeCandidate>>([]);
+
+    /// <summary>
+    /// The sectors of the one-gate bubble holding <paramref name="sector"/>, deepest first (gate excluded); empty when
+    /// it lies in no such bubble. Unlike the home candidates, the corp's own planets and fighters never rule it out.
+    /// </summary>
+    Task<IReadOnlyList<int>> GetBubbleSectorsDeepestFirstAsync(
+        int sector,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<int>>([]);
+
+    /// <summary>
+    /// Live trading ports (classes 1-8) the map knows within <paramref name="maxHops"/> warps of
+    /// <paramref name="sector"/>, nearest first, with the trading amounts last seen on each (null when never seen).
+    /// </summary>
+    Task<IReadOnlyList<AutonomousNearbyPort>> GetPortsWithinHopsAsync(
+        int sector,
+        int maxHops,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AutonomousNearbyPort>>([]);
+
+    /// <summary>The nearest reachable StarDock or fresh Class 0 port, or null.</summary>
+    Task<int?> GetNearestRefurbPortSectorAsync(
+        int currentSector,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<int?>(null);
+
+    /// <summary>True when recorded sector data shows hostile fighters or mines.</summary>
+    Task<bool> IsSectorHazardousAsync(
+        int sector,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
 }
 
 public interface IAutonomousPortTradeOpportunityProvider
@@ -407,7 +524,43 @@ public interface IAutonomousGameScriptRunner
                 "2-worldtrade.ts",
                 StringComparison.OrdinalIgnoreCase)
                 ? IsWorldTradeModeRunningAsync(agentId, cancellationToken)
-                : Task.FromResult(false);
+                : Path.GetFileName(scriptName).Equals(
+                    MassColoniseScriptFileName,
+                    StringComparison.OrdinalIgnoreCase)
+                    ? IsMassColoniseRunningAsync(agentId, cancellationToken)
+                    : Task.FromResult(false);
+
+    /// <summary>The Pack2 Mass Colonise script (TransWarp colonising from the home sector's planets).</summary>
+    const string MassColoniseScriptReference = "planet-citadel/2-masscolonise--twx30-scripts-pack2.ts";
+    const string MassColoniseScriptFileName = "2-masscolonise--twx30-scripts-pack2.ts";
+
+    /// <summary>
+    /// At the home sector's Command prompt: starts the Pack2 Mass Colonise script (its GO! option selected). It
+    /// TransWarps between FedSpace and the sector, using planet or port Fuel Ore, until every planet is overfull.
+    /// </summary>
+    Task StartMassColoniseAsync(string agentId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Mass Colonise is not supported by this session.");
+
+    Task<bool> IsMassColoniseRunningAsync(string agentId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+
+    const string MassUpgradeScriptReference = "trading-cashing/2-massupgrade-agent.ts";
+    const string MassUpgradeScriptFileName = "2-massupgrade-agent.ts";
+
+    /// <summary>
+    /// At a Command prompt in a sector with corp planets: starts the Pack2 Mass Upgrade script (its GO! option
+    /// selected, Seek on). It builds or upgrades every planet's citadel there, gathering the colonists, Fuel Ore,
+    /// Organics and Equipment each needs from other planets and from ports instead of stopping short (user, 2026-11-27).
+    /// </summary>
+    Task StartMassUpgradeAsync(string agentId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Mass Upgrade is not supported by this session.");
+
+    Task<bool> IsMassUpgradeRunningAsync(string agentId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+
+    /// <summary>Stops a running script by its file name (for a script that overran its time limit).</summary>
+    Task StopScriptByNameAsync(string agentId, string scriptFileName, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
 
     Task SendScriptInputResponseAsync(
         string agentId,
@@ -490,3 +643,33 @@ public interface IAutonomousLoginIdentityProvider
         AutonomousLoginIdentityContext context,
         CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// A place to build planets: the deepest sector of a one-gate bubble. Hops are by known warps; colonists come from
+/// Terra (sector 1) and Genesis torpedoes from StarDock, so short trips to both make ferrying cheaper.
+/// </summary>
+public sealed record AutonomousHomeCandidate(
+    int HomeSector,
+    int GateSector,
+    int BubbleSize,
+    int Depth,
+    int HopsFromTerra,
+    int HopsFromStarDock,
+    int PortsInside,
+    double Score)
+{
+    /// <summary>The bubble's sectors behind the gate, deepest first (planet farm sites; the gate itself excluded).</summary>
+    public IReadOnlyList<int> SectorsDeepestFirst { get; init; } = [];
+}
+
+/// <summary>
+/// A trading port near a sector: its class (1-8), warps away, and the units it last showed trading of each product
+/// (for a product it buys, how much more it will take; null when the port's report was never seen).
+/// </summary>
+public sealed record AutonomousNearbyPort(
+    int Sector,
+    int PortClass,
+    int Hops,
+    int? FuelOreAmount = null,
+    int? OrganicsAmount = null,
+    int? EquipmentAmount = null);

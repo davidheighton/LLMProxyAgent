@@ -96,9 +96,10 @@ public sealed class LlmChatClient(HttpClient httpClient)
         CancellationToken cancellationToken)
     {
         var endpoint = new Uri(configuration.Endpoint.ToString().TrimEnd('/') + "/api/chat");
-        var options = request.MaxTokens is null && request.Temperature is null && request.Seed is null
-            ? null
-            : new OllamaOptions(request.MaxTokens, request.Temperature, request.Seed);
+        // num_ctx per model: Ollama's default context for qwen3:8b does not fit beside the pilot model on a 16 GB GPU,
+        // so calls serialized and the Pilot timed out (see OllamaContextWindow).
+        var options = new OllamaOptions(request.MaxTokens, request.Temperature, request.Seed,
+            OllamaContextWindow.For(configuration.Model));
         var body = new OllamaChatRequest(
             configuration.Model,
             false,
@@ -301,7 +302,8 @@ public sealed class LlmChatClient(HttpClient httpClient)
     private sealed record OllamaOptions(
         [property: JsonPropertyName("num_predict")] int? NumPredict,
         double? Temperature,
-        int? Seed);
+        int? Seed,
+        [property: JsonPropertyName("num_ctx")] int NumCtx);
 
     private sealed record OllamaMessage(string? Role, string? Content, string? Thinking);
 

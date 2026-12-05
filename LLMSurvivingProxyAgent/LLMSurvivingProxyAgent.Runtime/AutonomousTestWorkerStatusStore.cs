@@ -164,5 +164,49 @@ public sealed class AutonomousTestWorkerStatusStore
                 LastAction: null,
                 LastRationale: null)),
             (_, current) => update(current));
+        if (ActivityLogDirectory is { } directory &&
+            _statuses.TryGetValue(agentId, out AutonomousTestWorkerStatus? latest))
+        {
+            AppendActivity(directory, latest);
+        }
+    }
+
+    /// <summary>
+    /// When set, every activity or decision change is appended to activity-YYYYMMDD.log in this directory, so a
+    /// stalled or looping session can be reconstructed afterwards (the dashboard only shows the latest status).
+    /// </summary>
+    public string? ActivityLogDirectory { get; init; }
+
+    private readonly object _activityLogGate = new();
+    private readonly ConcurrentDictionary<string, string> _lastLoggedActivity = new(StringComparer.OrdinalIgnoreCase);
+
+    private void AppendActivity(string directory, AutonomousTestWorkerStatus status)
+    {
+        string entry = $"{status.Activity} | {status.LastAction} | {status.LastRationale}";
+        if (_lastLoggedActivity.TryGetValue(status.AgentId, out string? previous) && previous == entry)
+        {
+            return;
+        }
+
+        _lastLoggedActivity[status.AgentId] = entry;
+        try
+        {
+            lock (_activityLogGate)
+            {
+                Directory.CreateDirectory(directory);
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                File.AppendAllText(
+                    Path.Combine(directory, $"activity-{now:yyyyMMdd}.log"),
+                    $"{now:HH:mm:ss.fff} [{status.AgentId}] {status.Activity}" +
+                    (status.LastAction is null ? string.Empty : $" | action={status.LastAction}") +
+                    Environment.NewLine);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 }

@@ -38,6 +38,13 @@ public sealed class AutonomousExistingAccountLoginSession
     private readonly bool _allowNewCharacterCreation;
 
     public AutonomousExistingAccountLoginSession(AutonomousGameLoginCredentials credentials)
+        : this(credentials, reenteringGame: false)
+    {
+    }
+
+    /// <param name="reenteringGame">True when the connection is still logged in to TWGS and only the game must be
+    /// selected again (the game dropped an idle player back to the server menu).</param>
+    public AutonomousExistingAccountLoginSession(AutonomousGameLoginCredentials credentials, bool reenteringGame)
     {
         ArgumentNullException.ThrowIfNull(credentials);
         ValidateCredentials(credentials);
@@ -48,6 +55,10 @@ public sealed class AutonomousExistingAccountLoginSession
             allowAuthenticatedCommandPrompt: true);
         _sequence.SetLoginName(credentials.LoginName);
         _sequence.SetExistingGamePassword(credentials.Password);
+        if (reenteringGame)
+        {
+            _sequence.MarkLoginNameAccepted();
+        }
         if (_allowNewCharacterCreation)
         {
             if (string.IsNullOrWhiteSpace(credentials.TraderAlias))
@@ -73,6 +84,9 @@ public sealed class AutonomousExistingAccountLoginSession
     }
 
     public bool IsAuthenticated { get; private set; }
+
+    /// <summary>The player is at the game's own menu ("Enter your choice:"), the game already selected.</summary>
+    public void MarkAtGameMenu() => _sequence.MarkGameSelected();
 
     public async Task<AutonomousExistingAccountLoginResult> HandlePromptAsync(
         string promptSurface,

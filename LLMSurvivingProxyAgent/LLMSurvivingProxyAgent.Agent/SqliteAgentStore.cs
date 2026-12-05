@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using LLMSurvivingProxyAgent.Core;
 using Microsoft.Data.Sqlite;
@@ -198,19 +199,33 @@ public sealed class SqliteAgentStore(string connectionString) : IAgentStore
         command.Parameters.AddWithValue("$statistics", Serialize(agent.Statistics));
         await command.ExecuteNonQueryAsync(cancellationToken);
 
-        var deleteJournal = connection.CreateCommand();
-        deleteJournal.Transaction = (SqliteTransaction)transaction;
-        deleteJournal.CommandText = "DELETE FROM agent_journal WHERE agent_id = $id;";
-        deleteJournal.Parameters.AddWithValue("$id", agent.AgentId);
-        await deleteJournal.ExecuteNonQueryAsync(cancellationToken);
+        // The journal is append-only: add only entries newer than the newest stored one. Rewriting it (delete + insert
+        // of every row) held the write lock for 7,000-18,000 rows per save, so five agents sharing this database hit
+        // "database is locked" mid-action, and a save from a stale copy erased entries appended since it was loaded
+        // (observed 2026-11-26).
+        var latestCommand = connection.CreateCommand();
+        latestCommand.Transaction = (SqliteTransaction)transaction;
+        // The newest time stored, not the last row inserted: a strategic review that finishes late appends an older time.
+        latestCommand.CommandText = "SELECT MAX(occurred_at) FROM agent_journal WHERE agent_id = $id;";
+        latestCommand.Parameters.AddWithValue("$id", agent.AgentId);
+        DateTimeOffset? latestStored = await latestCommand.ExecuteScalarAsync(cancellationToken) is string latestText &&
+            DateTimeOffset.TryParse(latestText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset parsedLatest)
+                ? parsedLatest
+                : null;
 
-        foreach (var entry in agent.Journal)
+        // Entries are matched by identity (time, kind and message), not by a time cutoff alone: an entry appended out of order
+        // or at the same time as the newest stored one is neither duplicated nor dropped. Only the recent window is
+        // examined, which keeps a save cheap for agents with thousands of entries.
+        foreach (var entry in agent.Journal.Where(entry => latestStored is not { } latest || entry.OccurredAt >= latest - JournalDedupeWindow))
         {
             var insertEntry = connection.CreateCommand();
             insertEntry.Transaction = (SqliteTransaction)transaction;
             insertEntry.CommandText = """
                 INSERT INTO agent_journal(agent_id, occurred_at, kind, message)
-                VALUES ($id, $occurredAt, $kind, $message);
+                SELECT $id, $occurredAt, $kind, $message
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM agent_journal
+                    WHERE agent_id = $id AND occurred_at = $occurredAt AND kind = $kind AND message = $message);
                 """;
             insertEntry.Parameters.AddWithValue("$id", agent.AgentId);
             insertEntry.Parameters.AddWithValue("$occurredAt", entry.OccurredAt.ToString("O"));
@@ -221,6 +236,9 @@ public sealed class SqliteAgentStore(string connectionString) : IAgentStore
 
         await transaction.CommitAsync(cancellationToken);
     }
+
+    /// <summary>How far back a save looks for journal entries that are not stored yet.</summary>
+    private static readonly TimeSpan JournalDedupeWindow = TimeSpan.FromHours(1);
 
     public async Task AppendJournalEntryAsync(
         string agentId,

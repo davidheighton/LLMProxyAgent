@@ -1,0 +1,194 @@
+# Corp launcher
+
+`Corp.ps1` starts, stops and watches a TradeWars corp from one place: its MTC agents and the episode harness that
+runs them. It replaces the manual steps (start the brains, build, copy the build to a free `HarnessRunN` folder, fix
+`config.twx`, reset two database tables, run the harness with the right options, then watch the logs).
+
+```powershell
+.\Corp.ps1            # menu
+.\Corp.ps1 start      # start every member of the default corp that is not running, and watch them log in
+.\Corp.ps1 status     # brains, harness, members, processes, last activity
+.\Corp.ps1 stop       # maintenance hold, wait, close MTC
+```
+
+`Corp.bat` runs the same script, so you can double-click it for the menu or use it from `cmd`
+(`Corp.bat start -Members 03`). The script runs on PowerShell 7 (`pwsh`) or Windows PowerShell 5.1.
+
+## Quick start
+
+1. Check that `corps.json` at the repository root describes your corp (see [corps.json](#corpsjson)). `corp-x` is
+   already there.
+2. Run `.\Corp.ps1 start`.
+3. Wait for every member to show `in game`. If the corp has been offline for a long time, each member first replays
+   every message it got while offline, one pause per screen. After a day offline that takes 6–7 minutes per member, and
+   the watch shows the pause count rising.
+4. Later, run `.\Corp.ps1 status` at any time, `.\Corp.ps1 logs -Follow` to stream activity, and `.\Corp.ps1 stop` to
+   shut down safely.
+
+## What `start` does
+
+Each step prints `OK`, `..` (information), `!!` (warning) or `XX` (failure).
+
+| Step | What happens | Why |
+| --- | --- | --- |
+| Members | Reads the batch's members and skips any that already have an MTC running (found by `--agent-id` on the MTC command line). | Starting a running member twice would put two sessions on one character. |
+| Brains | `ollama` corps: checks that Ollama answers, starts `ollama serve` if it doesn't, and checks the corp's models are pulled. `llamacpp` corps: checks both llama-server ports and runs `tools\llamacpp\start-brains.ps1` if they are down. | Agents with no brains stall. |
+| Build and stage | Builds `LLMControlCenter`, copies `bin\Debug\net10.0` to a **new** folder `LLMControlCenter\bin\Corp\<corp>-<yyyyMMdd-HHmmss>\`, and builds the harness straight into `...\harness\`. It then checks that the staged `MTC.exe` and `LLMSurvivingProxyAgent.Runtime.dll` match the build output. | A running MTC locks its folder, so each start needs its own copy. Copying into a folder that already exists nests the build one level down, and the old `MTC.exe` runs instead. This happened on 2026-12-04. |
+| Shared MTC config | Checks `<ScriptsDirectory>` in `LLMControlCenter\config.twx` against the corp's `scriptsDirectory`, and fixes it when no MTC is running. | A wrong value makes World Trade fail with "approved WorldTrade script was not found". |
+| Episodes | Runs `corp-reset`, which sets each starting member's harness episode to `Paused` and its trajectory episode to `PausedOutOfTurns`. | When MTC closes, it records the episode as Stopped, Error or Completed, and those can't be resumed. |
+| Harness | Starts `harness resume --batch <batch> --team-id <team> --agents <members> --cleanup false --mtc <staged MTC.exe>`, hidden, logging to `%LOCALAPPDATA%\LLMSurvivingProxyAgent\corp\harness-<corp>-<time>.log`. | `--team-id` makes members play for the corp (TeamCorporation goal), and `--cleanup false` keeps their profiles. |
+| Watch | Reads the activity log and shows each member's progress: `starting`, `logging in`, `message replay (N pauses)`, `login retry`, `in game` or `ended`. | Without this you can't tell a slow login from a stuck one. |
+
+Old staged builds are removed afterwards. The newest `keepStagedBuilds` are kept, along with any build that an MTC or
+harness is still running from.
+
+## Actions
+
+| Action | What it does |
+| --- | --- |
+| `menu` | Default. A numbered menu covering every action below. |
+| `start` | The steps above, for every member (or those named in `-Members`) not already running. |
+| `stop` | Posts a maintenance hold to the corp, waits `holdSeconds`, closes each selected member's MTC (killing it after 30 s if it doesn't close), then lets the harness finish. |
+| `restart` | `stop`, then `start`. |
+| `status` | Brain health, harness processes for the batch, a member table (harness state, episode status, segments, age of last live update, sector, turns, credits, current goal or end reason), and each member's MTC process, build folder and last activity line. |
+| `logs` | The last `-Tail` activity lines for the members. `-Follow` keeps streaming. |
+| `hold` | Posts a maintenance hold only: for `holdMinutes`, no member starts a hunt, patrol or strike call. |
+| `brains` | Checks the corp's brains and starts them if they're down. |
+| `list` | The corps in `corps.json`; `*` marks the default. |
+
+## Options
+
+| Option | Applies to | Meaning |
+| --- | --- | --- |
+| `-Corp <name>` | all | Corp from `corps.json`. Default: `defaultCorp`. |
+| `-Members 02,04` | start, stop, restart, logs | Only these members, by ordinal (`02`, `2`) or agent id (`learner-e109e0-02`). Default: all. |
+| `-NoBuild` | start | Don't build MTC. Stage the existing `bin\Debug\net10.0` build and the current harness tools. |
+| `-ReuseStaged` | start | Use the newest staged build as it is: no build and no new staging folder. Fastest, but it won't include code changes. |
+| `-SkipBrains` | start | Skip the brain check. |
+| `-NoWait` | start | Return as soon as the harness is launched. |
+| `-WaitMinutes 15` | start | How long to watch the logins. |
+| `-ShowHarness` | start | Run the harness in its own console window instead of a hidden one that logs to a file. |
+| `-NoHold` | stop, restart | Close MTC at once, without the maintenance hold. |
+| `-HoldMinutes 3` | stop, hold | Hold length posted to the corp (1–30). Default: the corp's `holdMinutes`. |
+| `-HoldSeconds 90` | stop, restart | Wait between posting the hold and closing MTC. Default: the corp's `holdSeconds`. |
+| `-Tail 40`, `-Follow` | logs | Number of lines to show, and keep streaming. |
+| `-DryRun` | all | Print what would change (builds, resets, hold posts, process starts and stops) without doing it. |
+| `-Config <path>` | all | Another corps file. Default: `corps.json` beside the script. |
+
+Examples:
+
+```powershell
+.\Corp.ps1 start -Members 03                 # start one member that dropped out
+.\Corp.ps1 restart -Members 02,04 -ReuseStaged
+.\Corp.ps1 stop -HoldSeconds 120              # longer wait for a Soyuz mid-hunt
+.\Corp.ps1 start -DryRun                      # see what a start would do
+.\Corp.ps1 logs -Members 01 -Follow
+.\Corp.ps1 status -Corp corp-y
+```
+
+## corps.json
+
+```json
+{
+  "defaultCorp": "corp-x",
+  "brains": {
+    "ollama":   { "endpoint": "http://127.0.0.1:11434", "executable": "%LOCALAPPDATA%\\Programs\\Ollama\\ollama.exe" },
+    "llamacpp": { "serverPath": "...", "pilotModel": "...", "strategicModel": "...", "strategicDraftModel": "",
+                  "pilotPort": 8081, "strategicPort": 8082, "parallel": 5,
+                  "pilotContext": 8192, "strategicContext": 8192, "extraArgs": "-fa on --device CUDA0 --main-gpu 0" }
+  },
+  "corps": [
+    {
+      "name": "corp-x",
+      "description": "Game X five-member corp (CEO 01, members 02-05).",
+      "batch": "b20261115-0117-e109e0",
+      "teamId": "corp-x",
+      "parallel": 5,
+      "brains": "ollama",
+      "ollamaModels": [ "qwen3:1.7b", "qwen3:8b" ],
+      "memoryId": "veteran",
+      "scriptsDirectory": "C:\\Projects\\TWBot\\LLMProxyScripts",
+      "holdMinutes": 3,
+      "holdSeconds": 90,
+      "keepStagedBuilds": 3
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `defaultCorp` | The corp used when `-Corp` is not given. |
+| `brains.ollama` | Where Ollama answers, and the executable `start` runs as `ollama serve` when it doesn't. |
+| `brains.llamacpp` | Settings passed to `tools\llamacpp\start-brains.ps1` for corps with `"brains": "llamacpp"`. `extraArgs` goes to both servers. `parallel` should be at least the number of members. |
+| `name` | The corp's name in the launcher and in its staging folder names. |
+| `batch` | The harness batch that holds the members' episodes. `harness status` lists all batches. |
+| `teamId` | The corp channel id (`--team-id`). Members share avoids, threats, banking and holds on it. |
+| `parallel` | Most members the harness runs at once. |
+| `brains` | `ollama`, `llamacpp` or `none`: which backend the members use, so the launcher checks the right one. It doesn't choose the backend. Each agent's brain settings in `agents.db` do that. |
+| `ollamaModels` | Models that must be pulled before an Ollama corp starts. |
+| `memoryId` | Playbook memory lineage passed as `--memory-id`. Leave it out for the harness default (`veteran`). |
+| `scriptsDirectory` | The `<ScriptsDirectory>` value `config.twx` must hold. Leave it out to skip the check. |
+| `holdMinutes`, `holdSeconds` | Defaults for the maintenance hold before a stop. |
+| `keepStagedBuilds` | How many staged builds to keep. |
+
+### Adding a corp
+
+A corp is a harness batch whose members play under one team id. To create one, run the harness `run` command with
+`--team-id` for the first segment. Afterwards, add an entry to `corps.json` with that batch id, and use the launcher.
+
+```powershell
+dotnet run --project LLMSurvivingProxyAgent\LLMSurvivingProxyAgent.Harness -- run `
+  --base-profile "LLMControlCenter\games\exiledTWGS  - Game X.json" --episodes 5 --parallel 5 `
+  --wall-clock-minutes 600 --cleanup false --team-id corp-y
+```
+
+The batch id is printed at the start and appears in `harness status`.
+
+## Harness corp commands
+
+The launcher calls these, and you can run them directly. They are part of `LLMSurvivingProxyAgent.Harness`.
+
+```text
+corp-status --batch <id> [--team-id <team>] [--agents 02,03] [--format text|json]
+corp-reset  --batch <id> [--agents 02,03] [--force true]
+corp-hold   --team-id <team> [--minutes 3]
+resume      [--batch <id>] [--team-id <team>] [--agents 02,03] ...
+```
+
+- `corp-status`: one row per member. The `json` format is what the launcher reads.
+- `corp-reset`: sets episodes back to Paused. Members the harness shows as Running are skipped unless you pass
+  `--force true`. Only force it when that member's MTC is closed. The launcher checks this first.
+- `corp-hold`: posts `maintenance` on the corp channel, which is what the agents act on. Before this command existed,
+  you had to insert the row by hand.
+- `resume --agents`: resumes only those members. Others stay as they are, so two harnesses can run different members
+  of one batch.
+- `resume --team-id`: runs members with the TeamCorporation goal, so a fully upgraded member doesn't end its episode
+  at login.
+
+## Troubleshooting
+
+| You see | Cause and fix |
+| --- | --- |
+| A member stays in `message replay` for minutes | Normal after downtime: the game replays every deployed-fighter report while the member was offline, and restarts the replay on each new connection. The login allows up to 5,000 pauses. Wait for it. |
+| `login retry ... exceeded its allowed pause count` | The staged build is older than the 5,000-pause fix. Run `start` without `-ReuseStaged` or `-NoBuild`. |
+| `ended - Completed — The ship is fully upgraded` straight after login | The harness ran without `--team-id`. The launcher always passes it. If you started the harness by hand, add `--team-id`. |
+| `ended - Error — Worker faulted: ... already ended` | The episode wasn't reset. `start` resets it; by hand, run `corp-reset --force true` once MTC is closed. |
+| `ScriptsDirectory is '...'` warning | MTC was running when the launcher found the wrong value. Run `stop`, then `start`; the launcher fixes it while nothing is running. |
+| `llama-server process(es) are running but this corp uses Ollama` | The llama.cpp servers hold GPU memory the Ollama models need. Close them if nothing else uses them: `Stop-Process -Name llama-server`. |
+| Members can't connect after many restarts | Each login uses a TWGS node, and many restarts in a short time can use them all up. Restart the TWGS server, then `start`. Group code changes to restart less often. |
+| A ship was destroyed after a restart | A ship left offline in deep space stays where it is. `stop` posts the hold and waits so no hunter is mid-jump. Use a longer `-HoldSeconds` when the Soyuz is hunting. |
+| `The harness keeps running for the members still playing` | You stopped some members. The harness finishes once its other members end; to end everything, run `stop` with no `-Members`. |
+
+## Files
+
+| Path | Contents |
+| --- | --- |
+| `Corp.ps1`, `Corp.bat`, `corps.json` | The launcher and its configuration (repository root). |
+| `LLMControlCenter\bin\Corp\<corp>-<time>\` | Staged MTC build, with the harness in `harness\`. |
+| `LLMControlCenter\bin\Corp\_tools\harness\` | Harness copy for `status` and other commands before the first staged build. |
+| `%LOCALAPPDATA%\LLMSurvivingProxyAgent\corp\` | Harness logs (`harness-<corp>-<time>.log`, `.err.log`) and build logs. |
+| `%LOCALAPPDATA%\LLMSurvivingProxyAgent\activity\activity-<UTC date>.log` | Every agent's activity. The watch, `status` and `logs` read it. Times are UTC. |
+| `%LOCALAPPDATA%\LLMSurvivingProxyAgent\trajectories.db` | Harness batches and episodes, trajectory episodes, LLM calls. |
+| `%LOCALAPPDATA%\LLMSurvivingProxyAgent\agents.db` | Agents, the corp channel (`agent_team_messages`) and live member status (`agent_team_status`). |
+| `LLMControlCenter\games\<profile> - <agent>\agent\events-<date>.jsonl` | Each member's raw game events. |

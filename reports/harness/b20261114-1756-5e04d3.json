@@ -1,0 +1,192 @@
+{
+  "batchId": "b20261114-1756-5e04d3",
+  "generatedAt": "2026-11-15T01:49:52.7555092+00:00",
+  "baseProfile": "exiledTWGS  - Game E.json",
+  "goal": "NewPlayerProgress",
+  "parallel": 2,
+  "wallClockMinutes": 60,
+  "episodes": 5,
+  "stateCounts": {
+    "Completed": 3,
+    "Stopped": 2
+  },
+  "completionRate": 0.6,
+  "shipLossRate": 0,
+  "medianNetWorthPerTurn": 106.77,
+  "meanReward": 43.667,
+  "decisionSources": {
+    "Policy": 663,
+    "Pilot": 16,
+    "PilotFallbackToPolicy": 1,
+    "PilotOverriddenByPolicy": 5
+  },
+  "verifiedStepRate": 0.939,
+  "funnel": [
+    {
+      "milestone": "ReachedStarDock",
+      "episodesReached": 3,
+      "reachedRate": 0.6,
+      "medianTurnsUsed": 45,
+      "medianMinutes": 2.6
+    },
+    {
+      "milestone": "DensityScanner",
+      "episodesReached": 2,
+      "reachedRate": 0.4,
+      "medianTurnsUsed": 48,
+      "medianMinutes": 2.64
+    },
+    {
+      "milestone": "FirstProfitableTrade",
+      "episodesReached": 3,
+      "reachedRate": 0.6,
+      "medianTurnsUsed": 11,
+      "medianMinutes": 1.98
+    },
+    {
+      "milestone": "HoloScanner",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "MaxHolds",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "MaxFighters",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "MaxShields",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "FullyUpgraded",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "ShipPurchased",
+      "episodesReached": 3,
+      "reachedRate": 0.6,
+      "medianTurnsUsed": 342,
+      "medianMinutes": 30.65
+    },
+    {
+      "milestone": "PlanetColonized",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "TurnedEvil",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "SsmStarted",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    }
+  ],
+  "rows": [
+    {
+      "episodeId": "b20261114-1756-5e04d3-01",
+      "agentId": "learner-5e04d3-01",
+      "profileFileName": "exiledTWGS  - Game E - learner-5e04d3-01.json",
+      "state": "Completed",
+      "segments": 1,
+      "steps": 176,
+      "milestones": 4,
+      "totalReward": 85.209,
+      "netWorthDelta": 56239,
+      "turnsUsed": 344,
+      "netWorthPerTurn": 163.49,
+      "pilotShare": 0.023,
+      "shipLost": false,
+      "endReason": "New-player progress reached: ShipPurchased."
+    },
+    {
+      "episodeId": "b20261114-1756-5e04d3-02",
+      "agentId": "learner-5e04d3-02",
+      "profileFileName": "exiledTWGS  - Game E - learner-5e04d3-02.json",
+      "state": "Completed",
+      "segments": 1,
+      "steps": 137,
+      "milestones": 3,
+      "totalReward": 35.677,
+      "netWorthDelta": 10887,
+      "turnsUsed": 247,
+      "netWorthPerTurn": 44.08,
+      "pilotShare": 0.007,
+      "shipLost": false,
+      "endReason": "New-player progress reached: ShipPurchased."
+    },
+    {
+      "episodeId": "b20261114-1756-5e04d3-03",
+      "agentId": "learner-5e04d3-03",
+      "profileFileName": "exiledTWGS  - Game E - learner-5e04d3-03.json",
+      "state": "Completed",
+      "segments": 1,
+      "steps": 372,
+      "milestones": 4,
+      "totalReward": 97.449,
+      "netWorthDelta": 75169,
+      "turnsUsed": 704,
+      "netWorthPerTurn": 106.77,
+      "pilotShare": 0.03,
+      "shipLost": false,
+      "endReason": "New-player progress reached: ShipPurchased."
+    },
+    {
+      "episodeId": "b20261114-1756-5e04d3-04",
+      "agentId": "learner-5e04d3-04",
+      "profileFileName": "exiledTWGS  - Game E - learner-5e04d3-04.json",
+      "state": "Stopped",
+      "segments": 0,
+      "steps": 0,
+      "milestones": 0,
+      "totalReward": 0,
+      "netWorthDelta": null,
+      "turnsUsed": null,
+      "netWorthPerTurn": null,
+      "pilotShare": null,
+      "shipLost": false,
+      "endReason": "Not started: batch stopped for fixes"
+    },
+    {
+      "episodeId": "b20261114-1756-5e04d3-05",
+      "agentId": "learner-5e04d3-05",
+      "profileFileName": "exiledTWGS  - Game E - learner-5e04d3-05.json",
+      "state": "Stopped",
+      "segments": 0,
+      "steps": 0,
+      "milestones": 0,
+      "totalReward": 0,
+      "netWorthDelta": null,
+      "turnsUsed": null,
+      "netWorthPerTurn": null,
+      "pilotShare": null,
+      "shipLost": false,
+      "endReason": "Not started: batch stopped for fixes"
+    }
+  ]
+}
