@@ -15,7 +15,10 @@ public sealed record ShipSpec(
     double OffensiveOdds,
     long ExperienceRequired,
     double DefensiveOdds = 1.0,
-    string Source = ShipSpec.CatalogSource)
+    string Source = ShipSpec.CatalogSource,
+    // The ship's own stats show an "Interdictor ON : Yes|No" line only when it carries an Interdictor Generator: that line
+    // decides the interdictor rule, not the hull's name (user, 2026-12-05).
+    bool Interdictor = false)
 {
     /// <summary>A StarDock hull from the game computer's catalog: the only kind the corp can buy.</summary>
     public const string CatalogSource = "catalog";
@@ -135,7 +138,10 @@ public static class CorpFleetPlanner
             odds,
             // "Ensign Class StarShip: 4,096 Exp. Required."
             Number(@"([\d,]+)\s*Exp\.?\s*Required") ?? 0,
-            Odds("Defensive Odds"));
+            Odds("Defensive Odds"),
+            ShipSpec.CatalogSource,
+            // "Interdictor ON : Yes|No" is printed only by a ship that carries an Interdictor Generator.
+            Regex.IsMatch(sheet, @"Interdictor ON\s*:\s*(Yes|No)\b", RegexOptions.IgnoreCase));
     }
 
     /// <summary>
@@ -146,7 +152,7 @@ public static class CorpFleetPlanner
         string.Join("|", specs.Select(spec => string.Join(";",
             spec.Name.Replace(";", ",").Replace("|", "/"), spec.Cost, spec.MaxHolds, spec.MaxFighters, spec.MaxShields, spec.TurnsPerWarp,
             spec.TransWarp ? "1" : "0", spec.OffensiveOdds.ToString(CultureInfo.InvariantCulture), spec.ExperienceRequired,
-            spec.DefensiveOdds.ToString(CultureInfo.InvariantCulture), spec.Source)));
+            spec.DefensiveOdds.ToString(CultureInfo.InvariantCulture), spec.Source, spec.Interdictor ? "1" : "0")));
 
     public static IReadOnlyList<ShipSpec> ParseSpecPost(string body)
     {
@@ -154,7 +160,7 @@ public static class CorpFleetPlanner
         foreach (string entry in body.Split('|', StringSplitOptions.RemoveEmptyEntries))
         {
             string[] f = entry.Split(';');
-            if (f.Length is 9 or 11 &&
+            if (f.Length is 9 or 11 or 12 &&
                 long.TryParse(f[1], NumberStyles.None, CultureInfo.InvariantCulture, out long cost) &&
                 int.TryParse(f[2], NumberStyles.None, CultureInfo.InvariantCulture, out int holds) &&
                 int.TryParse(f[3], NumberStyles.None, CultureInfo.InvariantCulture, out int fighters) &&
@@ -163,12 +169,13 @@ public static class CorpFleetPlanner
                 double.TryParse(f[7], NumberStyles.Float, CultureInfo.InvariantCulture, out double odds) &&
                 long.TryParse(f[8], NumberStyles.None, CultureInfo.InvariantCulture, out long experience))
             {
-                double defense = f.Length == 11 &&
+                double defense = f.Length >= 11 &&
                                  double.TryParse(f[9], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedDefense)
                     ? parsedDefense
                     : 1.0;
                 specs.Add(new ShipSpec(f[0], cost, holds, fighters, shields, tpw, f[6] == "1", odds, experience, defense,
-                    f.Length == 11 && f[10].Length > 0 ? f[10] : ShipSpec.CatalogSource));
+                    f.Length >= 11 && f[10].Length > 0 ? f[10] : ShipSpec.CatalogSource,
+                    f.Length == 12 && f[11] == "1"));
             }
         }
         return specs;
@@ -183,8 +190,21 @@ public static class CorpFleetPlanner
     public static bool IsCapturedTradeHull(string shipType) =>
         CapturedTradeHulls.Any(hull => shipType.Contains(hull, StringComparison.OrdinalIgnoreCase));
 
-    private static bool IsCaptureOnly(string name) =>
+    /// <summary>
+    /// The interdictor rule (user, 2026-12-05: "there will be Alien hulls with Interdictors in the future, so it should be an
+    /// interdictor rule instead of a Soyuz rule"). Any hull with an Interdictor generator is a capture ship: its pilot hunts
+    /// to capture, and no other member is ordered into it. The generator is read from the ship's stats ("Interdictor ON"
+    /// line) into the spec; the hull's name is only the fallback while no spec is known.
+    /// </summary>
+    public static bool IsInterdictorHull(string shipType, IReadOnlyList<ShipSpec> specs) =>
+        SpecFor(shipType, specs) is { } spec && spec.Interdictor || IsInterdictorHull(shipType);
+
+    private static bool IsInterdictorHull(string name) =>
+        name.Contains("Interdictor", StringComparison.OrdinalIgnoreCase) ||
         CaptureOnlyHulls.Any(hull => name.Contains(hull, StringComparison.OrdinalIgnoreCase));
+
+    // A spec that carries an Interdictor generator is a capture ship; the name only backs up a spec with no stats read yet.
+    private static bool IsCaptureOnly(ShipSpec spec) => spec.Interdictor || IsInterdictorHull(spec.Name);
 
     private static bool IsPod(string name) => name.Contains("Escape Pod", StringComparison.OrdinalIgnoreCase);
 
@@ -206,7 +226,7 @@ public static class CorpFleetPlanner
     public static ShipSpec? BestTradeHull(long experience, IReadOnlyList<ShipSpec> specs, bool commissioned = true, long budget = TradeHullBudget,
         IReadOnlyCollection<string>? ownedParked = null)
     {
-        ShipSpec[] eligible = specs.Where(spec => (spec.Buyable && !IsPod(spec.Name) && !IsCaptureOnly(spec.Name) &&
+        ShipSpec[] eligible = specs.Where(spec => (spec.Buyable && !IsPod(spec.Name) && !IsCaptureOnly(spec) &&
                                                    spec.ExperienceRequired <= experience && spec.Cost <= Math.Min(budget, TradeHullBudget) &&
                                                    (commissioned || !RequiresCommission(spec.Name))) ||
                                                   OwnedCaptured(spec, ownedParked))
@@ -220,10 +240,32 @@ public static class CorpFleetPlanner
     /// great ship with no experience requirements ... inventory it and use it where possible"): free to fly for anyone.
     /// </summary>
     public static bool OwnedCaptured(ShipSpec spec, IReadOnlyCollection<string>? ownedParked) =>
-        spec.Source == ShipSpec.CapturedSource && !IsPod(spec.Name) && !IsCaptureOnly(spec.Name) && spec.MaxHolds > 0 &&
+        spec.Source == ShipSpec.CapturedSource && !IsPod(spec.Name) && !IsCaptureOnly(spec) && spec.MaxHolds > 0 &&
         ownedParked is { Count: > 0 } &&
         ownedParked.Any(hull => hull.Contains(spec.Name, StringComparison.OrdinalIgnoreCase) ||
                                 spec.Name.Contains(hull, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The captured hull a member should take from the hangar for its role (user, 2026-12-05: "the pod should look for the
+    /// best ship for his role, not the first ship"). Earners, colonizers and ops take the biggest-hold hull that can defend
+    /// its cargo; a defender takes the strongest in combat; the capture pilot never takes one (its Soyuz is its own flow).
+    /// Null when no captured hull the corp owns fits the role.
+    /// </summary>
+    public static ShipSpec? BestHangarHull(string role, IReadOnlyList<ShipSpec> specs, IReadOnlyCollection<string>? parked)
+    {
+        if (role == RoleCapturer)
+        {
+            return null;
+        }
+        // An interdictor is a capture ship, never a trade or defence hull (the interdictor rule).
+        ShipSpec[] owned = specs.Where(spec => OwnedCaptured(spec, parked) && !IsCaptureOnly(spec)).ToArray();
+        if (role == RoleDefender)
+        {
+            return owned.OrderByDescending(spec => spec.CombatScore).ThenByDescending(spec => spec.MaxHolds).FirstOrDefault();
+        }
+        ShipSpec[] armed = owned.Where(spec => spec.MaxFighters >= TradeHullMinimumFighters).ToArray();
+        return BiggestHolds(armed.Length > 0 ? armed : owned);
+    }
 
     private static ShipSpec? BiggestHolds(IEnumerable<ShipSpec> specs) =>
         specs
@@ -236,7 +278,7 @@ public static class CorpFleetPlanner
     /// <summary>The strongest TransWarp warship this member may fly that can land (so never the Soyuz).</summary>
     public static ShipSpec? BestWarship(long experience, IReadOnlyList<ShipSpec> specs, long budget, bool commissioned = true,
         IReadOnlyCollection<string>? ownedParked = null) =>
-        specs.Where(spec => (spec.Buyable && !IsPod(spec.Name) && !IsCaptureOnly(spec.Name) && spec.TransWarp &&
+        specs.Where(spec => (spec.Buyable && !IsPod(spec.Name) && !IsCaptureOnly(spec) && spec.TransWarp &&
                              spec.ExperienceRequired <= experience && spec.Cost <= budget &&
                              (commissioned || !RequiresCommission(spec.Name))) ||
                             OwnedCaptured(spec, ownedParked) && spec.TransWarp)
@@ -318,7 +360,7 @@ public static class CorpFleetPlanner
         // would be given keeps the role unless another's is clearly stronger (observed 2026-11-28 15:32: an earner's
         // experience passed the colonizer's by 1,400, the roles swapped, both were sent to change ships, and the earner
         // left its swap beacon with 10.6M aboard). The Soyuz pilot counts only when its warship clearly beats the Soyuz.
-        bool soyuzFlown = members.Any(member => member.ShipType.Contains("Soyuz", StringComparison.OrdinalIgnoreCase));
+        bool soyuzFlown = members.Any(member => IsInterdictorHull(member.ShipType, specs));
         var candidates = members.Where(member => !plan.ContainsKey(member.Id))
             .Select(member => (member, ship: Upgrade(member)))
             .Where(pair => pair.ship is not null)
@@ -350,8 +392,7 @@ public static class CorpFleetPlanner
         // 119k-experience veteran was made a second capture pilot). When the pilot moves up to defender, the Soyuz passes
         // to the most experienced member left (user, 2026-11-30: "giving all members a chance at the soyuz role").
         FleetMember? pilot =
-            members.FirstOrDefault(member => !plan.ContainsKey(member.Id) &&
-                                             member.ShipType.Contains("Soyuz", StringComparison.OrdinalIgnoreCase)) ??
+            members.FirstOrDefault(member => !plan.ContainsKey(member.Id) && IsInterdictorHull(member.ShipType, specs)) ??
             (soyuzFlown ? null : members.FirstOrDefault(member => !plan.ContainsKey(member.Id) &&
                                                                   string.Equals(member.Id, capturePilot, StringComparison.OrdinalIgnoreCase)));
         bool handedOn = false;
@@ -362,7 +403,9 @@ public static class CorpFleetPlanner
         }
         if (pilot is not null)
         {
-            plan[pilot.Id] = new FleetAssignment(RoleCapturer, CaptureOnlyHulls[0],
+            // The pilot keeps the interdictor it already flies; the Soyuz is the default when it flies none.
+            plan[pilot.Id] = new FleetAssignment(RoleCapturer,
+                IsInterdictorHull(pilot.ShipType, specs) ? pilot.ShipType : CaptureOnlyHulls[0],
                 handedOn
                     ? "capture pilot: takes over the corp's Soyuz from the new defender; interdictor ON, capture-sized attacks on aliens outside FedSpace"
                     : "capture pilot: interdictor ON, capture-sized attacks on aliens outside FedSpace");

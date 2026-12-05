@@ -185,16 +185,19 @@ public sealed class CorpFarmSitesTests
         DateTimeOffset now = DateTimeOffset.UtcNow;
         var threats = new Dictionary<int, (int Fighters, DateTimeOffset At, string Text)>
         {
-            [23005] = (3_000, now.AddMinutes(-2), "23005|Bajoran Ensign (Bajoran Freighter, 3,000 fighters)")
+            [23005] = (3_000, now.AddMinutes(-2), "23005|Robber Jean Painter (Bajoran Freighter, 3,000 fighters)")
         };
         Assert.True(AutonomousTestWorker.DockGuardedByThreat(threats, 23005, 500, now));
         Assert.False(AutonomousTestWorker.DockGuardedByThreat(threats, 23005, 75_000, now)); // we outgun it
         Assert.False(AutonomousTestWorker.DockGuardedByThreat(threats, 23005, 500, now.AddMinutes(25))); // stale sighting
         Assert.False(AutonomousTestWorker.DockGuardedByThreat(threats, 1, 500, now)); // another sector
-        // More than half our fighters: the flee reflex would leave it at once, so the trip waits (observed 2026-12-05).
-        threats[23005] = (78_912, now.AddMinutes(-1), "23005|Vulcan Lieutenant J.G. Sovrick (Vulcan StarShip, 78,912 fighters)");
+        // More than half our fighters, criminal: the flee reflex would leave it at once, so the trip waits.
+        threats[23005] = (78_912, now.AddMinutes(-1), "23005|Terrorist Vor (Vulcan StarShip, 78,912 fighters)");
         Assert.True(AutonomousTestWorker.DockGuardedByThreat(threats, 23005, 112_272, now));
         Assert.False(AutonomousTestWorker.DockGuardedByThreat(threats, 23005, 160_000, now));
+        // A good-aligned Vulcan (observed 2026-12-05: Lieutenant J.G. Sovrick) does not hold StarDock for sales.
+        threats[23005] = (78_912, now.AddMinutes(-1), "23005|Vulcan Lieutenant J.G. Sovrick (Vulcan StarShip, 78,912 fighters)");
+        Assert.False(AutonomousTestWorker.DockGuardedByThreat(threats, 23005, 112_272, now));
     }
 
     [Fact]

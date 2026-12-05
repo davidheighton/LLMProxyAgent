@@ -6086,6 +6086,166 @@ internal sealed class MtcGameCommandSender(
     private static readonly Regex PortInvestPrompt =
         new(@"How many units do you want to invest\?\s*\((?<max>[\d,]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    private static readonly Regex PlanetTradeSellPrompt =
+        new(@"How many units of (?<product>Fuel Ore|Organics|Equipment)(?!\s+do you want)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex PlanetTradeBuyPrompt =
+        new(@"How many units of (?<product>Fuel Ore|Organics|Equipment) do you want(?:[^\[\r\n]*\[(?<max>[\d,]+)\])?",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex PlanetTradeAgreedLine =
+        new(@"Agreed,\s*(?<units>[\d,]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex PlanetTradeBuyingPercent =
+        new(@"(?<product>Fuel Ore|Organics|Equipment)\s+Buying\s+(?:\S+\s+)?(?<pct>\d+)\s*%", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static PlanetProduct PlanetProductFromName(string name) => name.ToUpperInvariant() switch
+    {
+        "FUEL ORE" => PlanetProduct.FuelOre,
+        "ORGANICS" => PlanetProduct.Organics,
+        _ => PlanetProduct.Equipment
+    };
+
+    public async Task<PlanetPortTradeResult> NegotiatePlanetTradeAsync(
+        string agentId,
+        int planetNumber,
+        IReadOnlyDictionary<PlanetProduct, int> sell,
+        IReadOnlyDictionary<PlanetProduct, int> buy,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        if (planetNumber <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(planetNumber));
+        }
+
+        EnsureAtCommandPromptFor("Planetary trade agreement");
+        using IDisposable haggleSuspended = SuspendNativeHaggleForDialog("Planetary trade agreement");
+        // Each product question answered, in the order the game asked it: the "Agreed, N" lines follow the same order.
+        var answered = new List<(PlanetProduct Product, bool Buying)>();
+        string Answer(Match match, IReadOnlyDictionary<PlanetProduct, int> wanted, bool buying)
+        {
+            PlanetProduct product = PlanetProductFromName(match.Groups["product"].Value);
+            int quantity = wanted.TryGetValue(product, out int requested) ? Math.Max(0, requested) : 0;
+            if (buying && match.Groups["max"].Success)
+            {
+                int max = int.Parse(match.Groups["max"].Value.Replace(",", string.Empty, StringComparison.Ordinal), CultureInfo.InvariantCulture);
+                quantity = Math.Min(quantity, max);
+            }
+            if (quantity > 0)
+            {
+                answered.Add((product, buying));
+            }
+            return quantity.ToString(CultureInfo.InvariantCulture);
+        }
+
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Planetary trade agreement",
+            "P",
+            false,
+            [
+                new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "N"),
+                new(new Regex(@"Registry# and Planet Name", RegexOptions.IgnoreCase),
+                    (_, _) => planetNumber.ToString(CultureInfo.InvariantCulture),
+                    AppendEnter: true),
+                new(PlanetTradeSellPrompt, (match, _) => Answer(match, sell, buying: false), AppendEnter: true, MaxUses: 4),
+                new(PlanetTradeBuyPrompt, (match, _) => Answer(match, buy, buying: true), AppendEnter: true, MaxUses: 4),
+                // Anything else the agreement asks (a percentage, a confirmation) is declined.
+                new(new Regex(@"\(Y/N\)|\[Y/N\]|\[N\]\s*\?", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 3),
+                new(new Regex(@"Your offer \[", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 3)
+            ],
+            IsCommandPromptText,
+            cancellationToken,
+            TimeSpan.FromSeconds(45)).ConfigureAwait(false);
+
+        string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+        var sold = new Dictionary<PlanetProduct, int>();
+        var bought = new Dictionary<PlanetProduct, int>();
+        var percent = new Dictionary<PlanetProduct, int>();
+        // The agreement lists each product's buying percentage before its questions.
+        foreach (string text in lines)
+        {
+            if (PlanetTradeBuyingPercent.Match(text) is { Success: true } percentMatch)
+            {
+                percent[PlanetProductFromName(percentMatch.Groups["product"].Value)] =
+                    int.Parse(percentMatch.Groups["pct"].Value, CultureInfo.InvariantCulture);
+            }
+        }
+        // "Agreed, N" follows each answered question: the i-th agreed line belongs to the i-th answered product.
+        string[] agreed = lines.Where(text => PlanetTradeAgreedLine.IsMatch(text)).ToArray();
+        if (agreed.Length == answered.Count)
+        {
+            for (int i = 0; i < agreed.Length; i++)
+            {
+                int units = int.Parse(PlanetTradeAgreedLine.Match(agreed[i]).Groups["units"].Value.Replace(",", string.Empty, StringComparison.Ordinal),
+                    CultureInfo.InvariantCulture);
+                var target = answered[i].Buying ? bought : sold;
+                target[answered[i].Product] = target.GetValueOrDefault(answered[i].Product) + units;
+            }
+        }
+        TWXProxy.Core.GlobalModules.DebugLog(
+            $"[PlanetTrade] planet {planetNumber}: sold {string.Join(", ", sold.Select(pair => $"{pair.Value} {pair.Key}"))}; " +
+            $"bought {string.Join(", ", bought.Select(pair => $"{pair.Value} {pair.Key}"))}; " +
+            $"answered {answered.Count}: {string.Join(" / ", lines.TakeLast(10))}\n");
+        return new PlanetPortTradeResult(sold, bought, percent, lines);
+    }
+
+    public async Task<TransWarpOutcome> PlanetaryTransWarpAsync(
+        string agentId,
+        int targetSector,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        if (targetSector <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(targetSector));
+        }
+
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            $"Planetary TransWarp to {targetSector}",
+            "C",
+            false,
+            [
+                // Citadel menu: P is Planetary TransWarp; the second citadel prompt (after the jump) is left with Q.
+                new(new Regex(@"Citadel command", RegexOptions.IgnoreCase), (_, _) => "P", MaxUses: 1),
+                new(new Regex(@"\bsector\b.*[?:\]]\s*$", RegexOptions.IgnoreCase),
+                    (_, _) => targetSector.ToString(CultureInfo.InvariantCulture),
+                    AppendEnter: true),
+                // No locating beam at the target: never jump blind.
+                new(new Regex(@"blind", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 1),
+                new(new Regex(@"\(Y/N\)|\[Y/N\]|\[N\]\s*\?|\[Y\]\s*\?", RegexOptions.IgnoreCase), (_, _) => "Y", MaxUses: 2),
+                new(new Regex(@"Citadel command", RegexOptions.IgnoreCase), (_, _) => "Q", MaxUses: 1)
+            ],
+            prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
+            cancellationToken,
+            TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+
+        string[] lines = result.Lines
+            .Where(line => line.Timestamp >= startedAt)
+            .Select(line => line.Text.Trim())
+            .Where(text => text.Length > 0)
+            .ToArray();
+        TWXProxy.Core.GlobalModules.DebugLog(
+            $"[PlanetTransWarp] to {targetSector}: {string.Join(" / ", lines.TakeLast(6))}\n");
+        if (lines.Any(text => text.Contains("does not have a Planetary TransWarp", StringComparison.OrdinalIgnoreCase)))
+        {
+            return TransWarpOutcome.NoDrive;
+        }
+        if (lines.Any(text => text.Contains("not have enough Fuel Ore", StringComparison.OrdinalIgnoreCase)))
+        {
+            return TransWarpOutcome.NotEnoughFuel;
+        }
+        if (lines.Any(text => text.Contains("fighters must be", StringComparison.OrdinalIgnoreCase) ||
+                              text.Contains("No locating beam", StringComparison.OrdinalIgnoreCase)))
+        {
+            return TransWarpOutcome.NoLocatorBeam;
+        }
+        return lines.Any(text => Regex.IsMatch(text, $@"(?:moved to sector|is now in sector)\s*{targetSector}\b") ||
+                                 text.Contains("already in that sector", StringComparison.OrdinalIgnoreCase))
+            ? TransWarpOutcome.Arrived
+            : TransWarpOutcome.Refused;
+    }
     public async Task<PortUpgradeResult> UpgradePortAsync(
         string agentId,
         int product,

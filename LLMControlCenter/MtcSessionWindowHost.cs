@@ -61,6 +61,7 @@ internal sealed class MtcSessionWindowHost : IDisposable
 
     public IReadOnlyList<MtcDockedSessionInfo> GetSessions() =>
         _sessions.Values
+            .Where(session => !CorpConsoleHost.HidesSession(session.AgentId))
             .OrderBy(session => session.GameName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(session => session.AgentId, StringComparer.OrdinalIgnoreCase)
             .Select(session => new MtcDockedSessionInfo(

@@ -75,6 +75,16 @@ public sealed record PlanetCargoCounts(
 /// <summary>The outcome of one port upgrade: units invested (0 when none), the game's offered maximum, and the text.</summary>
 public sealed record PortUpgradeResult(int UnitsInvested, int? MaximumUnits, bool NoPort, IReadOnlyList<string> Lines);
 
+/// <summary>
+/// What a planetary trade agreement moved: units the planet sold to the port and bought from it, the port's buying
+/// percentage per product as its agreement listed it (absent when not seen), and the server's lines.
+/// </summary>
+public sealed record PlanetPortTradeResult(
+    IReadOnlyDictionary<PlanetProduct, int> Sold,
+    IReadOnlyDictionary<PlanetProduct, int> Bought,
+    IReadOnlyDictionary<PlanetProduct, int> BuyingPercent,
+    IReadOnlyList<string> Lines);
+
 public interface IAutonomousPlanetOperations
 {
     /// <summary>
@@ -385,6 +395,29 @@ public interface IAutonomousPlanetOperations
         CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("Port upgrades are not supported by this game session.");
 
+    /// <summary>
+    /// At a Command prompt in a sector with a corp planet's partner port: the planetary trade agreement (P, N, the planet's
+    /// registry number). The planet sells each product in <paramref name="sell"/> (its stock, or 0 to keep it) and buys each
+    /// product in <paramref name="buy"/> (0 to skip) from the port, within the port's offer. Returns what moved.
+    /// </summary>
+    Task<PlanetPortTradeResult> NegotiatePlanetTradeAsync(
+        string agentId,
+        int planetNumber,
+        IReadOnlyDictionary<PlanetProduct, int> sell,
+        IReadOnlyDictionary<PlanetProduct, int> buy,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Planetary trade agreements are not supported by this game session.");
+
+    /// <summary>
+    /// From Planet command on a citadel planet: C, then P (Planetary TransWarp) to <paramref name="targetSector"/>. The
+    /// target needs one of our fighters as the locating beam; the planet burns Fuel Ore for the jump. Ends at the
+    /// planet's command (the citadel is left with Q).
+    /// </summary>
+    Task<TransWarpOutcome> PlanetaryTransWarpAsync(
+        string agentId,
+        int targetSector,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Planetary TransWarp is not supported by this game session.");
     /// <summary>At StarDock's Command prompt: buys up to the quantity (capped by the game's Max). Returns the count bought.</summary>
     Task<int> BuyStarDockHardwareAsync(
         string agentId,

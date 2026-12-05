@@ -232,6 +232,17 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // --corp-console: this window is the corp console, hosting every member's session docked in one window.
+        if (args.Any(argument => string.Equals(argument, "--corp-console", StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.SetEnvironmentVariable("LLMCONTROL_CORP_CONSOLE", "true");
+            args = args.Where(argument => !string.Equals(argument, "--corp-console", StringComparison.OrdinalIgnoreCase)).ToArray();
+        }
+        // A member docked into the console inherits the console's environment (ShellExecute passes it on): it is a member, not a console.
+        if (args.Any(argument => string.Equals(argument, "--docked-session", StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.SetEnvironmentVariable("LLMCONTROL_CORP_CONSOLE", null);
+        }
         if (MTC.UnixAutoDetach.TryRelaunchDetached(args))
             return;
 

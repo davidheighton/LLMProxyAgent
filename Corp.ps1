@@ -189,6 +189,37 @@ function Get-MtcProcesses {
     })
 }
 
+# The corp console: one MTC window that hosts every member's session docked in it. The harness hands it each member's launch.
+function Start-CorpConsole([string] $MtcPath) {
+    $readyFile = Join-Path $env:LOCALAPPDATA "LLMSurvivingProxyAgent\console\ready.json"
+    if (Test-Path $readyFile) {
+        try {
+            $ready = Get-Content $readyFile -Raw | ConvertFrom-Json
+            if (Get-Process -Id $ready.processId -ErrorAction SilentlyContinue) { Write-Ok "Corp console already open (pid $($ready.processId))."; return }
+        } catch { }
+    }
+    Write-Step "Corp console"
+    $launchedAt = (Get-Date).ToUniversalTime()
+    $null = Start-Process -FilePath $MtcPath -ArgumentList "--corp-console" -WorkingDirectory (Split-Path $MtcPath)
+    # The console announces itself in ready.json: take the newest announcement that is still a running process. (The pid
+    # Start-Process returns is not always the window's own process, so it is not matched exactly.)
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-Path $readyFile) {
+            try {
+                $ready = Get-Content $readyFile -Raw | ConvertFrom-Json
+                $announced = [DateTimeOffset]::Parse($ready.at).UtcDateTime
+                if ($announced -ge $launchedAt.AddSeconds(-5) -and (Get-Process -Id $ready.processId -ErrorAction SilentlyContinue)) {
+                    Write-Ok "Corp console open (pid $($ready.processId))."
+                    return
+                }
+            } catch { }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "The corp console did not start within 60 seconds."
+}
+
 function Get-HarnessProcesses([string] $Batch) {
     @(Get-CimInstance Win32_Process -Filter "Name='$HarnessExeName'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -match [regex]::Escape($Batch) } |
@@ -344,7 +375,7 @@ function Confirm-SharedConfig($CorpConfig) {
         return
     }
     $current = if ($text -match "<ScriptsDirectory>([^<]*)</ScriptsDirectory>") { $Matches[1] } else { "(missing)" }
-    if ((Get-MtcProcesses).Count -gt 0) {
+    if (@(Get-MtcProcesses).Count -gt 0) {
         Write-Warn "ScriptsDirectory is '$current', not '$($CorpConfig.ScriptsDirectory)'. MTC is running and would write its own value back: stop the corp, then start again to fix it."
         return
     }
@@ -442,7 +473,7 @@ function Start-Corp($CorpConfig) {
     Write-Step "Members"
     $all = Get-MemberStatus $CorpConfig
     $selected = Select-Members $all
-    $running = Get-MtcProcesses
+    $running = @(Get-MtcProcesses)
     $toStart = @()
     foreach ($member in $selected) {
         $process = @($running | Where-Object { $_.AgentId -eq $member.AgentId })
@@ -480,9 +511,11 @@ function Start-Corp($CorpConfig) {
         if ($reset.ExitCode -ne 0) { throw "corp-reset failed." }
     } | Out-Null
 
+    Start-CorpConsole $mtc
+
     Write-Step "Harness"
     $arguments = @("resume", "--batch", $CorpConfig.Batch, "--team-id", $CorpConfig.TeamId, "--agents", $agentList,
-        "--parallel", [Math]::Min($CorpConfig.Parallel, $toStart.Count), "--cleanup", "false", "--mtc", "`"$mtc`"")
+        "--parallel", [Math]::Min($CorpConfig.Parallel, $toStart.Count), "--cleanup", "false", "--console", "true", "--mtc", "`"$mtc`"")
     if ($CorpConfig.MemoryId) { $arguments += @("--memory-id", $CorpConfig.MemoryId) }
     $logBase = Join-Path $LauncherLogDir ("harness-{0}-{1:yyyyMMdd-HHmmss}" -f $CorpConfig.Name, (Get-Date))
     Write-Note "$harness $($arguments -join ' ')"
@@ -548,13 +581,13 @@ function Stop-Corp($CorpConfig) {
     }
 
     # A harness whose members are all gone exits by itself once it has recorded the results; give it a moment.
-    $harnesses = Get-HarnessProcesses $CorpConfig.Batch
+    $harnesses = @(Get-HarnessProcesses $CorpConfig.Batch)
     if ($harnesses.Count -gt 0) {
         $remaining = @(Get-MtcProcesses | Where-Object { $_.AgentId -and ($all | ForEach-Object { $_.AgentId }) -contains $_.AgentId })
         if ($remaining.Count -eq 0 -and -not $DryRun) {
             $deadline = (Get-Date).AddSeconds(60)
-            while ((Get-Date) -lt $deadline -and (Get-HarnessProcesses $CorpConfig.Batch).Count -gt 0) { Start-Sleep -Seconds 2 }
-            foreach ($left in (Get-HarnessProcesses $CorpConfig.Batch)) { Stop-Process -Id $left.ProcessId -Force; Write-Warn "Harness pid $($left.ProcessId) did not exit; killed." }
+            while ((Get-Date) -lt $deadline -and @(Get-HarnessProcesses $CorpConfig.Batch).Count -gt 0) { Start-Sleep -Seconds 2 }
+            foreach ($left in @(Get-HarnessProcesses $CorpConfig.Batch)) { Stop-Process -Id $left.ProcessId -Force; Write-Warn "Harness pid $($left.ProcessId) did not exit; killed." }
             Write-Ok "Harness finished."
         } elseif ($remaining.Count -gt 0) {
             Write-Note "The harness keeps running for the members still playing: $(($remaining | ForEach-Object { $_.AgentId }) -join ', ')."
@@ -577,7 +610,7 @@ function Show-Status($CorpConfig) {
     $null = Confirm-Brains $CorpConfig -CheckOnly
 
     Write-Step "Harness"
-    $harnesses = Get-HarnessProcesses $CorpConfig.Batch
+    $harnesses = @(Get-HarnessProcesses $CorpConfig.Batch)
     if ($harnesses.Count -eq 0) { Write-Note "No harness running for this batch." }
     foreach ($h in $harnesses) {
         $agents = if ($h.CommandLine -match '--agents\s+(\S+)') { $Matches[1] } else { "all due members" }
@@ -590,7 +623,7 @@ function Show-Status($CorpConfig) {
 
     Write-Step "Processes and last activity"
     $all = Get-MemberStatus $CorpConfig
-    $mtc = Get-MtcProcesses
+    $mtc = @(Get-MtcProcesses)
     $tail = Read-TailLines (Get-ActivityLogPath ([datetime]::UtcNow))
     foreach ($member in $all) {
         $process = @($mtc | Where-Object { $_.AgentId -eq $member.AgentId })

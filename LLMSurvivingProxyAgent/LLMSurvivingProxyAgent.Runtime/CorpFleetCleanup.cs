@@ -183,6 +183,14 @@ public static class CorpFleetCleanup
     public static bool IsSmallHull(FleetShip ship) =>
         SmallHulls.Any(hull => string.Equals(ship.Type, hull, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// A hull type the corp may sell: a small hull or an Enterprise. Pods are sold without a scan; any other hull is sold only
+    /// after its computer scan (";") has been read (user, 2026-12-05: "it shouldn't sell any ship that hasn't been inventoried").
+    /// </summary>
+    public static bool IsSaleCandidate(string type) =>
+        SmallHulls.Any(hull => string.Equals(type, hull, StringComparison.OrdinalIgnoreCase)) ||
+        type.Contains("Enterprise", StringComparison.OrdinalIgnoreCase);
+
     public static bool IsEnterprise(FleetShip ship) => ship.Type.Contains("Enterprise", StringComparison.OrdinalIgnoreCase);
 
     public static bool IsTradeShip(FleetShip ship) => ship.Type.Contains("HoloShip", StringComparison.OrdinalIgnoreCase);
@@ -195,9 +203,12 @@ public static class CorpFleetCleanup
     /// (captured hulls the computer scan showed too weak to fly), all but one spare (user, 2026-12-04: "a lot of those smaller
     /// cargo vessels that don't seem to be needed ... sell off smaller ships that are no longer useful").
     /// </summary>
-    public static IReadOnlyList<FleetShip> ToSell(IReadOnlyList<FleetShip> fleet, int home, IReadOnlyCollection<string>? surplusTypes = null)
+    public static IReadOnlyList<FleetShip> ToSell(IReadOnlyList<FleetShip> fleet, int home, IReadOnlyCollection<string>? surplusTypes = null,
+        IReadOnlyList<ShipSpec>? specs = null)
     {
-        FleetShip[] atHome = fleet.Where(ship => ship.Sector == home).ToArray();
+        // The CEO keeps the best owned ship at each job and any ship near the catalog's best (see CorpShipRoles).
+        IReadOnlySet<int> keep = specs is null ? new HashSet<int>() : CorpShipRoles.ProtectedNumbers(fleet, specs);
+        FleetShip[] atHome = fleet.Where(ship => ship.Sector == home && (IsPod(ship) || !keep.Contains(ship.Number))).ToArray();
         var sell = atHome.Where(ship => IsPod(ship) || IsSmallHull(ship)).ToList();
         if (surplusTypes is { Count: > 0 })
         {
@@ -232,10 +243,11 @@ public static class CorpFleetCleanup
         IReadOnlyCollection<string> reservedNames,
         IReadOnlyCollection<int>? skip = null,
         Func<FleetShip, bool>? canRename = null,
-        IReadOnlyCollection<string>? surplusTypes = null)
+        IReadOnlyCollection<string>? surplusTypes = null,
+        IReadOnlyList<ShipSpec>? specs = null)
     {
         skip ??= [];
-        IReadOnlyList<FleetShip> sold = ToSell(fleet, home, surplusTypes);
+        IReadOnlyList<FleetShip> sold = ToSell(fleet, home, surplusTypes, specs);
         var soldNumbers = sold.Select(ship => ship.Number).ToHashSet();
         var jobs = new List<FleetJob>(sold
             .Where(ship => !skip.Contains(ship.Number))

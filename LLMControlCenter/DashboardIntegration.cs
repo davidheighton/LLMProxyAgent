@@ -541,6 +541,9 @@ public partial class MainWindow
 
     private async Task StartAgentWhenReadyAsync(CancellationToken cancellationToken)
     {
+        // The corp console starts no agent of its own; the harness hands it each member (see CorpConsoleHost).
+        if (CorpConsoleHost.IsCorpConsole)
+            return;
         try
         {
             if (!await _dashboardHost.IsAgentAutoStartEnabledAsync(

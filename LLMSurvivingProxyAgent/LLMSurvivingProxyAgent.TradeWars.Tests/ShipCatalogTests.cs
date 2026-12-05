@@ -94,4 +94,19 @@ public sealed class ShipCatalogTests
         Assert.True(ShipCatalog.OwnStatusTrusted(returned.AddSeconds(-30), null, returned));
         Assert.True(ShipCatalog.OwnStatusTrusted(returned.AddSeconds(-30), returned, returned.AddMinutes(2)));
     }
+
+    [Fact]
+    public void AHullIsSoldOnlyAfterItsComputerScan()
+    {
+        Assert.True(CorpFleetCleanup.IsSaleCandidate("Hideki"));
+        Assert.True(CorpFleetCleanup.IsSaleCandidate("Enterprise StarShip"));
+        Assert.False(CorpFleetCleanup.IsSaleCandidate("Galaxy StarShip"));
+
+        ShipSpec[] specs = [new("Hideki", 1_000_000, 20, 0, 1_000, 3, false, 1.0, 0, 1.0, ShipSpec.CatalogSource)];
+        var hideki = ("Hideki 2", 20784, 0, "Hideki", 5_000);
+        // Not yet scanned: the corp reads its computer scan before any sale.
+        Assert.True(AutonomousTestWorker.NeedsInventory(hideki, 20784, specs, new HashSet<string>()));
+        // Scanned: nothing more to read.
+        Assert.False(AutonomousTestWorker.NeedsInventory(hideki, 20784, specs, new HashSet<string>(["Hideki"])));
+    }
 }

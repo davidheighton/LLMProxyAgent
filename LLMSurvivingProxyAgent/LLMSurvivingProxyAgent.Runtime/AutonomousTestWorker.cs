@@ -97,6 +97,10 @@ public sealed partial class AutonomousTestWorker(
     private string _pilotModelName = modelName;
     private string? _identityModelName = identityModelName;
     private int? _lastKnownStarDockSector;
+    // Set only while a fleet job tows a ship to StarDock: the strike defender may TransWarp the tow once it carries SwapMinimumFuel.
+    private bool _fleetTowTransWarpAllowed;
+    // The CEO's StarDock catalog read may run again after this time until it has the buyable hulls (see the survey gate).
+    private DateTimeOffset _surveyRetryAt = DateTimeOffset.MinValue;
     private volatile bool _episodeEnded;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -2429,7 +2433,11 @@ public sealed partial class AutonomousTestWorker(
             !CapturingStrikeTarget(scan))
         {
             RecordAlienSightings(currentAgentId, scan.Aliens);
+            // A good-aligned alien does not make us run unless it is attacking (user, 2026-12-05: members ran from StarDock for a
+            // Lieutenant Commander and the Vulcan there). Criminals, and anything that fired on us in the last minute, still do.
+            bool attacking = scan.WeaponsWarningAt is { } warnedAt && DateTimeOffset.UtcNow - warnedAt < TimeSpan.FromSeconds(60);
             SectorAlien? threat = scan.Aliens
+                .Where(alien => IsCriminalSighting(alien.Rank) || attacking)
                 // Under fire, flee only what we cannot beat at the hunt's margin; a beatable attacker is fought back.
                 .Where(alien => alien.Fighters > ours ||
                                 // More than half our fleet and not a fight we would pick: leave before it fires, as the holo
@@ -2442,8 +2450,8 @@ public sealed partial class AutonomousTestWorker(
                 .OrderByDescending(alien => alien.Fighters)
                 .FirstOrDefault()
                 // An alien docked at the port is on no display or scan: its arrival line is the only warning.
-                ?? ArrivedHostile(situation.RecentServerText, _team.Threats.Values.Select(seen => (seen.Fighters, seen.Text)), ours,
-                    DateTimeOffset.UtcNow);
+                ?? (attacking ? ArrivedHostile(situation.RecentServerText, _team.Threats.Values.Select(seen => (seen.Fighters, seen.Text)), ours,
+                    DateTimeOffset.UtcNow) : null);
             if (threat is not null && DateTimeOffset.UtcNow >= _nextFleeAt &&
                 await TryCallDistressAsync(currentAgentId, sessionState, situation, snapshot, sector, scan.FederationSpace, threat, cancellationToken)
                     .ConfigureAwait(false) is { } distressResult)
@@ -4532,7 +4540,7 @@ public sealed partial class AutonomousTestWorker(
         !SwapSnapshotLagging(snapshot, _swappedInto, DateTimeOffset.UtcNow) &&
         !RebuildSnapshotLagging(snapshot, _rebuiltInto, DateTimeOffset.UtcNow) &&
         MyShipOrder is { } ordered &&
-        !ordered.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) &&
+        !IsCaptureShip(ordered) &&
         // The last hull shown when a World Trade snapshot has none (observed 2026-12-02 01:47-01:58: 04 was ordered into the
         // captured D'Kora Marauder and World Traded on in its Nebula, the order never seen as pending).
         OwnShipType(snapshot.Ship?.ShipType) is { Length: > 0 } flown &&
@@ -4567,7 +4575,7 @@ public sealed partial class AutonomousTestWorker(
                              // A parked Soyuz is the corp's capture ship, except while its pilot flies another one: then it is
                              // a spare and its fighters belong aboard (observed 2026-12-02 03:54-04:17: the Soyuz held at home
                              // with 26,000 fighters, "too few" for every strike, beside the spare MC Soyuz R1 with about 29,000).
-                             (flyingSoyuz || !ship.Type.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase)) &&
+                             (flyingSoyuz || !IsCaptureShipIn(ship.Type, [])) &&
                              !ship.Type.Contains("Escape Pod", StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(ship => ship.Fighters)
             .Select(ship => ((string, int, int, string, int)?)ship)
@@ -4635,7 +4643,7 @@ public sealed partial class AutonomousTestWorker(
     /// <summary>A captured hull without a TransWarp drive yet takes one at StarDock (never the Soyuz, which has its own).</summary>
     public static bool CapturedHullTakesDrive(ShipSpec? flown) =>
         flown is { Source: ShipSpec.CapturedSource, TransWarp: false } &&
-        !flown.Name.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase);
+        !IsCaptureShipIn(flown.Name, []);
 
     /// <summary>A Trader home to bank tops up from an idle spare when it carries under this share of its hull's fighters.</summary>
     public const double TraderSpareTopUpShare = 0.6;
@@ -4936,7 +4944,7 @@ public sealed partial class AutonomousTestWorker(
     /// </summary>
     public static long FleetOrderReserve(string orderedHull, bool escapePodRebuild, long strategyReserve) =>
         escapePodRebuild ? 0
-        : orderedHull.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) ? Math.Min(TreasuryRebuildReserve, strategyReserve)
+        : IsCaptureShipIn(orderedHull, []) ? Math.Min(TreasuryRebuildReserve, strategyReserve)
         : strategyReserve;
 
     public static bool TreasuryCanSpare(long balance, long draw, bool escapePodRebuild) =>
@@ -4975,9 +4983,9 @@ public sealed partial class AutonomousTestWorker(
     /// <summary>The CEO ordered this member into the Soyuz and it flies something else.</summary>
     private bool SoyuzOrderPending(GameSnapshot snapshot) =>
         !SwapSnapshotLagging(snapshot, _swappedInto, DateTimeOffset.UtcNow) &&
-        MyShipOrder?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) == true &&
+        IsCaptureShip(MyShipOrder) &&
         snapshot.Ship?.ShipType is { Length: > 0 } flown &&
-        !flown.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) &&
+        !IsCaptureShip(flown) &&
         !GameplayRewardCalculator.IsEscapePod(snapshot) &&
         _team.CaughtUp;
 
@@ -5069,7 +5077,7 @@ public sealed partial class AutonomousTestWorker(
             {
                 continue;
             }
-            roles[member] = shipType.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) ? RoleHunter : RoleEarner;
+            roles[member] = IsCaptureShipIn(shipType, []) ? RoleHunter : RoleEarner;
         }
         bool CanColonize(string member) =>
             roles.GetValueOrDefault(member) == RoleEarner &&
@@ -5168,7 +5176,7 @@ public sealed partial class AutonomousTestWorker(
             .Where(pair => pair.Value is RoleOps or RoleDefender or RoleCapturer or RoleHunter or RoleColonizer &&
                            // The Soyuz cannot land on planets: judged by the hull each member flies (observed 2026-11-27: the
                            // CEO's own record of the Soyuz pilot was stale, so the Soyuz got a site and the defender none).
-                           _team.ShipTypes.GetValueOrDefault(pair.Key)?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) != true)
+                           !IsCaptureShip(_team.ShipTypes.GetValueOrDefault(pair.Key)))
             .Select(pair => pair.Key)
             .OrderBy(member => member, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -5330,6 +5338,8 @@ public sealed partial class AutonomousTestWorker(
             foreach ((string member, FleetAssignment assignment) in plan)
             {
                 string ship = assignment.Ship ?? string.Empty;
+                logger.LogInformation("[FleetPlan] {Member}: {Role}, {Ship} ({Reason})", member, assignment.Role,
+                    ship.Length > 0 ? ship : "keeps its ship", assignment.Reason);
                 bool fleetStale = !_team.FleetPostedAt.TryGetValue(member, out DateTimeOffset fleetAt) ||
                                   DateTimeOffset.UtcNow - fleetAt > TimeSpan.FromMinutes(30);
                 if (_team.FleetOrders.GetValueOrDefault(member) == ship && !fleetStale)
@@ -5463,7 +5473,7 @@ public sealed partial class AutonomousTestWorker(
     /// <summary>A researched TransWarp hull with room for a colonist run (the defender's warship, say) also colonizes.</summary>
     private bool CanMassColoniseBySpec(GameSnapshot snapshot) =>
         snapshot.Ship?.ShipType is { } type &&
-        !type.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) && // cannot land on planets
+        !IsCaptureShip(type) && // cannot land on planets
         CorpFleetPlanner.SpecFor(type, _team.ShipSpecs) is { TransWarp: true } &&
         snapshot.Alignment is >= 1_000 &&
         snapshot.HoldsTotal is >= 100;
@@ -5982,10 +5992,10 @@ public sealed partial class AutonomousTestWorker(
         string.Equals(_team.SoyuzPilot, agentId, StringComparison.OrdinalIgnoreCase) &&
         // A stale pilot record does not count (observed 2026-11-27 08:21: the lost Soyuz's pilot drew 10M "for the
         // spare ship" while a mate flew the corp's Soyuz and the CEO had ordered it into a Nebula).
-        (MyShipOrder is null || MyShipOrder.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase)) &&
+        (MyShipOrder is null || IsCaptureShip(MyShipOrder)) &&
         !_team.ShipTypes.Any(pair => !string.Equals(pair.Key, agentId, StringComparison.OrdinalIgnoreCase) &&
-                                     pair.Value.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase)) &&
-        snapshot.Ship?.ShipType?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) != true &&
+                                     IsCaptureShip(pair.Value)) &&
+        !IsCaptureShip(snapshot.Ship?.ShipType) &&
         snapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>
@@ -5994,7 +6004,7 @@ public sealed partial class AutonomousTestWorker(
     /// the new 300-fighter Soyuz flew there to arm).
     /// </summary>
     private bool SoyuzArmsAtClassZero(GameSnapshot snapshot) =>
-        snapshot.Ship?.ShipType?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) == true &&
+        IsCaptureShip(snapshot.Ship?.ShipType) &&
         snapshot.Ship?.Fighters is < InterdictorHuntMinimumFighters &&
         snapshot.SynchronizedCredits is >= ClassZeroMinimumCredits &&
         _team.ClassZeroPorts.Count > 0;
@@ -6002,7 +6012,7 @@ public sealed partial class AutonomousTestWorker(
     // The corp's interdictor ship (the Soyuz Destroyer) is its hunter.
     private bool IsInterdictorHunter(GameSnapshot snapshot) =>
         snapshot.Ship?.ShipType is { } type &&
-        type.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) &&
+        CorpFleetPlanner.IsInterdictorHull(type, _team.ShipSpecs) &&
         !_shipTypesWithoutInterdictor.Contains(type) &&
         !GameplayRewardCalculator.IsEscapePod(snapshot);
     private readonly HashSet<string> _shipTypesWithoutInterdictor = new(StringComparer.OrdinalIgnoreCase);
@@ -7088,8 +7098,8 @@ public sealed partial class AutonomousTestWorker(
 
     /// <summary>The CEO's plan has this member flying a Soyuz while it flies something else.</summary>
     public static bool CapturePilotOutOfSoyuz(string? orderedHull, string shipType) =>
-        orderedHull?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) == true &&
-        !shipType.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase);
+        IsCaptureShipIn(orderedHull, []) &&
+        !IsCaptureShipIn(shipType, []);
 
     private async Task<AutonomousTestActionResult?> TryRearmAtClassZeroPortAsync(
         string currentAgentId,
@@ -7162,7 +7172,7 @@ public sealed partial class AutonomousTestWorker(
             _nextParkedFighterScanAt = DateTimeOffset.UtcNow.AddMinutes(15);
             IReadOnlyList<string> yard = await TransportToShipAsync(shipyard, currentAgentId, "(fleet scan)", cancellationToken).ConfigureAwait(false);
             if (ParkedFighterDonor(ParseShipYardScan(yard), stripHome, SparesIdle(),
-                    shipType.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase)) is { } donor &&
+                    IsCaptureShip(shipType)) is { } donor &&
                 await TakeParkedDonorFightersAsync(currentAgentId, situation, shipyard, donor, stripHome, ownShipName, shipType, credits,
                     maximumFighters - fighters, cancellationToken).ConfigureAwait(false))
             {
@@ -7196,7 +7206,7 @@ public sealed partial class AutonomousTestWorker(
         if (WarshipArmsAtClassZero(snapshot) && credits < Math.Min(refillCost, ClassZeroTreasuryDraw) / 2 && !homeSurplusWaits &&
             // The Soyuz cannot land on the treasury planet (observed 2026-11-28 10:58: "Landing on Farm 2 stopped at an
             // unrecognized prompt"); it refills with what it carries.
-            !shipType.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) &&
+            !IsCaptureShip(shipType) &&
             gameScriptRunner is IAutonomousPlanetOperations funding)
         {
             // The treasury may not pay now (hourly limit, too little in it): then buy with what is aboard (observed
@@ -7282,7 +7292,7 @@ public sealed partial class AutonomousTestWorker(
     /// </summary>
     public static int ClassZeroMaximumFighters(string shipType, IEnumerable<ShipSpec> catalog)
     {
-        if (shipType.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase))
+        if (IsCaptureShipIn(shipType, catalog.ToArray()))
         {
             return 130_000;
         }
@@ -8779,7 +8789,8 @@ public sealed partial class AutonomousTestWorker(
             beaconTarget &&
             // The strike defender's Fuel Ore is for strike calls (observed 2026-11-30 00:59 and 01:22: two strikes called off,
             // "the defender's TransWarp failed (NotEnoughFuel)", after 05 spent its fuel on colonizing jumps to Terra).
-            !StrikeFuelHeldBack(IsStrikeDefender(currentAgentId), situation.Snapshot?.FuelOre) &&
+            !(StrikeFuelHeldBack(IsStrikeDefender(currentAgentId), situation.Snapshot?.FuelOre) &&
+                !(_fleetTowTransWarpAllowed && situation.Snapshot?.FuelOre >= SwapMinimumFuel)) &&
             !(shipClass is not null && string.Equals(shipClass, _noTransWarpDriveShipClass, StringComparison.OrdinalIgnoreCase)) &&
             DateTimeOffset.UtcNow >= _transWarpFuelShortUntil &&
             situation.Snapshot is { } snapshot)
@@ -9285,13 +9296,15 @@ public sealed partial class AutonomousTestWorker(
             // Research is done once the specs cover more than the first catalog page (the big hulls are on page 2;
             // observed 2026-11-27: the old reader never got past page 1).
             _team.ShipSpecs.Count > CorpFleetPlanner.FirstPageHulls ||
-            _team.SurveyTried ||
+            _team.ShipSpecs.Count(spec => spec.Buyable) >= CorpFleetPlanner.FirstPageHulls ||
+            DateTimeOffset.UtcNow < _surveyRetryAt ||
             gameScriptRunner is not IAutonomousPlanetOperations computer ||
             !IsCommandPromptEligible(situation))
         {
             return null;
         }
         _team.SurveyTried = true;
+        _surveyRetryAt = DateTimeOffset.UtcNow.AddMinutes(20);
         bool planetsKnown = _team.ShipCatalog is not null;
         foreach ((bool planetTypes, string kind) in new[] { (false, "ships"), (true, "planets") })
         {
@@ -9753,7 +9766,7 @@ public sealed partial class AutonomousTestWorker(
                     // the member the CEO ordered into the Soyuz takes it over (user, 2026-11-30: the veteran pilot moved up to
                     // defender and the capture role passed on).
                     if (_team.SoyuzPilot is null ||
-                        _team.FleetOrders.GetValueOrDefault(message.FromAgentId)?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) == true)
+                        IsCaptureShip(_team.FleetOrders.GetValueOrDefault(message.FromAgentId)))
                     {
                         _team.SoyuzPilot = message.FromAgentId;
                     }
@@ -11042,6 +11055,17 @@ public sealed partial class AutonomousTestWorker(
     // Enterprise and its fighters stay with the corp (trade-ins throw the fighters away), and the Enterprise is towed
     // home and parked under the home sector's fighters.
     private const string SoyuzShipType = "Soyuz Destroyer";
+
+    /// <summary>
+    /// True when the hull is a capture ship under the interdictor rule: its stats show an Interdictor generator (any future
+    /// alien hull too), with the name as the fallback. Replaces the old "name contains Soyuz" checks.
+    /// </summary>
+    private bool IsCaptureShip(string? hullType) =>
+        !string.IsNullOrWhiteSpace(hullType) && CorpFleetPlanner.IsInterdictorHull(hullType, _team.ShipSpecs);
+
+    private static bool IsCaptureShipIn(string? hullType, IReadOnlyList<ShipSpec> specs) =>
+        !string.IsNullOrWhiteSpace(hullType) && CorpFleetPlanner.IsInterdictorHull(hullType, specs);
+
     private const long SoyuzPilotMinimumCredits = 3_000_000;
     private const int HomeSectorFighterGuard = 10_000;
 
@@ -11217,7 +11241,7 @@ public sealed partial class AutonomousTestWorker(
         _team.Roles
             .Where(pair => pair.Value is RoleCapturer or RoleHunter &&
                            !string.Equals(pair.Key, currentAgentId, StringComparison.OrdinalIgnoreCase) &&
-                           _team.ShipTypes.GetValueOrDefault(pair.Key)?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) == true)
+                           IsCaptureShip(_team.ShipTypes.GetValueOrDefault(pair.Key)))
             .Select(pair => pair.Key)
             .FirstOrDefault();
 
@@ -11864,6 +11888,7 @@ public sealed partial class AutonomousTestWorker(
                     // The deployed-fighter scan (G) refreshes TWX's own fighter records, which the strike reads.
                     _gridFightersAt = DateTimeOffset.UtcNow;
                     IReadOnlyList<int> listed = await combat.ReadDeployedFighterSectorsAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                    RecordDeployedGridScan(listed);
                     statusStore?.SetActivity(currentAgentId, $"Strike: refreshed the map's fighter records ({listed.Count} sectors)", situation);
                     return AutonomousTestActionResult.StatusRefreshPending;
                 }
@@ -12329,7 +12354,7 @@ public sealed partial class AutonomousTestWorker(
         // The home fuel farm first: ports spared the Galaxy a few units at a time (observed 2026-11-30 14:11-14:24: 4, then 6,
         // then 8 Fuel Ore aboard) while the farms make thousands a day. The Soyuz cannot land, so it uses the ports.
         if ((_team.HomeSector ?? _home?.HomeSector) is { } fuelHome && DateTimeOffset.UtcNow >= _nextFarmStrikeFuelAt &&
-            snapshot.Ship?.ShipType?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) != true)
+            !IsCaptureShip(snapshot.Ship?.ShipType))
         {
             if (sector != fuelHome)
             {
@@ -13341,6 +13366,8 @@ public sealed partial class AutonomousTestWorker(
     private (string Name, string Type)? _inventoryTarget;
     private string? _inventoryOwnShip;
     private DateTimeOffset _inventoryBoardedAt;
+    // A pod inventories at once (no 30-minute throttle) and keeps the hull it reads when it is the best one for its role.
+    private bool _inventoryFromPod;
     /// <summary>When the last inventory run beamed back to our own ship (its status is trusted only after this).</summary>
     private DateTimeOffset? _inventoryReturnedAt;
     private DateTimeOffset _nextInventoryAt;
@@ -13356,9 +13383,11 @@ public sealed partial class AutonomousTestWorker(
         IReadOnlySet<string>? scannedTypes = null) =>
         ship.Sector == home && ship.Hops == 0 && ship.Name.Length > 0 &&
         !ship.Type.Contains("Escape Pod", StringComparison.OrdinalIgnoreCase) &&
-        !ship.Type.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) &&
+        !IsCaptureShipIn(ship.Type, specs) &&
         (CorpFleetPlanner.SpecFor(ship.Type, specs) is not { MaxHolds: > 0 } known ||
-         scannedTypes is not null && known.Source == ShipSpec.CapturedSource && !scannedTypes.Contains(ship.Type));
+         scannedTypes is not null && known.Source == ShipSpec.CapturedSource && !scannedTypes.Contains(ship.Type) ||
+         // A hull the corp would sell is read with the computer scan first, so the sale is of a known ship.
+         scannedTypes is not null && CorpFleetCleanup.IsSaleCandidate(ship.Type) && !scannedTypes.Contains(ship.Type));
 
     /// <summary>
     /// A captured hull's spec from flying it: holds and shields aboard, fighters up to the most the corp has seen that hull
@@ -13493,10 +13522,10 @@ public sealed partial class AutonomousTestWorker(
     {
         if (_inventoryStage == "None")
         {
-            if (sector != home || DateTimeOffset.UtcNow < _nextInventoryAt || TowActive || _yardStage != "None" ||
+            if (sector != home || DateTimeOffset.UtcNow < _nextInventoryAt && !GameplayRewardCalculator.IsEscapePod(snapshot) ||
+                TowActive || _yardStage != "None" ||
                 _swapJob is not null || _escortJob is not null || _fleetJob is not null ||
-                _team.ShipSpecs.Count(spec => spec.Buyable) < CorpFleetPlanner.FirstPageHulls ||
-                snapshot.Ship?.Name is not { Length: > 0 } ownShip)
+                    snapshot.Ship?.Name is not { Length: > 0 } ownShip)
             {
                 return null;
             }
@@ -13531,6 +13560,7 @@ public sealed partial class AutonomousTestWorker(
             _inventoryStage = "Aboard";
             _inventoryTarget = (target.Name, target.Type);
             _inventoryOwnShip = ownShip;
+            _inventoryFromPod = GameplayRewardCalculator.IsEscapePod(snapshot);
             _inventoryBoardedAt = DateTimeOffset.UtcNow;
             RecordPlanetStep(currentAgentId, situation, "Inventorying a captured hull", "TransportToShip",
                 $"Boarded the corp's captured {target.Type} '{target.Name}' to read its spec.");
@@ -13549,6 +13579,7 @@ public sealed partial class AutonomousTestWorker(
             return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
         }
         string note;
+        bool keepHull = false;
         if (fresh)
         {
             ObservedGameText[] status = situation.RecentServerText.Where(line => line.ObservedAt >= _inventoryBoardedAt).ToArray();
@@ -13590,8 +13621,17 @@ public sealed partial class AutonomousTestWorker(
             }
             ShipSpec spec = scanned ?? CapturedSpec(hull.Type, snapshot.HoldsTotal ?? 0, snapshot.Ship?.Fighters ?? 0, snapshot.Shields ?? 0,
                 fightersSeen, transWarp, turnsPerWarp, DefensiveOddsOf(hull.Type));
+            // The interdictor rule: the hull carries a generator when its stats show an "Interdictor ON" line.
+            bool statsShowInterdictor = status.Any(line => InterdictorInfoLine.IsMatch(line.Text)) ||
+                                        sheet.Any(line => InterdictorInfoLine.IsMatch(line));
+            spec = spec with { Interdictor = spec.Interdictor || statsShowInterdictor };
             _team.ShipSpecs.RemoveAll(known => string.Equals(known.Name, spec.Name, StringComparison.OrdinalIgnoreCase));
             _team.ShipSpecs.Add(spec);
+            // A pod keeps the hull it has just read when that is the best parked hull for its role (the pilot is already aboard).
+            keepHull = _inventoryFromPod &&
+                       CorpFleetPlanner.BestHangarHull(_team.Roles.GetValueOrDefault(currentAgentId) ?? CorpFleetPlanner.RoleEarner,
+                           _team.ShipSpecs, _team.ParkedHulls) is { } best &&
+                       string.Equals(best.Name, spec.Name, StringComparison.OrdinalIgnoreCase);
             await PostTeamAsync(currentAgentId, "fleet-specs", CorpFleetPlanner.FormatSpecs([spec]), cancellationToken).ConfigureAwait(false);
             note = $"Inventoried the captured {hull.Type} '{hull.Name}': {spec.MaxHolds} holds, up to {spec.MaxFighters:N0} fighters, " +
                    $"{spec.MaxShields:N0} shields, TransWarp {(spec.TransWarp ? "yes" : "no")}, {spec.TurnsPerWarp} turns a warp, " +
@@ -13608,12 +13648,19 @@ public sealed partial class AutonomousTestWorker(
         _inventoryStage = "None";
         _inventoryTarget = null;
         _nextInventoryAt = DateTimeOffset.UtcNow.AddMinutes(1); // the next unknown hull right after
-        IReadOnlyList<string> back = await TransportToShipAsync(planets, currentAgentId, own, cancellationToken, ErrandTransportHops)
-            .ConfigureAwait(false);
-        _inventoryReturnedAt = DateTimeOffset.UtcNow;
-        if (!back.Any(line => line.Contains("Security code accepted", StringComparison.OrdinalIgnoreCase)))
+        if (keepHull)
         {
-            note += " The transport back to " + own + " did not confirm: " + string.Join(" | ", back.TakeLast(3));
+            note += $" Kept: the best parked hull for the pod's role; it flies the {hull.Type} now.";
+        }
+        else
+        {
+            IReadOnlyList<string> back = await TransportToShipAsync(planets, currentAgentId, own, cancellationToken, ErrandTransportHops)
+                .ConfigureAwait(false);
+            _inventoryReturnedAt = DateTimeOffset.UtcNow;
+            if (!back.Any(line => line.Contains("Security code accepted", StringComparison.OrdinalIgnoreCase)))
+            {
+                note += " The transport back to " + own + " did not confirm: " + string.Join(" | ", back.TakeLast(3));
+            }
         }
         if (agentStore is not null)
         {
@@ -13723,7 +13770,7 @@ public sealed partial class AutonomousTestWorker(
                                 (snapshot.Ship?.Fighters ?? 0) >= CorpFleetCleanup.EntryMinimumFighters) &&
                                // The capture pilot's Soyuz sits empty only while its pilot runs an errand in another ship
                                // (observed 2026-11-28 18:48: the yard set off to tow it home mid-errand).
-                               !ship.Type.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) &&
+                               !IsCaptureShip(ship.Type) &&
                                // Pods are sold, not brought home.
                                !ship.Type.Contains("Escape Pod", StringComparison.OrdinalIgnoreCase) &&
                                !(_yardSkipUntil.TryGetValue(ship.Name, out DateTimeOffset skip) && DateTimeOffset.UtcNow < skip))
@@ -14003,11 +14050,17 @@ public sealed partial class AutonomousTestWorker(
     /// True when a recent sighting at the dock is more than half the fighters we would arrive with: the flee reflex leaves
     /// such an alien before it fires (<see cref="ShouldLeaveBeforeItFires"/>), so jumping in only to flee wastes the trip
     /// (observed 2026-12-05 03:10-03:31: 02's Galaxy, 112,272 fighters, towed a Hideki to StarDock four times, fled a
-    /// 78,912-fighter Vulcan StarShip each time and never sold it).
+    /// 78,912-fighter Vulcan StarShip each time and never sold it). A good-aligned alien (no criminal rank) does not hold
+    /// the dock (user, 2026-12-05: "allow selling if the alien at stardock is aligned good instead of evil").
     /// </summary>
     public static bool DockGuardedByThreat(
         IReadOnlyDictionary<int, (int Fighters, DateTimeOffset At, string Text)> threats, int dock, int ourFighters, DateTimeOffset now) =>
-        threats.TryGetValue(dock, out var seen) && now - seen.At < DockThreatHold && (long)seen.Fighters * 2 > ourFighters;
+        threats.TryGetValue(dock, out var seen) && now - seen.At < DockThreatHold && (long)seen.Fighters * 2 > ourFighters &&
+        IsCriminalSighting(seen.Text);
+
+    /// <summary>True when a sighting's text names a criminal (villain) rank, i.e. an evil alien.</summary>
+    public static bool IsCriminalSighting(string text) =>
+        VillainRanks.Any(rank => text.Contains(rank, StringComparison.OrdinalIgnoreCase));
 
     private async Task<AutonomousTestActionResult?> TryStockSpareAsync(
         string currentAgentId,
@@ -14697,7 +14750,7 @@ public sealed partial class AutonomousTestWorker(
         return scannedTypes
             .Where(type => CorpFleetPlanner.SpecFor(type, specs) is { Source: ShipSpec.CapturedSource } spec &&
                            spec.MaxFighters < CorpFleetPlanner.TradeHullMinimumFighters &&
-                           !type.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) &&
+                           !IsCaptureShipIn(type, specs) &&
                            !kept.Any(hull => hull.Contains(type, StringComparison.OrdinalIgnoreCase) ||
                                              type.Contains(hull, StringComparison.OrdinalIgnoreCase)))
             .Order(StringComparer.OrdinalIgnoreCase)
@@ -14765,15 +14818,18 @@ public sealed partial class AutonomousTestWorker(
         var skip = _fleetSkipUntil.Where(pair => pair.Value > now).Select(pair => pair.Key).ToHashSet();
         IReadOnlyList<string> surplus = SurplusHullTypes(_team.ShipSpecs, _scannedHullTypes,
             _team.FleetOrders.Values.Concat(_team.ShipTypes.Values));
+        // No sale before the computer scan: a hull is sold only once _scannedHullTypes holds its type (pods excepted).
         IEnumerable<FleetJob> jobs = CorpFleetCleanup.Plan(fleet, home, backups, reserved, skip,
             ship => !_fleetNoCaptainTypes.Contains(ship.Type) && CanBoardAndReturn(ship.Type) &&
                     !(CorpFleetPlanner.SpecFor(ship.Type, _team.ShipSpecs) is { } spec && snapshot.Experience is { } experience &&
                       spec.ExperienceRequired > experience),
-            surplus);
+            surplus, _team.ShipSpecs);
         if (now < _renameOffUntil || (snapshot.SynchronizedCredits ?? 0) < FleetRenameFee * 5)
         {
             jobs = jobs.Where(job => job.Kind != FleetJobKind.Rename);
         }
+        jobs = jobs.Where(job => job.Kind != FleetJobKind.Sell || job.Type.Contains("Escape Pod", StringComparison.OrdinalIgnoreCase) ||
+                                 _scannedHullTypes.Contains(job.Type));
         if (jobs.FirstOrDefault() is not { } next)
         {
             return null;
@@ -15069,9 +15125,18 @@ public sealed partial class AutonomousTestWorker(
                         }
                         return null;
                     }
-                    AutonomousTestActionResult? trip = await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, _fleetHaulTo,
+                    _fleetTowTransWarpAllowed = true;
+        AutonomousTestActionResult? trip;
+        try
+        {
+        trip = await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, _fleetHaulTo,
                         _fleetHaulTo == dock ? "StarDock" : _fleetHaulTo == home ? "home" : "backup home",
                         $"Tow {job.Name} to sector {_fleetHaulTo}.", cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _fleetTowTransWarpAllowed = false;
+        }
                     if (sessionState.Travel?.Destination.Sector != _fleetHaulTo)
                     {
                         _fleetNoRouteSince ??= DateTimeOffset.UtcNow;
@@ -15136,7 +15201,7 @@ public sealed partial class AutonomousTestWorker(
             _swapJob is not null || _escortJob is not null || _swapRequest is not null || _escortRequest is not null ||
             _fleetJob is not null ||
             situation.Snapshot is not { Ship.ShipType: { } shipType } snapshot ||
-            shipType.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) ||
+            IsCaptureShip(shipType) ||
             // A shuttle is traded in for the ordered hull; its name is not worth 10,000 (observed 2026-11-29 20:47).
             TradesInForOrder(shipType) ||
             (snapshot.SynchronizedCredits ?? 0) < FleetRenameFee * 20)
@@ -15753,7 +15818,7 @@ public sealed partial class AutonomousTestWorker(
     private string? SoyuzFlownByMate(string currentAgentId) =>
         _team.ShipTypes
             .Where(pair => !string.Equals(pair.Key, currentAgentId, StringComparison.OrdinalIgnoreCase) &&
-                           pair.Value.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase))
+                           IsCaptureShip(pair.Value))
             .Select(pair => _team.TraderNames.GetValueOrDefault(pair.Key) ?? pair.Key)
             .FirstOrDefault();
 
@@ -15773,7 +15838,7 @@ public sealed partial class AutonomousTestWorker(
     /// </summary>
     public static (string Name, int Sector, int Hops, string Type, int Fighters)? StrongerParkedSoyuz(
         IEnumerable<(string Name, int Sector, int Hops, string Type, int Fighters)> parked, int ourFighters, int maxHops) =>
-        parked.Where(ship => ship.Type.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) && ship.Hops <= maxHops &&
+        parked.Where(ship => IsCaptureShipIn(ship.Type, []) && ship.Hops <= maxHops &&
                              ship.Fighters >= ourFighters * 3 / 2 && ship.Fighters >= ourFighters + 10_000)
             .OrderByDescending(ship => ship.Fighters)
             .Select(ship => ((string, int, int, string, int)?)ship)
@@ -15798,7 +15863,7 @@ public sealed partial class AutonomousTestWorker(
             _nextParkedSoyuzScanAt = DateTimeOffset.UtcNow.AddMinutes(5);
             IReadOnlyList<string> scan = await TransportToShipAsync(planets, currentAgentId, "(fleet scan)", cancellationToken).ConfigureAwait(false);
             _parkedSoyuz = ParseShipYardScan(scan)
-                .Where(ship => ship.Type.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) && ship.Name.Length > 0)
+                .Where(ship => IsCaptureShip(ship.Type) && ship.Name.Length > 0)
                 .OrderBy(ship => ship.Hops)
                 .Select(ship => ((string Name, int Sector, DateTimeOffset At)?)(ship.Name, ship.Sector, DateTimeOffset.UtcNow))
                 .FirstOrDefault();
@@ -15906,7 +15971,7 @@ public sealed partial class AutonomousTestWorker(
             }
             return null;
         }
-        if (situation.Snapshot?.Ship?.ShipType?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) == true)
+        if (IsCaptureShip(situation.Snapshot?.Ship?.ShipType))
         {
             // The Soyuz cannot land: the planet errand draws it through the parked lander.
             if (_errandFleetDraw <= 0)
@@ -16153,7 +16218,7 @@ public sealed partial class AutonomousTestWorker(
         bool hullTakesDrive = snapshot.Ship?.ShipType?.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) == true ||
                               CapturedHullTakesDrive(flownSpec) ||
                               HullCanTransWarp(snapshot.Ship?.ShipType) &&
-                              snapshot.Ship?.ShipType?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) != true;
+                              !IsCaptureShip(snapshot.Ship?.ShipType);
         // Quick stats say whether this ship has a drive: "TWarp 2" (Type 2 fitted) or "TWarp No".
         Match? driveShown = situation.RecentServerText
             .Select(line => QuickStatsTransWarp.Match(line.Text))
@@ -16452,6 +16517,28 @@ public sealed partial class AutonomousTestWorker(
                         _capturedOrderScanAt = DateTimeOffset.UtcNow;
                         _nextParkedHullScanAt = DateTimeOffset.MinValue;
                     }
+                    // A pod takes the best captured hull the corp owns for its role, ahead of any purchase (user, 2026-12-05: the
+                    // pod should look for the best ship for its role, not the first ship). Nothing fits: the purchase goes on.
+                    if (GameplayRewardCalculator.IsEscapePod(snapshot) &&
+                        CorpFleetPlanner.BestHangarHull(_team.Roles.GetValueOrDefault(currentAgentId) ?? CorpFleetPlanner.RoleEarner,
+                            _team.ShipSpecs, _team.ParkedHulls) is { } hangarHull)
+                    {
+                        if (await TryBoardParkedOrderedHullAsync(currentAgentId, sessionState, situation, shipyard, sector, hangarHull.Name,
+                                cancellationToken).ConfigureAwait(false) is { } boardedHangar)
+                        {
+                            return boardedHangar;
+                        }
+                        if (capturedHome is { } podHome && sector != podHome)
+                        {
+                            return sessionState.Travel is null
+                                ? await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, podHome, "home",
+                                    $"Pod: go home for the parked {hangarHull.Name}, the best hull for its role.", cancellationToken)
+                                    .ConfigureAwait(false)
+                                : null;
+                        }
+                        statusStore?.SetActivity(currentAgentId, $"Pod waiting to board the parked {hangarHull.Name}", situation);
+                        return null;
+                    }
                     if (ShipOrderPending(snapshot) && MyShipOrder is { } parkedOrder &&
                         await TryBoardParkedOrderedHullAsync(currentAgentId, sessionState, situation, shipyard, sector, parkedOrder,
                             cancellationToken).ConfigureAwait(false) is { } boardedParked)
@@ -16516,8 +16603,8 @@ public sealed partial class AutonomousTestWorker(
                     // The CEO's fleet plan names the capture pilot whatever it flies (observed 2026-11-28 04:53: after the
                     // Soyuz was lost the CEO ordered one for its Nebula pilot, who never bought it - the purchase only
                     // counted an Enterprise pilot holding 3M). Short of the money, it draws it from the treasury first.
-                    bool orderedSoyuz = MyShipOrder?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) == true &&
-                                        snapshot.Ship?.ShipType?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) != true &&
+                    bool orderedSoyuz = IsCaptureShip(MyShipOrder) &&
+                                        !IsCaptureShip(snapshot.Ship?.ShipType) &&
                                         !GameplayRewardCalculator.IsEscapePod(snapshot) &&
                                         _team.CaughtUp;
                     if (orderedSoyuz)
@@ -19245,7 +19332,7 @@ public sealed partial class AutonomousTestWorker(
         // was called off for its fuel).
         if (portTradeOpportunity is not null && !string.IsNullOrWhiteSpace(teamId) &&
             !PortTradesAllowed(_myRole,
-                situation.Snapshot?.Ship?.ShipType?.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) == true,
+                IsCaptureShip(situation.Snapshot?.Ship?.ShipType),
                 // StrikeDefender leaves out the member asking (it is the capture pilot's view); ask on behalf of nobody.
                 string.Equals(StrikeDefender(string.Empty), currentAgentId, StringComparison.OrdinalIgnoreCase)))
         {
@@ -19765,6 +19852,13 @@ public sealed partial class AutonomousTestWorker(
                 .ConfigureAwait(false) is { } sellOffResult)
         {
             return sellOffResult;
+        }
+
+        // Planetary trading (AutonomousTestWorker.PlanetTrade.cs): a citadel planet TransWarps to a port, trades there, and comes home.
+        if (await TryRunPlanetTradeAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+                .ConfigureAwait(false) is { } planetTradeResult)
+        {
+            return planetTradeResult;
         }
 
         if (RoleAllows(CorpTask.Defense) && await TryRunHomeDefenseAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)

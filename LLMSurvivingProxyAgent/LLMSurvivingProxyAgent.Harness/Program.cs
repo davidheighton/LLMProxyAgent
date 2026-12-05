@@ -475,10 +475,14 @@ internal static class HarnessCli
         }
         bool cleanup = !string.Equals(Get(options, "cleanup"), "false", StringComparison.OrdinalIgnoreCase);
         LearnerCleanup learnerCleanup = CreateCleanup(dataDirectory);
+        // --console true: members play docked in the corp console window (Corp.ps1 opens it), not in windows of their own.
+        IEpisodeProcessLauncher launcher = string.Equals(Get(options, "console"), "true", StringComparison.OrdinalIgnoreCase)
+            ? new ConsoleProcessLauncher()
+            : new MtcProcessLauncher(mtc);
         return new HarnessScheduler(
             harnessStore,
             trajectoryStore,
-            new MtcProcessLauncher(mtc),
+            launcher,
             settings,
             Console.Out,
             episodeFinished: cleanup ? episode => learnerCleanup.CleanAsync(episode, batch.GamesDirectory) : null);
