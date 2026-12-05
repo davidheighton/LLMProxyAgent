@@ -3185,7 +3185,8 @@ internal sealed class MtcGameCommandSender(
                 TWXProxy.Core.GlobalModules.DebugLog(
                     $"[Planet] {description}: unrecognized prompt '{Shorten(prompt.Text)}'; {(backedOut ? "backed out with Q" : "nothing sent")}.\n");
                 throw new InvalidDataException(
-                    $"{description} stopped at an unrecognized prompt: '{Shorten(prompt.Text)}'. No response was sent.");
+                    $"{description} stopped at an unrecognized prompt: '{Shorten(prompt.Text)}'. " +
+                    (backedOut ? "Backed out with Q." : "No response was sent."));
             }
         }
 
@@ -4729,20 +4730,31 @@ internal sealed class MtcGameCommandSender(
         EnsureAtCommandPromptFor("Transporting to another ship");
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
         bool shipChosen = false;
+        bool quitSent = false;
         PlanetDialogResult result = await RunPlanetDialogAsync(
             "Ship transport",
             "X",
             false,
             [
-                // The transporter lists ships again after a beam; the second time, exit it.
+                // The transporter lists ships again after a beam; the second time, exit it. Once Q is sent, a reprint of the
+                // question (a radio or landing message as Q goes out) is waited out: the pending Q answers it, and a second
+                // Q reaches the Command prompt as "quit the game" (observed 2026-12-05 00:03:34: "Vorathion lifts off from
+                // Farm 2" reprinted the question after the beam into the captured Keldon; the dialog stopped there, the
+                // inventory never beamed back, and VORTEXCLIMB flew the empty Keldon for over an hour).
                 new(new Regex(@"(?:Choose|Which) ship|ship .*transport|transport .*ship|beam", RegexOptions.IgnoreCase),
                     (_, use) =>
                     {
                         shipChosen = true;
-                        return use == 0 ? FindOwnedShipNumberHere(startedAt, shipNameOrType, maxHops) ?? "Q" : "Q";
+                        if (quitSent)
+                        {
+                            return PlanetDialogSkip;
+                        }
+                        string answer = use == 0 ? FindOwnedShipNumberHere(startedAt, shipNameOrType, maxHops) ?? "Q" : "Q";
+                        quitSent = answer == "Q";
+                        return answer;
                     },
                     AppendEnter: true,
-                    MaxUses: 2),
+                    MaxUses: 6),
                 new(new Regex(@"\(Y/N\)|\[Y/N\]", RegexOptions.IgnoreCase), (_, _) => "Y", MaxUses: 2),
                 new(new Regex(@"password", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true),
                 // The FedSpace repossession warning ends in a pause.

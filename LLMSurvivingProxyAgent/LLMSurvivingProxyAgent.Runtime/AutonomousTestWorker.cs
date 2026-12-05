@@ -13459,8 +13459,22 @@ public sealed partial class AutonomousTestWorker(
             {
                 return null;
             }
-            IReadOnlyList<string> aboard = await TransportToShipAsync(planets, currentAgentId, target.Name, cancellationToken).ConfigureAwait(false);
-            if (!aboard.Any(line => line.Contains("Security code accepted", StringComparison.OrdinalIgnoreCase)))
+            IReadOnlyList<string> aboard;
+            bool boardingUnconfirmed = false;
+            try
+            {
+                aboard = await TransportToShipAsync(planets, currentAgentId, target.Name, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // The beam may have happened before the dialog failed (observed 2026-12-05 00:03:34: the transport into the
+                // Keldon succeeded, a reprinted question then stopped the dialog, and nothing beamed the pilot back).
+                // Go on as if aboard: the next stage checks the ship flown and beams back to our own ship either way.
+                aboard = [];
+                boardingUnconfirmed = true;
+                logger.LogWarning(exception, "Boarding {Hull} to inventory it did not confirm for agent {AgentId}.", target.Name, currentAgentId);
+            }
+            if (!boardingUnconfirmed && !aboard.Any(line => line.Contains("Security code accepted", StringComparison.OrdinalIgnoreCase)))
             {
                 _inventoriedHulls.Add(target.Name); // not boardable by us: do not retry every half hour
                 return RecordPlanetStep(currentAgentId, situation, "Captured hull not boarded", "TransportToShip",
@@ -16204,6 +16218,25 @@ public sealed partial class AutonomousTestWorker(
         // shields, left StarDock to trade because the upgrade flow was still mid-stage).
         // The capture pilot without its Soyuz re-arms only with what is left above the Soyuz money (see the budget).
         bool soyuzMoneyHeld = IsSavingForSoyuz(snapshot);
+        // The ordered hull parked where the transporter reaches it (or at home) comes before re-arming the wrong ship
+        // (observed 2026-12-05 00:05-01:10: VORTEXCLIMB, left aboard an empty captured Keldon by a failed inventory beam,
+        // held beside StarDock for an hour to re-arm it while its own Galaxy sat at home with 111,143 fighters).
+        if (bare && _shipUpgrade.Stage == "None" && ShipOrderPending(snapshot) && MyShipOrder is { } parkedFirst &&
+            !GameplayRewardCalculator.IsEscapePod(snapshot))
+        {
+            try
+            {
+                if (await TryBoardParkedOrderedHullAsync(currentAgentId, sessionState, situation, shipyard, sector, parkedFirst,
+                        cancellationToken).ConfigureAwait(false) is { } boardedFirst)
+                {
+                    return boardedFirst;
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Could not look for a parked {Hull} before re-arming for agent {AgentId}.", parkedFirst, currentAgentId);
+            }
+        }
         if ((bare || _shipUpgrade.Stage == "None" && topUp) &&
             !ShipHandOffInOldShip &&
             !SoyuzArmsAtClassZero(snapshot) &&
