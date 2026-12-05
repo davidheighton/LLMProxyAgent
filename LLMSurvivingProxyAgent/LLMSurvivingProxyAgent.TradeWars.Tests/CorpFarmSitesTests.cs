@@ -191,6 +191,10 @@ public sealed class CorpFarmSitesTests
         Assert.False(AutonomousTestWorker.DockGuardedByThreat(threats, 23005, 75_000, now)); // we outgun it
         Assert.False(AutonomousTestWorker.DockGuardedByThreat(threats, 23005, 500, now.AddMinutes(25))); // stale sighting
         Assert.False(AutonomousTestWorker.DockGuardedByThreat(threats, 1, 500, now)); // another sector
+        // More than half our fighters: the flee reflex would leave it at once, so the trip waits (observed 2026-12-05).
+        threats[23005] = (78_912, now.AddMinutes(-1), "23005|Vulcan Lieutenant J.G. Sovrick (Vulcan StarShip, 78,912 fighters)");
+        Assert.True(AutonomousTestWorker.DockGuardedByThreat(threats, 23005, 112_272, now));
+        Assert.False(AutonomousTestWorker.DockGuardedByThreat(threats, 23005, 160_000, now));
     }
 
     [Fact]

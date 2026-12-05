@@ -2428,6 +2428,7 @@ public sealed partial class AutonomousTestWorker(
             // The defender has worn the strike target down: it is the capture, not a threat (observed 2026-11-30 09:00).
             !CapturingStrikeTarget(scan))
         {
+            RecordAlienSightings(currentAgentId, scan.Aliens);
             SectorAlien? threat = scan.Aliens
                 // Under fire, flee only what we cannot beat at the hunt's margin; a beatable attacker is fought back.
                 .Where(alien => alien.Fighters > ours ||
@@ -8747,6 +8748,33 @@ public sealed partial class AutonomousTestWorker(
             // An away farm with our locator fighter.
             target == _farmBeaconSector && target == AwayFarmSector;
         string? shipClass = EpisodeGoalEvaluator.ShipClassOf(situation.Snapshot?.Ship?.ShipType);
+        // The strike defender jumps only with its strike reserve aboard: top it up at this port rather than fall back to a
+        // hop-by-hop route (observed 2026-12-05 03:31: 02 fled to Sol with 174 Fuel Ore and a Hideki in tow, then sat with
+        // "no safe route from 1 to StarDock" - a TransWarp tow needs no route, only fuel).
+        if (gameScriptRunner is IAutonomousPlanetOperations topUp && beaconTarget &&
+            StrikeFuelHeldBack(IsStrikeDefender(currentAgentId), situation.Snapshot?.FuelOre) &&
+            situation.Snapshot is { HoldsEmpty: > 0 and { } spareHolds } fuelSnapshot &&
+            DateTimeOffset.UtcNow - _transWarpFuelBoughtAt >= TimeSpan.FromMinutes(2) &&
+            _fuelPurchaseTried.Add(origin))
+        {
+            int wanted = Math.Clamp(StrikeFuelReserve * 2 - (fuelSnapshot.FuelOre ?? 0), 0, spareHolds);
+            try
+            {
+                int fuel = wanted > 0
+                    ? await topUp.BuyFuelOreAsync(currentAgentId, wanted, cancellationToken).ConfigureAwait(false)
+                    : 0;
+                if (fuel > 0)
+                {
+                    _transWarpFuelBoughtAt = DateTimeOffset.UtcNow;
+                    return RecordPlanetStep(currentAgentId, situation, "TransWarp fuel bought", "BuyFuelOre",
+                        $"Bought {fuel} Fuel Ore at sector {origin} to keep the strike reserve and TransWarp to {label} {target}.");
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Fuel top-up at {Sector} failed for agent {AgentId}.", origin, currentAgentId);
+            }
+        }
         if (gameScriptRunner is IAutonomousPlanetOperations warp &&
             beaconTarget &&
             // The strike defender's Fuel Ore is for strike calls (observed 2026-11-30 00:59 and 01:22: two strikes called off,
@@ -9205,6 +9233,12 @@ public sealed partial class AutonomousTestWorker(
             return;
         }
         _team.Loaded = true;
+        // The corp's ship database survives restarts: its specs are known before any channel history is read.
+        foreach (ShipSpec spec in ShipCatalog.LatestSpecs(ShipCatalog.DefaultPath))
+        {
+            _team.ShipSpecs.RemoveAll(known => string.Equals(known.Name, spec.Name, StringComparison.OrdinalIgnoreCase));
+            _team.ShipSpecs.Add(spec);
+        }
         if (agentStore is null)
         {
             return;
@@ -9274,6 +9308,8 @@ public sealed partial class AutonomousTestWorker(
                 {
                     _team.ShipSpecs.RemoveAll(known => string.Equals(known.Name, spec.Name, StringComparison.OrdinalIgnoreCase));
                     _team.ShipSpecs.Add(spec);
+                    RecordCatalog(currentAgentId, new CatalogEntry(DateTimeOffset.UtcNow, currentAgentId, ShipCatalog.StarDock,
+                        spec.Name, null, spec, null, null));
                 }
                 // Compact parts for the corp bus, each under the 3,800-character post size.
                 var part = new List<ShipSpec>();
@@ -13305,15 +13341,24 @@ public sealed partial class AutonomousTestWorker(
     private (string Name, string Type)? _inventoryTarget;
     private string? _inventoryOwnShip;
     private DateTimeOffset _inventoryBoardedAt;
+    /// <summary>When the last inventory run beamed back to our own ship (its status is trusted only after this).</summary>
+    private DateTimeOffset? _inventoryReturnedAt;
     private DateTimeOffset _nextInventoryAt;
     private readonly HashSet<string> _inventoriedHulls = new(StringComparer.OrdinalIgnoreCase);
+    // Hull types whose spec this session read from the computer scan; any other captured spec is re-read once.
+    private readonly HashSet<string> _scannedHullTypes = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>A parked hull to inventory: at home, not a pod or Soyuz, and with no spec the fleet plan could use.</summary>
-    public static bool NeedsInventory((string Name, int Sector, int Hops, string Type, int Fighters) ship, int home, IReadOnlyList<ShipSpec> specs) =>
+    /// <summary>
+    /// A parked hull to inventory: at home, not a pod or Soyuz, and with no spec the fleet plan could use - or with only a
+    /// captured spec this session has not yet read from the ship's computer scan (earlier specs were estimates).
+    /// </summary>
+    public static bool NeedsInventory((string Name, int Sector, int Hops, string Type, int Fighters) ship, int home, IReadOnlyList<ShipSpec> specs,
+        IReadOnlySet<string>? scannedTypes = null) =>
         ship.Sector == home && ship.Hops == 0 && ship.Name.Length > 0 &&
         !ship.Type.Contains("Escape Pod", StringComparison.OrdinalIgnoreCase) &&
         !ship.Type.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) &&
-        CorpFleetPlanner.SpecFor(ship.Type, specs) is not { MaxHolds: > 0 };
+        (CorpFleetPlanner.SpecFor(ship.Type, specs) is not { MaxHolds: > 0 } known ||
+         scannedTypes is not null && known.Source == ShipSpec.CapturedSource && !scannedTypes.Contains(ship.Type));
 
     /// <summary>
     /// A captured hull's spec from flying it: holds and shields aboard, fighters up to the most the corp has seen that hull
@@ -13458,7 +13503,7 @@ public sealed partial class AutonomousTestWorker(
             _nextInventoryAt = DateTimeOffset.UtcNow.AddMinutes(30);
             IReadOnlyList<string> scan = await TransportToShipAsync(planets, currentAgentId, "(fleet scan)", cancellationToken).ConfigureAwait(false);
             if (ParseShipYardScan(scan).Where(ship => !_inventoriedHulls.Contains(ship.Name))
-                    .FirstOrDefault(ship => NeedsInventory(ship, home, _team.ShipSpecs)) is not { Name.Length: > 0 } target)
+                    .FirstOrDefault(ship => NeedsInventory(ship, home, _team.ShipSpecs, _scannedHullTypes)) is not { Name.Length: > 0 } target)
             {
                 return null;
             }
@@ -13514,14 +13559,46 @@ public sealed partial class AutonomousTestWorker(
                 .Concat(_strikeSizings.Select(sized => (sized.Text, sized.Fighters)))
                 .Where(seen => seen.Text.Contains(hull.Type + ",", StringComparison.OrdinalIgnoreCase))
                 .Select(seen => seen.Fighters).DefaultIfEmpty(0).Max();
-            ShipSpec spec = CapturedSpec(hull.Type, snapshot.HoldsTotal ?? 0, snapshot.Ship?.Fighters ?? 0, snapshot.Shields ?? 0,
+            // The game's own sheet for the hull flown (user, 2026-12-05: "c" then ";" in the computer); the estimate from what
+            // is aboard and what the corp has seen is the fallback when the sheet cannot be read.
+            ShipSpec? scanned = null;
+            IReadOnlyList<string> sheet = [];
+            try
+            {
+                sheet = await planets.ReadCurrentShipSpecsAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                scanned = CorpFleetPlanner.ParseScannedSheet(hull.Type, sheet);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Could not scan the captured {Hull} for agent {AgentId}.", hull.Name, currentAgentId);
+            }
+            if (sheet.Count > 0)
+            {
+                try
+                {
+                    ShipCatalog.Append(ShipCatalog.DefaultPath, new CatalogEntry(DateTimeOffset.UtcNow, currentAgentId, ShipCatalog.Captured,
+                        hull.Type, hull.Name, scanned, sheet, null));
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    logger.LogWarning(exception, "Could not write the ship catalog for the captured {Hull}.", hull.Name);
+                }
+            }
+            if (scanned is not null)
+            {
+                _scannedHullTypes.Add(hull.Type);
+            }
+            ShipSpec spec = scanned ?? CapturedSpec(hull.Type, snapshot.HoldsTotal ?? 0, snapshot.Ship?.Fighters ?? 0, snapshot.Shields ?? 0,
                 fightersSeen, transWarp, turnsPerWarp, DefensiveOddsOf(hull.Type));
             _team.ShipSpecs.RemoveAll(known => string.Equals(known.Name, spec.Name, StringComparison.OrdinalIgnoreCase));
             _team.ShipSpecs.Add(spec);
             await PostTeamAsync(currentAgentId, "fleet-specs", CorpFleetPlanner.FormatSpecs([spec]), cancellationToken).ConfigureAwait(false);
             note = $"Inventoried the captured {hull.Type} '{hull.Name}': {spec.MaxHolds} holds, up to {spec.MaxFighters:N0} fighters, " +
                    $"{spec.MaxShields:N0} shields, TransWarp {(spec.TransWarp ? "yes" : "no")}, {spec.TurnsPerWarp} turns a warp, " +
-                   $"odds {spec.DefensiveOdds:0.00} (defense measured in our fights; offense assumed the same).";
+                   (scanned is not null
+                       ? $"offensive odds {spec.OffensiveOdds:0.0#}:1, defensive odds {spec.DefensiveOdds:0.0#}:1 (from the ship's computer scan)."
+                       : $"odds {spec.DefensiveOdds:0.00} (estimated: the computer scan could not be read; defense measured in our fights, " +
+                         "offense assumed the same).");
         }
         else
         {
@@ -13533,6 +13610,7 @@ public sealed partial class AutonomousTestWorker(
         _nextInventoryAt = DateTimeOffset.UtcNow.AddMinutes(1); // the next unknown hull right after
         IReadOnlyList<string> back = await TransportToShipAsync(planets, currentAgentId, own, cancellationToken, ErrandTransportHops)
             .ConfigureAwait(false);
+        _inventoryReturnedAt = DateTimeOffset.UtcNow;
         if (!back.Any(line => line.Contains("Security code accepted", StringComparison.OrdinalIgnoreCase)))
         {
             note += " The transport back to " + own + " did not confirm: " + string.Join(" | ", back.TakeLast(3));
@@ -13921,10 +13999,15 @@ public sealed partial class AutonomousTestWorker(
     /// <summary>How long a sighting at StarDock keeps a ship from jumping there for a spare-ship errand.</summary>
     public static readonly TimeSpan DockThreatHold = TimeSpan.FromMinutes(20);
 
-    /// <summary>True when a recent sighting at the dock outguns the fighters we would arrive with.</summary>
+    /// <summary>
+    /// True when a recent sighting at the dock is more than half the fighters we would arrive with: the flee reflex leaves
+    /// such an alien before it fires (<see cref="ShouldLeaveBeforeItFires"/>), so jumping in only to flee wastes the trip
+    /// (observed 2026-12-05 03:10-03:31: 02's Galaxy, 112,272 fighters, towed a Hideki to StarDock four times, fled a
+    /// 78,912-fighter Vulcan StarShip each time and never sold it).
+    /// </summary>
     public static bool DockGuardedByThreat(
         IReadOnlyDictionary<int, (int Fighters, DateTimeOffset At, string Text)> threats, int dock, int ourFighters, DateTimeOffset now) =>
-        threats.TryGetValue(dock, out var seen) && now - seen.At < DockThreatHold && seen.Fighters > ourFighters;
+        threats.TryGetValue(dock, out var seen) && now - seen.At < DockThreatHold && (long)seen.Fighters * 2 > ourFighters;
 
     private async Task<AutonomousTestActionResult?> TryStockSpareAsync(
         string currentAgentId,
@@ -14602,6 +14685,59 @@ public sealed partial class AutonomousTestWorker(
     private static bool BeamAccepted(IReadOnlyList<string> lines) =>
         lines.Any(line => line.Contains("Security code accepted", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// Captured hull types the ship's computer scan (this session, never an estimate) showed too weak to fly: fewer fighters
+    /// than a trade hull needs, so the fleet plan would never order a member into one. A type a member flies or was ordered
+    /// into is kept. Housekeeping keeps one spare of each and sells the rest.
+    /// </summary>
+    public static IReadOnlyList<string> SurplusHullTypes(IReadOnlyList<ShipSpec> specs, IReadOnlySet<string> scannedTypes,
+        IEnumerable<string> flownOrOrdered)
+    {
+        string[] kept = flownOrOrdered.Where(hull => hull.Length > 0).ToArray();
+        return scannedTypes
+            .Where(type => CorpFleetPlanner.SpecFor(type, specs) is { Source: ShipSpec.CapturedSource } spec &&
+                           spec.MaxFighters < CorpFleetPlanner.TradeHullMinimumFighters &&
+                           !type.Contains(SoyuzShipType, StringComparison.OrdinalIgnoreCase) &&
+                           !kept.Any(hull => hull.Contains(type, StringComparison.OrdinalIgnoreCase) ||
+                                             type.Contains(hull, StringComparison.OrdinalIgnoreCase)))
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private readonly Dictionary<string, int> _alienCatalogMax = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Writes one catalog entry; a failed write is logged and never stops play.</summary>
+    private void RecordCatalog(string agentId, CatalogEntry entry)
+    {
+        try
+        {
+            ShipCatalog.Append(ShipCatalog.DefaultPath, entry);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(exception, "Could not write the ship catalog entry for {Ship} (agent {AgentId}).", entry.ShipType, agentId);
+        }
+    }
+
+    /// <summary>
+    /// Aliens seen in the sector, cataloged by type: one entry the first time a type is seen and again each time its fighter
+    /// count rises above what the catalog already holds (a sighting gives fighters and type, not a spec sheet).
+    /// </summary>
+    private void RecordAlienSightings(string agentId, IEnumerable<SectorAlien> aliens)
+    {
+        foreach (SectorAlien alien in aliens)
+        {
+            if (string.IsNullOrWhiteSpace(alien.ShipType) ||
+                _alienCatalogMax.TryGetValue(alien.ShipType, out int known) && alien.Fighters <= known)
+            {
+                continue;
+            }
+            _alienCatalogMax[alien.ShipType] = alien.Fighters;
+            RecordCatalog(agentId, new CatalogEntry(DateTimeOffset.UtcNow, agentId, ShipCatalog.Alien, alien.ShipType, alien.Name, null,
+                null, alien.Fighters));
+        }
+    }
+
     private async Task<AutonomousTestActionResult?> TryStartFleetJobAsync(
         string currentAgentId,
         AutonomousTestSessionState sessionState,
@@ -14627,10 +14763,13 @@ public sealed partial class AutonomousTestWorker(
         IReadOnlyList<int> backups = await FleetBackupHomesAsync(home, cancellationToken).ConfigureAwait(false);
         string[] reserved = _team.ShipTypes.Select(pair => FleetShipName(pair.Value, pair.Key)).ToArray();
         var skip = _fleetSkipUntil.Where(pair => pair.Value > now).Select(pair => pair.Key).ToHashSet();
+        IReadOnlyList<string> surplus = SurplusHullTypes(_team.ShipSpecs, _scannedHullTypes,
+            _team.FleetOrders.Values.Concat(_team.ShipTypes.Values));
         IEnumerable<FleetJob> jobs = CorpFleetCleanup.Plan(fleet, home, backups, reserved, skip,
             ship => !_fleetNoCaptainTypes.Contains(ship.Type) && CanBoardAndReturn(ship.Type) &&
                     !(CorpFleetPlanner.SpecFor(ship.Type, _team.ShipSpecs) is { } spec && snapshot.Experience is { } experience &&
-                      spec.ExperienceRequired > experience));
+                      spec.ExperienceRequired > experience),
+            surplus);
         if (now < _renameOffUntil || (snapshot.SynchronizedCredits ?? 0) < FleetRenameFee * 5)
         {
             jobs = jobs.Where(job => job.Kind != FleetJobKind.Rename);
@@ -16185,6 +16324,10 @@ public sealed partial class AutonomousTestWorker(
 
         // A ship without fighters or shields is easy prey (a trade-in delivers an empty hull, and the refurb routine
         // keeps a reserve these new players do not have): re-arm at StarDock once the credits allow.
+        if (!ShipCatalog.OwnStatusTrusted(snapshot.ObservedAt, _inventoryReturnedAt, DateTimeOffset.UtcNow))
+        {
+            return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
+        }
         bool unarmed = snapshot.Ship?.Fighters is < OutfitMinimumFighters || snapshot.Shields is < OutfitMinimumShields;
         // Few holds starve trading (a new Constellation has 20 of 100).
         // ...and an earner in the trade hull the CEO ordered fills it to the hull's maximum (a HoloShip starts with 50

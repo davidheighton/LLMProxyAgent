@@ -96,17 +96,28 @@ public static class CorpFleetPlanner
         return specs;
     }
 
-    public static ShipSpec? ParseSheet(string name, string sheet)
+    /// <summary>
+    /// The computer's "Scan Current Ship" sheet (C then ";") for a captured hull: the catalog's labels, read as the hull's
+    /// real spec. A hull the shipyards do not sell may show no base cost; the spec is marked captured either way.
+    /// </summary>
+    public static ShipSpec? ParseScannedSheet(string name, IEnumerable<string> lines) =>
+        ParseSheet(name, string.Join(" | ", lines), requireCost: false) is { } spec
+            ? spec with { Cost = 0, Source = ShipSpec.CapturedSource }
+            : null;
+
+    public static ShipSpec? ParseSheet(string name, string sheet, bool requireCost = true)
     {
         long? Number(string pattern) =>
             Regex.Match(sheet, pattern, RegexOptions.IgnoreCase) is { Success: true } match &&
             long.TryParse(match.Groups[1].Value.Replace(",", string.Empty), NumberStyles.None, CultureInfo.InvariantCulture, out long value)
                 ? value
                 : null;
-        if (Number(@"Ship Base Cost:\s*([\d,]+)") is not { } cost || Number(@"Maximum Holds:\s*([\d,]+)") is not { } holds)
+        long? baseCost = Number(@"Ship Base Cost:\s*([\d,]+)");
+        if (requireCost && baseCost is null || Number(@"Maximum Holds:\s*([\d,]+)") is not { } holds)
         {
             return null;
         }
+        long cost = baseCost ?? 0;
         double Odds(string label) =>
             Regex.Match(sheet, label + @":\s*([\d.]+)\s*:\s*1", RegexOptions.IgnoreCase) is { Success: true } oddsMatch &&
             double.TryParse(oddsMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedOdds)

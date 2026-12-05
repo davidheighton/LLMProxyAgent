@@ -4954,6 +4954,43 @@ internal sealed class MtcGameCommandSender(
         return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
     }
 
+    public async Task<IReadOnlyList<string>> ReadCurrentShipSpecsAsync(string agentId, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor("Scanning the current ship");
+        bool scanned = false;
+        bool quitSent = false;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Current ship scan",
+            "C",
+            false,
+            [
+                // Computer: ";" scans the ship flown (user, 2026-12-05); then one Q back out. A reprinted prompt after the Q is
+                // waited out: a second Q at the main Command prompt quits the game. Only the complete prompt is answered; a
+                // partial copy ("Computer command [TL") falls to the display skip below.
+                new(new Regex(@"Computer command.*\(\?=help\)", RegexOptions.IgnoreCase), (_, _) =>
+                {
+                    if (!scanned)
+                    {
+                        scanned = true;
+                        return ";";
+                    }
+                    if (quitSent)
+                    {
+                        return PlanetDialogSkip;
+                    }
+                    quitSent = true;
+                    return "Q";
+                }, MaxUses: 4),
+                new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 4),
+                // The sheet's "Maximum Holds:"-style labels look like questions; they are only display.
+                new(new Regex(@".", RegexOptions.IgnoreCase), (_, _) => PlanetDialogSkip, MaxUses: 60)
+            ],
+            IsMainCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+    }
+
     public async Task<IReadOnlyList<string>> MakeShipCorporateAsync(string agentId, CancellationToken cancellationToken = default)
     {
         ValidateAgentId(agentId);

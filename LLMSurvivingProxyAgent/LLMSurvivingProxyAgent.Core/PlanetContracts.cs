@@ -237,6 +237,13 @@ public interface IAutonomousPlanetOperations
     /// Makes the ship flown now a corporate ship (Computer, O Change Ship Settings, a blank password, C), so the corp's
     /// fleet housekeeping can tow and sell it. Returns the dialog's lines.
     /// </summary>
+    /// <summary>
+    /// At a Command prompt: the computer's "Scan Current Ship" (C, then ";", then Q) - the spec sheet of the ship flown,
+    /// with the same labels as the ship catalog (user, 2026-12-05). Returns the server's lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> ReadCurrentShipSpecsAsync(string agentId, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
+
     Task<IReadOnlyList<string>> MakeShipCorporateAsync(string agentId, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<string>>([]);
 

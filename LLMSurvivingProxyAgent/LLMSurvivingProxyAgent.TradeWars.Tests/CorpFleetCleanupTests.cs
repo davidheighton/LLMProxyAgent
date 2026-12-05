@@ -235,4 +235,22 @@ public sealed class CorpFleetCleanupTests
         Assert.True(AutonomousTestWorker.HuntOddsAcceptable(40_000, 15_000, (1.1, false)));
         Assert.True(AutonomousTestWorker.HuntOddsAcceptable(128_000, 77_512, (0.8, true)));
     }
+
+    [Fact]
+    public void SellsAllButOneSpareOfEachSurplusHullType()
+    {
+        FleetShip[] fleet =
+        [
+            new(1, 20784, "MC Cargo 01", 200, 500, 0, "Cargo Vessel"),
+            new(2, 20784, "Letrek'R'atiun", 8_000, 500, 0, "Cargo Vessel"),
+            new(3, 20784, "Tenir'Z'antium", 0, 100, 0, "Cargo Vessel"),
+            new(4, 22199, "Omed'K'saflicim", 0, 0, 2, "Cargo Vessel"),
+            new(5, 20784, "Kranaire", 105_000, 2_000, 0, "Cardassian Keldon"),
+        ];
+        Assert.Empty(CorpFleetCleanup.ToSell(fleet, 20784));
+        // The best-armed Cargo Vessel stays as a spare; the one parked at a backup home and the Keldon are not touched.
+        Assert.Equal([1, 3], CorpFleetCleanup.ToSell(fleet, 20784, ["Cargo Vessel"]).Select(ship => ship.Number).Order().ToArray());
+        Assert.Equal([1, 3], CorpFleetCleanup.Plan(fleet, 20784, [], [], null, null, ["cargo vessel"])
+            .Where(job => job.Kind == FleetJobKind.Sell).Select(job => job.Number).Order().ToArray());
+    }
 }

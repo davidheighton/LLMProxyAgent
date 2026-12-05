@@ -187,11 +187,29 @@ public static class CorpFleetCleanup
 
     public static bool IsTradeShip(FleetShip ship) => ship.Type.Contains("HoloShip", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The ships the corp sells: pods, small captured hulls and the Enterprises beyond the kept ones.</summary>
-    public static IReadOnlyList<FleetShip> ToSell(IReadOnlyList<FleetShip> fleet, int home)
+    /// <summary>Spares kept of each surplus hull type (the one with the most fighters): a stopgap ship, never a fleet of them.</summary>
+    public const int KeptSurplusHulls = 1;
+
+    /// <summary>
+    /// The ships the corp sells: pods, small captured hulls, the Enterprises beyond the kept ones and, of each surplus type
+    /// (captured hulls the computer scan showed too weak to fly), all but one spare (user, 2026-12-04: "a lot of those smaller
+    /// cargo vessels that don't seem to be needed ... sell off smaller ships that are no longer useful").
+    /// </summary>
+    public static IReadOnlyList<FleetShip> ToSell(IReadOnlyList<FleetShip> fleet, int home, IReadOnlyCollection<string>? surplusTypes = null)
     {
         FleetShip[] atHome = fleet.Where(ship => ship.Sector == home).ToArray();
         var sell = atHome.Where(ship => IsPod(ship) || IsSmallHull(ship)).ToList();
+        if (surplusTypes is { Count: > 0 })
+        {
+            foreach (IGrouping<string, FleetShip> hull in atHome
+                         .Where(ship => !IsPod(ship) && !IsSmallHull(ship) &&
+                                        surplusTypes.Contains(ship.Type, StringComparer.OrdinalIgnoreCase))
+                         .GroupBy(ship => ship.Type, StringComparer.OrdinalIgnoreCase))
+            {
+                sell.AddRange(hull.OrderByDescending(ship => ship.Fighters).ThenByDescending(ship => ship.Shields)
+                    .ThenBy(ship => ship.Number).Skip(KeptSurplusHulls));
+            }
+        }
         sell.AddRange(atHome
             .Where(IsEnterprise)
             .OrderByDescending(ship => ship.Shields)
@@ -213,10 +231,11 @@ public static class CorpFleetCleanup
         IReadOnlyList<int> backupHomes,
         IReadOnlyCollection<string> reservedNames,
         IReadOnlyCollection<int>? skip = null,
-        Func<FleetShip, bool>? canRename = null)
+        Func<FleetShip, bool>? canRename = null,
+        IReadOnlyCollection<string>? surplusTypes = null)
     {
         skip ??= [];
-        IReadOnlyList<FleetShip> sold = ToSell(fleet, home);
+        IReadOnlyList<FleetShip> sold = ToSell(fleet, home, surplusTypes);
         var soldNumbers = sold.Select(ship => ship.Number).ToHashSet();
         var jobs = new List<FleetJob>(sold
             .Where(ship => !skip.Contains(ship.Number))

@@ -18,6 +18,29 @@ public sealed class CorpFleetPlannerTests
         "Maximum Holds: 160 Transport Range: 15 Photon Missiles: Yes"
     ];
 
+    [Fact]
+    public void AScannedCapturedHullSheetIsReadWithoutABaseCost()
+    {
+        // The computer's "Scan Current Ship" (C, ;) uses the catalog's labels; a captured alien hull may list no base cost.
+        string[] scan =
+        [
+            "Basic Hold Cost: 0 Initial Holds: 70 Maximum Shields: 4,000",
+            "Main Drive Cost: 0 Max Fighters: 40,000 Offensive Odds: 1.8:1",
+            "Computer Cost: 0 Turns Per Warp: 3 Defensive Odds: 1.6:1",
+            "Max Figs Per Attack: 8000 TransWarp Drive: Yes Planet Scanner: No",
+            "Maximum Holds: 120 Transport Range: 18 Photon Missiles: No"
+        ];
+        ShipSpec? keldon = CorpFleetPlanner.ParseScannedSheet("Keldon", scan);
+        Assert.NotNull(keldon);
+        Assert.Equal(("Keldon", 0L, 120, 40_000, 4_000, 3, true), (keldon!.Name, keldon.Cost, keldon.MaxHolds, keldon.MaxFighters,
+            keldon.MaxShields, keldon.TurnsPerWarp, keldon.TransWarp));
+        Assert.Equal((1.8, 1.6), (keldon.OffensiveOdds, keldon.DefensiveOdds));
+        Assert.Equal(ShipSpec.CapturedSource, keldon.Source);
+        Assert.Null(CorpFleetPlanner.ParseScannedSheet("Keldon", ["Computer command [TL=00:00:00]:[20784] (?=Help)?"]));
+        // The catalog reader still needs the cost: a sheet without one is not a shipyard hull.
+        Assert.Null(CorpFleetPlanner.ParseSheet("Keldon", string.Join(" | ", scan)));
+    }
+
     private static readonly string[] HoloShipSheet =
     [
         "Ship spec: Colonial HoloShip",

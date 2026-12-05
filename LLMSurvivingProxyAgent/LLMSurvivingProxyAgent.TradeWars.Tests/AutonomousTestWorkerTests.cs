@@ -2670,6 +2670,24 @@ public sealed class AutonomousTestWorkerTests
     }
 
     [Fact]
+    public void OnlyScannedWeakCapturedHullsNobodyFliesAreSurplus()
+    {
+        ShipSpec[] specs =
+        [
+            new("Cargo Vessel", 0, 200, 8_000, 500, 3, false, 0.8, 0, 1.0, ShipSpec.CapturedSource),
+            new("Merced Fighter", 0, 58, 0, 100, 2, false, 1.0, 0, 1.0, ShipSpec.CapturedSource),
+            new("Cardassian Keldon", 0, 70, 105_948, 2_000, 9, true, 3.2, 0, 3.2, ShipSpec.CapturedSource),
+            new("Colonial HoloShip", 200_000, 100, 4_000, 400, 2, false, 1.0, 0, 1.0, ShipSpec.CatalogSource),
+        ];
+        var scanned = new HashSet<string>(["Cargo Vessel", "Merced Fighter", "Cardassian Keldon", "Colonial HoloShip"],
+            StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(["Cargo Vessel", "Merced Fighter"], AutonomousTestWorker.SurplusHullTypes(specs, scanned, ["Galaxy StarShip"]));
+        // Flown or ordered: kept. Not scanned this session (an estimate): kept.
+        Assert.Equal(["Cargo Vessel"], AutonomousTestWorker.SurplusHullTypes(specs, scanned, ["Merced Fighter", ""]));
+        Assert.Empty(AutonomousTestWorker.SurplusHullTypes(specs, new HashSet<string>(), []));
+    }
+
+    [Fact]
     public void ACapturedHullIsInventoriedAndUsed()
     {
         var nova = new ShipSpec("Nova StarShip", 1_326_000, 180, 75_000, 6_000, 4, true, 2.6, 32_768, 1.8);
@@ -2683,6 +2701,12 @@ public sealed class AutonomousTestWorkerTests
         Assert.Equal(90_000, marauder.MaxFighters);
         Assert.Equal(ShipSpec.CapturedSource, marauder.Source);
         Assert.False(AutonomousTestWorker.NeedsInventory(parked, 20784, [nova, nebula, marauder]));
+        // An estimated captured spec is read again from the computer scan once a session, then left alone.
+        Assert.True(AutonomousTestWorker.NeedsInventory(parked, 20784, [nova, nebula, marauder], new HashSet<string>()));
+        Assert.False(AutonomousTestWorker.NeedsInventory(parked, 20784, [nova, nebula, marauder],
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "D'Kora Marauder" }));
+        Assert.False(AutonomousTestWorker.NeedsInventory(("MC Nova 04", 20784, 0, "Nova StarShip", 0), 20784, [nova, nebula],
+            new HashSet<string>())); // catalog hulls are never re-read
 
         // Parked and owned: a free trade hull for any experience; not owned: never ordered.
         Assert.Same(marauder, CorpFleetPlanner.BestTradeHull(0, [nova, nebula, marauder], ownedParked: ["D'Kora Marauder"]));
