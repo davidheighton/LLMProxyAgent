@@ -107,8 +107,12 @@ public static class CorpFleetCleanup
             .Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture))
             .ToHashSet();
 
-    /// <summary>Our fighters must be at least this many times the defenders' to enter alien territory for a ship.</summary>
-    public const int EntryOdds = 10;
+    /// <summary>
+    /// Our fighters must be at least this many times the defenders' to enter alien territory for a ship: the fight costs
+    /// about the defenders' count, so at 4 to 1 at least three quarters of our fighters come out (user, 2026-12-05: the
+    /// captured D'deridex Warbird sat behind 23,387 Ferengi fighters while the 111,143-fighter Galaxy was refused at 10 to 1).
+    /// </summary>
+    public const int EntryOdds = 4;
 
     /// <summary>The least fighters a ship may carry into alien territory at all.</summary>
     public const int EntryMinimumFighters = 20_000;

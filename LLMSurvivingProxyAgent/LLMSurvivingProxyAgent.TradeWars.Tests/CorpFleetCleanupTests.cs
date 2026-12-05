@@ -216,7 +216,11 @@ public sealed class CorpFleetCleanupTests
         var defense = CorpFleetCleanup.SectorDefense(scan, 20343);
         Assert.Equal((true, 2_000, false), defense);
         Assert.True(CorpFleetCleanup.HeavilyOutnumbers(75_000, defense));
-        Assert.False(CorpFleetCleanup.HeavilyOutnumbers(15_000, defense)); // 7.5 to 1 is not enough
+        Assert.False(CorpFleetCleanup.HeavilyOutnumbers(15_000, defense)); // below the 20,000-fighter entry minimum
+        // The Galaxy fetching the captured Warbird from 19614 (2026-12-05 01:31): 111,143 against 23,387 Ferengi is enough,
+        // 80,000 (3.4 to 1) is not.
+        Assert.True(CorpFleetCleanup.HeavilyOutnumbers(111_143, (true, 23_387, false)));
+        Assert.False(CorpFleetCleanup.HeavilyOutnumbers(80_000, (true, 23_387, false)));
         Assert.False(CorpFleetCleanup.HeavilyOutnumbers(75_000, (true, 2_000, true))); // never into mines
         Assert.False(CorpFleetCleanup.HeavilyOutnumbers(75_000, CorpFleetCleanup.SectorDefense(scan, 17468))); // not scanned
     }

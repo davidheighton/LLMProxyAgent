@@ -5113,9 +5113,12 @@ public sealed partial class AutonomousTestWorker(
             !GameplayRewardCalculator.IsEscapePod(situation.Snapshot) &&
             situation.Snapshot.HoldsTotal is > 0 and { } capturedHolds)
         {
-            ShipSpec? known = _team.ShipSpecs.FirstOrDefault(spec => string.Equals(spec.Name, shipType, StringComparison.OrdinalIgnoreCase));
+            // The hull's name without the Info display's counters (observed 2026-12-05 00:05: "Cardassian Keldon Ported=379
+            // Kills=0" was posted as a hull of its own, with 0 fighters, and matched no Keldon).
+            string hullName = EpisodeGoalEvaluator.ShipClassOf(shipType) ?? shipType;
+            ShipSpec? known = _team.ShipSpecs.FirstOrDefault(spec => string.Equals(spec.Name, hullName, StringComparison.OrdinalIgnoreCase));
             var observed = new ShipSpec(
-                shipType,
+                hullName,
                 0,
                 Math.Max(capturedHolds, known?.MaxHolds ?? 0),
                 Math.Max(situation.Snapshot.Ship.Fighters, known?.MaxFighters ?? 0),
