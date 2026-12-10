@@ -23,6 +23,9 @@ public sealed record PlanetTradePlan(
 /// </summary>
 public static class CorpPlanetTrade
 {
+    /// <summary>Ports within this many hops are trade targets: the planet TransWarps (500 hops), and every port within 5 hops of home had been visited and was resting (2026-12-08 14:20).</summary>
+    public const int MaximumHops = 12;
+
     /// <summary>
     /// A planetary TransWarp burns Fuel Ore. The cost per jump is not measured yet: a planet plans a jump only with this
     /// much Fuel Ore aboard. Verify against the first live run and adjust.
@@ -57,12 +60,17 @@ public static class CorpPlanetTrade
             long fuelRoom = fuelRow.PlanetMaximum > 0 ? Math.Max(0, fuelRow.PlanetMaximum - fuelRow.PlanetAmount) : 0;
             var surplus = new Dictionary<PlanetProduct, long>
             {
-                [PlanetProduct.Equipment] = report.Row(PlanetProduct.Equipment) is { } equipment ? CorpPlanetSellOff.Surplus(equipment) : 0,
-                [PlanetProduct.Organics] = report.Row(PlanetProduct.Organics) is { } organics ? CorpPlanetSellOff.Surplus(organics) : 0
+                [PlanetProduct.Equipment] = report.Row(PlanetProduct.Equipment) is { } equipment ? Sellable(equipment) : 0,
+                [PlanetProduct.Organics] = report.Row(PlanetProduct.Organics) is { } organics ? Sellable(organics) : 0
             };
 
+            // The planet's TransWarp power (hops its Fuel Ore buys) must cover the way out and back, with the PGrid reserve: 01 laid a
+            // beacon at a port 8 hops out for Farm 2, whose fuel allowed 2 (2026-12-08 21:48), and the planet never left.
+            int reachableHops = report.PowerHops is { } powerHops
+                ? PGridPlanner.UsableHops(powerHops, new PGridSettings(FuelReserveShare: 0.15, RequireReturn: true)) / 2
+                : MaximumHops;
             foreach (AutonomousNearbyPort port in ports
-                         .Where(port => port.Hops <= CorpPlanetSellOff.MaximumHops && !skippedPorts.Contains(port.Sector))
+                         .Where(port => port.Hops <= Math.Min(MaximumHops, reachableHops) && !skippedPorts.Contains(port.Sector))
                          .OrderBy(port => port.Hops)
                          .ThenBy(port => port.Sector))
             {
@@ -116,6 +124,14 @@ public static class CorpPlanetTrade
         }
         return best;
     }
+
+    /// <summary>
+    /// A planet walk sells the planet's stock down to a small reserve (user, 2026-12-08: "you didn't sell off all of the organics"): the
+    /// farm sell-off's "only above 60% full" rule left a planet holding 49,856 Organics (50% full) with nothing planned to sell.
+    /// The reserve is 1% of the store, for citadel upgrades.
+    /// </summary>
+    public static long Sellable(PlanetProductionRow row) =>
+        row.PlanetMaximum <= 0 ? 0 : Math.Max(0, row.PlanetAmount - row.PlanetMaximum / 100);
 
     private static string ProductLabel(PlanetProduct product) => product switch
     {

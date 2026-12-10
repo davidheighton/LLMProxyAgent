@@ -1,4 +1,7 @@
+using System.Runtime.CompilerServices;
 using System.Text;
+
+[assembly: InternalsVisibleTo("LLMSurvivingProxyAgent.TradeWars.Tests")]
 
 namespace LLMSurvivingProxyAgent.Runtime;
 
@@ -109,6 +112,15 @@ internal sealed class TradeWarsLoginPromptSequence(
             case "Pause" when _pauseResponses < MaximumPauseResponses:
                 _pauseResponses++;
                 await SendAsync("*", sendAsync, cancellationToken).ConfigureAwait(false);
+                return LoginPromptResult.InputSent;
+            // The game's own menu as the first prompt met (a reconnect after a drop lands there: observed 2026-12-06
+            // 23:53, 05's three logins all ended "unexpected or repeated 'Menu' prompt" and its episode stayed in
+            // Error): the BBS name and the game are already accepted, so choose from it.
+            case "Menu" when !_loginNameSent && _menuChoices < MaximumMenuChoices:
+                MarkGameSelected();
+                _menuChoiceSent = true;
+                _menuChoices++;
+                await SendAsync("T*", sendAsync, cancellationToken).ConfigureAwait(false);
                 return LoginPromptResult.InputSent;
             case "Menu" when _gameLetterSent && _menuChoices < MaximumMenuChoices:
                 // A redrawn menu means the server dropped the choice (observed 2026-11-26: "unexpected or repeated

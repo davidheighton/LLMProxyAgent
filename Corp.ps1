@@ -195,7 +195,16 @@ function Start-CorpConsole([string] $MtcPath) {
     if (Test-Path $readyFile) {
         try {
             $ready = Get-Content $readyFile -Raw | ConvertFrom-Json
-            if (Get-Process -Id $ready.processId -ErrorAction SilentlyContinue) { Write-Ok "Corp console already open (pid $($ready.processId))."; return }
+            if (Get-Process -Id $ready.processId -ErrorAction SilentlyContinue) {
+                # The console spawns every member's MTC from its own executable, so a console left open from an older build
+                # would run the members on that build (observed 2026-12-05 14:45: the restart staged 144456 but the members ran
+                # 130036's MTC.exe through the console still open from 13:01). Close it unless it runs this build.
+                $running = (Get-CimInstance Win32_Process -Filter "ProcessId=$($ready.processId)" -ErrorAction SilentlyContinue).ExecutablePath
+                if ($running -and ($running -ieq $MtcPath)) { Write-Ok "Corp console already open (pid $($ready.processId)) on this build."; return }
+                Write-Note "Corp console pid $($ready.processId) runs $running, not ${MtcPath}: closing it so the members start on this build."
+                Stop-Process -Id $ready.processId -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 2
+            }
         } catch { }
     }
     Write-Step "Corp console"

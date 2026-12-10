@@ -24,6 +24,11 @@ public sealed partial class AutonomousTestWorker
     private SellOffPlan? _sellOff;
     private DateTimeOffset _sellOffStartedAt;
     private DateTimeOffset _nextSellOffAt;
+    private DateTimeOffset _nextSellOffNoteAt;
+    private DateTimeOffset _nextSellOffHomeTripAt;
+
+    private static string StoreFill(PlanetReport report, PlanetProduct product) =>
+        report.Row(product) is { PlanetMaximum: > 0 } row ? $"{row.PlanetAmount:N0}/{row.PlanetMaximum:N0}" : "?";
     private long _sellOffCreditsBefore;
     private int _sellOffFuelAboard;
     private DateTimeOffset _sellOffSoldAt;
@@ -50,6 +55,7 @@ public sealed partial class AutonomousTestWorker
             gameWorldProvider is null ||
             !IsCommandPromptEligible(situation))
         {
+            GateBlocked("RunPlanetSellOff", PlanetRoutineGate(currentAgentId, currentSector, situation));
             return null;
         }
         if (_sellOffStage != SellOffStage.None && _sellOff is { } running &&
@@ -101,6 +107,25 @@ public sealed partial class AutonomousTestWorker
         IAutonomousPlanetOperations planets,
         CancellationToken cancellationToken)
     {
+        // Nothing took the CEO home: it roams (fleet cleanup, moves) and the run starts only at home with empty holds, so
+        // it never started (the strategist's own note, 2026-12-07 00:28: "CEO's absence from home sector prevents critical
+        // sell-off/trade rules from running"). When a run is otherwise ready, travel home, at most every 30 minutes.
+        if (DateTimeOffset.UtcNow >= _nextSellOffAt &&
+            sector != home &&
+            DateTimeOffset.UtcNow >= _nextSellOffHomeTripAt &&
+            _fuelDepotStage == "None" &&
+            snapshot.HoldsTotal is > 0 &&
+            snapshot.HoldsEmpty == snapshot.HoldsTotal &&
+            sessionState.Travel is null &&
+            Tunable("sell_off.go_home") > 0)
+        {
+            _nextSellOffHomeTripAt = DateTimeOffset.UtcNow.AddMinutes(30);
+            if (await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, home, "home",
+                    "The planet sell-off is due: go home to start it.", cancellationToken).ConfigureAwait(false) is { } homeTrip)
+            {
+                return homeTrip;
+            }
+        }
         if (DateTimeOffset.UtcNow < _nextSellOffAt ||
             sector != home ||
             // The colonizing fuel run uses the same holds.
@@ -109,6 +134,13 @@ public sealed partial class AutonomousTestWorker
             snapshot.HoldsEmpty != holds ||
             snapshot.SynchronizedCredits is not { } credits)
         {
+            GateBlocked("RunPlanetSellOff",
+                DateTimeOffset.UtcNow < _nextSellOffAt ? "waiting for the next sell-off interval"
+                : sector != home ? "CEO not in the home sector"
+                : _fuelDepotStage != "None" ? "fuel depot run in progress"
+                : snapshot.HoldsTotal is not > 0 ? "holds unknown"
+                : snapshot.HoldsEmpty != snapshot.HoldsTotal ? "holds not empty"
+                : "credits unknown");
             return null;
         }
         // The CEO's maintenance surveys the farms (colonist balance, every hour); a run plans from that survey only.
@@ -117,13 +149,20 @@ public sealed partial class AutonomousTestWorker
         {
             if (!_planetSurvey.TryGetValue(planetName, out var seen) ||
                 seen.Report.Production.Count == 0 ||
-                DateTimeOffset.UtcNow - seen.At > SellOffSurveyMaxAge)
+                DateTimeOffset.UtcNow - seen.At > TimeSpan.FromHours(Tunable("sell_off.survey_max_age_hours")))
             {
+                GateBlocked("RunPlanetSellOff", $"no fresh survey of {planetName}");
+                if (DateTimeOffset.UtcNow >= _nextSellOffNoteAt)
+                {
+                    _nextSellOffNoteAt = DateTimeOffset.UtcNow.AddMinutes(30);
+                    return RecordPlanetStep(currentAgentId, situation, "CEO planet sell-off waiting", "MovePlanetProduct",
+                        $"CEO sell-off cannot plan: no fresh survey of {planetName} (needs one within {Tunable("sell_off.survey_max_age_hours"):0.#} h).");
+                }
                 return null;
             }
             farms.Add((planetName, seen.Report));
         }
-        _nextSellOffAt = DateTimeOffset.UtcNow + SellOffInterval;
+        _nextSellOffAt = DateTimeOffset.UtcNow + Minutes(Tunable("sell_off.interval_minutes"));
         foreach (int expired in _sellOffPortSkippedUntil.Where(pair => pair.Value <= DateTimeOffset.UtcNow).Select(pair => pair.Key).ToArray())
         {
             _sellOffPortSkippedUntil.Remove(expired);
@@ -132,8 +171,13 @@ public sealed partial class AutonomousTestWorker
             .GetPortsWithinHopsAsync(home, CorpPlanetSellOff.MaximumHops, cancellationToken).ConfigureAwait(false);
         if (CorpPlanetSellOff.Plan(farms, ports, holds, _sellOffPortSkippedUntil.Keys.ToHashSet()) is not { } plan)
         {
-            _nextSellOffAt = DateTimeOffset.UtcNow + SellOffIdleInterval;
-            return null;
+            _nextSellOffAt = DateTimeOffset.UtcNow + Minutes(Tunable("sell_off.idle_interval_minutes"));
+            GateBlocked("RunPlanetSellOff", "no port worth the trip, or no farm surplus");
+            string stores = string.Join("; ", farms.Select(farm =>
+                $"{farm.Planet} Eq {StoreFill(farm.Report, PlanetProduct.Equipment)} Org {StoreFill(farm.Report, PlanetProduct.Organics)}"));
+            return RecordPlanetStep(currentAgentId, situation, "CEO planet sell-off nothing to sell", "MovePlanetProduct",
+                $"CEO sell-off: no trip worth making ({holds} holds, {ports.Count} ports within {CorpPlanetSellOff.MaximumHops} hops; " +
+                $"sells from stores at {CorpPlanetSellOff.SellFromFill:P0} full, keeps {CorpPlanetSellOff.KeepFill:P0}). Stores: {stores}.");
         }
         if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
         {
@@ -168,7 +212,7 @@ public sealed partial class AutonomousTestWorker
         }
         if (taken <= 0)
         {
-            _nextSellOffAt = DateTimeOffset.UtcNow + SellOffIdleInterval;
+            _nextSellOffAt = DateTimeOffset.UtcNow + Minutes(Tunable("sell_off.idle_interval_minutes"));
             await EndPlanetSellOffAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
             return AutonomousTestActionResult.StatusRefreshPending;
         }

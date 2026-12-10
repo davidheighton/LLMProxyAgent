@@ -150,8 +150,20 @@ public sealed record AutonomousTestActionDecision(
     int TargetSector = 0)
 {
     public string CitedKnowledgeNodeId { get; init; } = string.Empty;
+    /// <summary>
+    /// Optional note for the developers (2026-12-06): what the pilot wanted that the rules or the information withheld
+    /// from it made impossible. Recorded to the developer feedback file; it never changes the action.
+    /// </summary>
+    public string? DeveloperFeedback { get; init; }
     public string ScriptInputResponse { get; init; } = string.Empty;
     public string? InteractionId { get; init; }
+
+    /// <summary>
+    /// Optional (2026-12-06, step 5 of docs/POLICY_PRIORITY_GAP_ANALYSIS.md): the kind of work the pilot wants to do next, one of
+    /// <see cref="PilotFocus.Focuses"/>. It nudges the member's own rule order for a few minutes, below the strategist's settings;
+    /// it never changes the action chosen now.
+    /// </summary>
+    public string? NextFocus { get; init; }
 
     /// <summary>Playbook tip id (from relevantKnowledge) the Pilot chose not to follow, if any.</summary>
     public string OverriddenPlaybookEntryId { get; init; } = string.Empty;
@@ -169,6 +181,16 @@ public sealed record AutonomousTestActionContext(
     public IReadOnlyList<AgentTeamStatus> TeamMembers { get; init; } = [];
     /// <summary>The corp role the CEO gave this member (ops, earner, colonizer, defender, capturer); null in solo play.</summary>
     public string? CorpRole { get; init; }
+    /// <summary>
+    /// Verified facts about this member's ship and standing (holds against the hull's maximum, scanners with unknown kept
+    /// as unknown, TransWarp, commission, StarDock). The pilot's ground truth: a fact here overrides a guess.
+    /// </summary>
+    public IReadOnlyList<string> ShipFacts { get; init; } = [];
+    /// <summary>
+    /// The corp's situation for this member, in short lines: the CEO's priority and knobs, this member's duties, a pending
+    /// CEO order, recent threats and the teammates. Empty in solo play.
+    /// </summary>
+    public IReadOnlyList<string> CorpBrief { get; init; } = [];
     /// <summary>False when the corp role leaves World Trade to another member; always true in solo play.</summary>
     public bool WorldTradeAllowed { get; init; } = true;
     public bool GameActionsEnabled { get; init; }

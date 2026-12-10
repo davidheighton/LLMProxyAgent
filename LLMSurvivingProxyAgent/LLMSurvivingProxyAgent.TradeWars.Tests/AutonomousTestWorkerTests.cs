@@ -3010,10 +3010,10 @@ public sealed class AutonomousTestWorkerTests
     [Fact]
     public void TransWarpFuelIsToppedUpToARealLoad()
     {
-        Assert.Equal(100, AutonomousTestWorker.TransWarpFuelToBuy(0, 180)); // 03 at 21956: was 30
-        Assert.Equal(70, AutonomousTestWorker.TransWarpFuelToBuy(30, 150));
+        Assert.Equal(180, AutonomousTestWorker.TransWarpFuelToBuy(0, 180)); // was 100; 01 ran out on a long jump (2026-12-09)
+        Assert.Equal(150, AutonomousTestWorker.TransWarpFuelToBuy(30, 150));
         Assert.Equal(40, AutonomousTestWorker.TransWarpFuelToBuy(null, 40)); // only the holds there are
-        Assert.Equal(0, AutonomousTestWorker.TransWarpFuelToBuy(120, 60));
+        Assert.Equal(0, AutonomousTestWorker.TransWarpFuelToBuy(220, 60));
     }
 
     [Fact]

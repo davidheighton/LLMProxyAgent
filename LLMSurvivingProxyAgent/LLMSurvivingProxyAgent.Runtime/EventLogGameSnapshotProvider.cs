@@ -281,15 +281,13 @@ public class EventLogGameSnapshotProvider :
                                 if (string.IsNullOrWhiteSpace(scannerShipName) ||
                                     string.IsNullOrWhiteSpace(scannerShipType))
                                 {
-                                    scannerShipName = shipSnapshot.Ship?.Name;
-                                    scannerShipType = shipSnapshot.Ship?.ShipType;
-                                    latestSnapshot = shipSnapshot with
-                                    {
-                                        HoloScannerInstalled =
-                                            observedHoloScannerInstalled ?? shipSnapshot.HoloScannerInstalled,
-                                        DensityScannerInstalled =
-                                            observedDensityScannerInstalled ?? shipSnapshot.DensityScannerInstalled
-                                    };
+                                    // The reading's ship is unknown, so it cannot be tied to this hull: the scanner state stays
+                                    // unknown rather than being copied onto whatever hull the status now shows (a stale
+                                    // "missing scanner" reading once sent a pilot with a Holo Scanner to buy one).
+                                    observedHoloScannerInstalled = null;
+                                    observedDensityScannerInstalled = null;
+                                    scannerShipName = null;
+                                    scannerShipType = null;
                                 }
                                 else if (IsSameShip(
                                     shipSnapshot,

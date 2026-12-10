@@ -36,6 +36,9 @@ public sealed record PlanetReport(
     string ClassName,
     IReadOnlyList<PlanetProductionRow> Production)
 {
+    /// <summary>The planet display's "TransWarp power = N hops" line: the hops its Fuel Ore can move it (null when not shown).</summary>
+    public int? PowerHops { get; init; }
+
     public PlanetProductionRow? Row(PlanetProduct product) =>
         Production.FirstOrDefault(row => row.Product == product);
 }
@@ -219,7 +222,18 @@ public interface IAutonomousPlanetOperations
     Task<IReadOnlyList<string>> BuyEmporiumEquipmentAsync(
         string agentId,
         char itemKey,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        int quantity = 1);
+
+    /// <summary>
+    /// At a Command prompt: E (Sub-space EtherProbe) launches a probe to targetSector and records every line the game prints
+    /// until the Command prompt returns (2026-12-06: capture only, the prompts and the per-sector report are unconfirmed).
+    /// Returns the lines; an unrecognized prompt throws with its text.
+    /// </summary>
+    Task<IReadOnlyList<string>> LaunchEtherProbeAsync(
+        string agentId,
+        int targetSector,
+        CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>([]);
 
     /// <summary>
     /// At a Command prompt: F (Drop/Take Fighters) pools the ship's and the sector's fighters ("You have N fighters
@@ -388,6 +402,20 @@ public interface IAutonomousPlanetOperations
     /// Ore, 2 Organics or 3 Equipment, then units, each +10 capacity). The units are capped by the game's offered
     /// maximum. Without a port the construction offer is declined and nothing is spent.
     /// </summary>
+    /// <summary>
+    /// At the Command prompt in the planet's sector, beside a port that sells Fuel Ore: runs the Gather script (land, buy a
+    /// load at the port, leave it on the planet, repeat) until the quantity is moved or the port runs short. Returns false
+    /// when the session cannot run it (the caller falls back to hauling load by load).
+    /// </summary>
+    Task<bool> GatherPortFuelOreToPlanetAsync(
+        string agentId,
+        int sector,
+        int planetNumber,
+        int quantity,
+        int holds,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+
     Task<PortUpgradeResult> UpgradePortAsync(
         string agentId,
         int product,
@@ -467,6 +495,22 @@ public interface IAutonomousPlanetOperations
         throw new NotSupportedException("Citadel settings are not supported by this session.");
 
     /// <summary>
+    /// From Planet command: enters the citadel, opens one menu item (G shield generator, N interdictor, S scan, P planetary
+    /// TransWarp, ...), answers every question with its default (Enter) so nothing is changed, backs out, and returns the
+    /// lines. A read-only capture of screens the bot has no routine for yet.
+    /// </summary>
+    Task<IReadOnlyList<string>> MovePlanetShieldsAsync(string agentId, bool toPlanet, int planetaryShields, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("The planet shield generator is not supported by this session.");
+
+    /// <summary>
+    /// From Planet command (citadel level 5+): the Shield Generator Control (G). <paramref name="toPlanet"/> false takes
+    /// <paramref name="planetaryShields"/> from the planet to the ship (the Rin reloaders send "g f&lt;N&gt; *", 10 ship shields per
+    /// planetary shield); true stores the ship's shields on the planet. Returns the captured lines.
+    /// </summary>
+    Task<IReadOnlyList<string>> ReadCitadelMenuAsync(string agentId, char menuKey, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Citadel menu capture is not supported by this session.");
+
+    /// <summary>
     /// From Planet command: P (Change Population Levels) moves <paramref name="thousands"/> thousand colonists from one
     /// production group to another on this planet. Returns the captured lines; ends at Planet command.
     /// </summary>
@@ -542,6 +586,13 @@ public interface IAutonomousPlanetOperations
 
     /// <summary>At sector 1's Command prompt: lands on Terra and takes a full load of colonists. Returns groups taken.</summary>
     Task<int> TakeColonistsAtTerraAsync(string agentId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Takes at most <paramref name="maximumGroups"/> groups, leaving the rest of the holds for Fuel Ore (observed 2026-12-07
+    /// 10:02: 03 filled all 200 holds with colonists, kept 43 Fuel Ore and its TransWarp to the farm was refused for fuel, a 25-sector walk).
+    /// </summary>
+    Task<int> TakeColonistsAtTerraAsync(string agentId, int maximumGroups, CancellationToken cancellationToken = default) =>
+        TakeColonistsAtTerraAsync(agentId, cancellationToken);
 
     /// <summary>From Planet command: leaves every colonist aboard in the given production group.</summary>
     Task LeaveColonistsAsync(

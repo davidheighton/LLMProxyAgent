@@ -59,7 +59,7 @@ public sealed class CorpPlanetTradeTests
     [Fact]
     public void PortsBeyondTheHopLimitAndSkippedPortsAreNotPlanned()
     {
-        var far = new AutonomousNearbyPort(50, PortClass: 3, Hops: CorpPlanetSellOff.MaximumHops + 1, FuelOreAmount: 9_000, EquipmentAmount: 1_000);
+        var far = new AutonomousNearbyPort(50, PortClass: 3, Hops: CorpPlanetTrade.MaximumHops + 1, FuelOreAmount: 9_000, EquipmentAmount: 1_000);
         var skipped = new AutonomousNearbyPort(51, PortClass: 3, Hops: 1, FuelOreAmount: 9_000, EquipmentAmount: 1_000);
 
         Assert.Null(CorpPlanetTrade.Plan([Citadel], [far], NoPlanets, NoPorts));

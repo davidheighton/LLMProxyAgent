@@ -4,7 +4,8 @@ using System.Text.RegularExpressions;
 namespace LLMSurvivingProxyAgent.Runtime;
 
 /// <summary>One unmanned corp ship from the transporter's fleet listing.</summary>
-public sealed record FleetShip(int Number, int Sector, string Name, int Fighters, int Shields, int Hops, string Type);
+/// <param name="Personal">True for a ship still owned by a member ("Pers" in the listing), not yet made corporate.</param>
+public sealed record FleetShip(int Number, int Sector, string Name, int Fighters, int Shields, int Hops, string Type, bool Personal = false);
 
 public enum FleetJobKind
 {
@@ -41,7 +42,7 @@ public static class CorpFleetCleanup
     public const int ListedNameWidth = 15;
 
     private static readonly Regex Row = new(
-        @"^\s*(?<number>\d+)\s+(?<sector>\d+)\s+(?<name>.{1,15}?)\s+(?:Corp|Pers\w*)\s+(?<fighters>\S+)\s+(?<shields>\S+)\s+(?<hops>\d+)\s+(?<type>\S.*?)\s*$",
+        @"^\s*(?<number>\d+)\s+(?<sector>\d+)\s+(?<name>.{1,15}?)\s+(?<owner>Corp|Pers\w*)\s+(?<fighters>\S+)\s+(?<shields>\S+)\s+(?<hops>\d+)\s+(?<type>\S.*?)\s*$",
         RegexOptions.Compiled);
 
     /// <summary>Rows of a transporter or tow listing: "  22 20343 MC Spare 2  Corp  462  1T  11  Colonial HoloShip".</summary>
@@ -59,7 +60,8 @@ public static class CorpFleetCleanup
             }
             string type = row.Groups["type"].Value.Trim().Trim('*').Trim();
             ships[number] = new FleetShip(number, sector, row.Groups["name"].Value.Trim(), Amount(row.Groups["fighters"].Value),
-                Amount(row.Groups["shields"].Value), hops, type);
+                Amount(row.Groups["shields"].Value), hops, type,
+                Personal: row.Groups["owner"].Value.StartsWith("Pers", StringComparison.OrdinalIgnoreCase));
         }
         return ships.Values.OrderBy(ship => ship.Number).ToArray();
     }
@@ -208,7 +210,8 @@ public static class CorpFleetCleanup
     {
         // The CEO keeps the best owned ship at each job and any ship near the catalog's best (see CorpShipRoles).
         IReadOnlySet<int> keep = specs is null ? new HashSet<int>() : CorpShipRoles.ProtectedNumbers(fleet, specs);
-        FleetShip[] atHome = fleet.Where(ship => ship.Sector == home && (IsPod(ship) || !keep.Contains(ship.Number))).ToArray();
+        // A personal ship is never sold: its owner makes it corporate first (CorpFleetManagement asks), then the yard sells it.
+        FleetShip[] atHome = fleet.Where(ship => ship.Sector == home && (IsPod(ship) || !ship.Personal && !keep.Contains(ship.Number))).ToArray();
         var sell = atHome.Where(ship => IsPod(ship) || IsSmallHull(ship)).ToList();
         if (surplusTypes is { Count: > 0 })
         {
@@ -244,10 +247,20 @@ public static class CorpFleetCleanup
         IReadOnlyCollection<int>? skip = null,
         Func<FleetShip, bool>? canRename = null,
         IReadOnlyCollection<string>? surplusTypes = null,
-        IReadOnlyList<ShipSpec>? specs = null)
+        IReadOnlyList<ShipSpec>? specs = null,
+        IReadOnlyDictionary<string, FleetCall>? calls = null)
     {
         skip ??= [];
         IReadOnlyList<FleetShip> sold = ToSell(fleet, home, surplusTypes, specs);
+        if (calls is { Count: > 0 })
+        {
+            // The CEO's keep/sell decisions (CorpFleetManagement) by ship name: a kept ship is never sold, and a ship the
+            // decision sells is sold even when the hull rules above would keep it.
+            sold = sold.Where(ship => calls.GetValueOrDefault(ship.Name) != FleetCall.Keep).ToArray();
+            sold = sold.Concat(fleet.Where(ship => calls.GetValueOrDefault(ship.Name) == FleetCall.Sell &&
+                                                   !ship.Personal && sold.All(existing => existing.Number != ship.Number)))
+                .ToArray();
+        }
         var soldNumbers = sold.Select(ship => ship.Number).ToHashSet();
         var jobs = new List<FleetJob>(sold
             .Where(ship => !skip.Contains(ship.Number))
@@ -256,37 +269,9 @@ public static class CorpFleetCleanup
 
         FleetShip[] kept = fleet.Where(ship => !soldNumbers.Contains(ship.Number) && !IsPod(ship)).ToArray();
 
-        // Duplicate warship hulls at home: the best stays, the others go to backup homes, one per sector.
-        var destination = new Dictionary<int, int>();
-        // One warship per backup home (user: "separate home sectors"); a sector already holding a parked warship is taken
-        // (observed 2026-11-29 06:46: each scan re-planned and parked the Defiant beside the Nebula in 22199).
-        var occupied = kept.Where(ship => ship.Sector != home && !IsTradeShip(ship) && !IsEnterprise(ship))
-            .Select(ship => ship.Sector).ToHashSet();
-        var freeBackups = new Queue<int>(backupHomes.Where(sector => sector != home && !occupied.Contains(sector)).Distinct());
-        foreach (IGrouping<string, FleetShip> hull in kept
-                     .Where(ship => ship.Sector == home && !IsTradeShip(ship) && !IsEnterprise(ship))
-                     .GroupBy(ship => ship.Type, StringComparer.OrdinalIgnoreCase)
-                     .Where(group => group.Count() > 1))
-        {
-            foreach (FleetShip extra in hull.OrderByDescending(ship => ship.Fighters).ThenBy(ship => ship.Number).Skip(1))
-            {
-                if (freeBackups.Count == 0)
-                {
-                    break;
-                }
-                destination[extra.Number] = freeBackups.Dequeue();
-            }
-        }
-
-        // Two warships already sharing a backup home: the weaker one moves on to a free one.
-        var crowded = new List<FleetShip>();
-        foreach (IGrouping<int, FleetShip> parked in kept
-                     .Where(ship => ship.Sector != home && backupHomes.Contains(ship.Sector) && !IsTradeShip(ship) && !IsEnterprise(ship))
-                     .GroupBy(ship => ship.Sector)
-                     .Where(group => group.Count() > 1))
-        {
-            crowded.AddRange(parked.OrderByDescending(ship => ship.Fighters).ThenBy(ship => ship.Number).Skip(1));
-        }
+        // One of each hull type per sector (user, 2026-12-06): the home sector and each backup home keep one; the other
+        // copies move to a backup home with none of that type. With no free backup home a copy stays where it is.
+        IReadOnlyDictionary<int, int> destination = SpreadDuplicates(kept, home, backupHomes);
 
         var listed = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (FleetShip ship in kept)
@@ -315,14 +300,6 @@ public static class CorpFleetCleanup
             jobs.Add(new FleetJob(FleetJobKind.Rename, ship.Number, ship.Name, ship.Type, ship.Fighters, name,
                 destination.GetValueOrDefault(ship.Number, home)));
         }
-        foreach (FleetShip ship in crowded.Where(ship => !skip.Contains(ship.Number)))
-        {
-            if (freeBackups.Count == 0)
-            {
-                break;
-            }
-            jobs.Add(new FleetJob(FleetJobKind.Move, ship.Number, ship.Name, ship.Type, ship.Fighters, null, freeBackups.Dequeue(), ship.Sector));
-        }
         foreach ((int number, int sector) in destination)
         {
             if (renamed.Any(ship => ship.Number == number) || skip.Contains(number))
@@ -330,10 +307,50 @@ public static class CorpFleetCleanup
                 continue;
             }
             FleetShip ship = kept.First(candidate => candidate.Number == number);
-            jobs.Add(new FleetJob(FleetJobKind.Move, ship.Number, ship.Name, ship.Type, ship.Fighters, null, sector));
+            jobs.Add(new FleetJob(FleetJobKind.Move, ship.Number, ship.Name, ship.Type, ship.Fighters, null, sector, ship.Sector));
         }
         return jobs;
     }
+
+    /// <summary>
+    /// The duplicate limit (user, 2026-12-06, and the earlier rule of separate home sectors for warships): the home sector
+    /// keeps one copy of each hull type, and each backup home holds one warship whatever its type. The strongest keeps
+    /// each slot; every other warship at home or in a backup home is moved, strongest first, to a backup home with no
+    /// warship. Returns ship number to its destination sector. A copy with no free backup home is not in the result and
+    /// stays put. Trade ships, Enterprises, pods and ships elsewhere are not touched.
+    /// </summary>
+    public static IReadOnlyDictionary<int, int> SpreadDuplicates(IReadOnlyList<FleetShip> kept, int home, IReadOnlyList<int> backupHomes)
+    {
+        var moves = new Dictionary<int, int>();
+        int[] backups = backupHomes.Where(sector => sector != home).Distinct().ToArray();
+        FleetShip[] warships = kept.Where(ship => !IsPod(ship) && !IsTradeShip(ship) && !IsEnterprise(ship)).ToArray();
+        var surplus = new List<FleetShip>();
+        foreach (IGrouping<string, FleetShip> hull in warships.Where(ship => ship.Sector == home)
+                     .GroupBy(ship => ship.Type, StringComparer.OrdinalIgnoreCase))
+        {
+            surplus.AddRange(Strongest(hull).Skip(1));
+        }
+        var occupied = new HashSet<int>();
+        foreach (IGrouping<int, FleetShip> sector in warships.Where(ship => backups.Contains(ship.Sector)).GroupBy(ship => ship.Sector))
+        {
+            occupied.Add(sector.Key);
+            surplus.AddRange(Strongest(sector).Skip(1));
+        }
+        foreach (FleetShip extra in Strongest(surplus))
+        {
+            int? free = backups.Cast<int?>().FirstOrDefault(sector => !occupied.Contains(sector!.Value));
+            if (free is not { } target)
+            {
+                break;
+            }
+            occupied.Add(target);
+            moves[extra.Number] = target;
+        }
+        return moves;
+    }
+
+    private static IEnumerable<FleetShip> Strongest(IEnumerable<FleetShip> ships) =>
+        ships.OrderByDescending(ship => ship.Fighters).ThenByDescending(ship => ship.Shields).ThenBy(ship => ship.Number);
 
     private static string Listed(string name) =>
         (name.Length > ListedNameWidth ? name[..ListedNameWidth] : name).Trim();

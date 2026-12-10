@@ -18,6 +18,8 @@ public partial class MainWindow
     private DateTimeOffset? _lastGameAgentPromptObservedAt;
     private readonly MtcRpcPasswordConfirmationGuard _mtcRpcPasswordConfirmationGuard = new();
     private volatile bool _gameAgentInputRedactionRequired = true;
+    private volatile bool _lastPromptProtected = true;
+    private volatile string _lastPromptText = string.Empty;
     private volatile bool _onlineRefreshCommandPromptObserved;
     private volatile bool _sensitiveTerminalInputInProgress;
     private volatile bool _sensitiveOutputRedactionRequired;
@@ -322,6 +324,11 @@ public partial class MainWindow
                 !normalized.StartsWith("Command [TL=", StringComparison.OrdinalIgnoreCase);
             _onlineRefreshCommandPromptObserved =
                 normalized.StartsWith("Command [TL=", StringComparison.OrdinalIgnoreCase);
+            // Demonstration recording (user, 2026-12-08): in Learn mode the human's answers at game prompts are kept; only
+            // login, password and account-setup prompts stay redacted.
+            _lastPromptProtected = normalized.StartsWith("[redacted", StringComparison.OrdinalIgnoreCase) ||
+                                   System.Text.RegularExpressions.Regex.IsMatch(normalized, @"password|login|BBS name|user name|passphrase|e-?mail", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            _lastPromptText = normalized.Length <= 300 ? normalized : normalized[..300];
         }
 
         string signature = string.Concat(publishAsPrompt ? "prompt|" : "line|", _state.Sector, "|", normalized);
@@ -370,7 +377,8 @@ public partial class MainWindow
 
         _lastGameAgentPromptSurface = null;
         _lastGameAgentPromptObservedAt = null;
-        bool redact = _gameAgentInputRedactionRequired || LooksLikeSensitiveLoginInput(bytes);
+        bool learning = IsLearnModeActive();
+        bool redact = (_gameAgentInputRedactionRequired && !(learning && !_lastPromptProtected)) || LooksLikeSensitiveLoginInput(bytes);
         string text = redact
             ? "[redacted sensitive input]"
             : FormatGameAgentInput(bytes);
@@ -389,6 +397,8 @@ public partial class MainWindow
             {
                 ["bytes"] = bytes.Length.ToString(),
                 ["redacted"] = redact ? "true" : "false",
+                ["human"] = learning ? "true" : "false",
+                ["prompt"] = redact ? string.Empty : _lastPromptText,
             },
         });
     }

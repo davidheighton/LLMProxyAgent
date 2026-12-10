@@ -149,7 +149,7 @@ public sealed class OllamaReasoningProvider(
 
         var messages = new[]
         {
-            new OllamaMessage("system", SystemPrompt),
+            new OllamaMessage("system", AuditedPrompt(context)),
             new OllamaMessage("user", JsonSerializer.Serialize(context, JsonOptions))
         };
         JsonElement assessmentSchema = BuildAssessmentSchema(context);
@@ -291,6 +291,22 @@ public sealed class OllamaReasoningProvider(
             throw new InvalidDataException(
                 "Ollama returned objective fields inconsistent with the strategic decision.");
         }
+    }
+
+    /// <summary>The system prompt without the instructions the ship's verified facts contradict (see PromptFactAudit).</summary>
+    private static string AuditedPrompt(StrategicReviewContext context)
+    {
+        GameSnapshot snapshot = context.Snapshot;
+        bool? scanner = snapshot.DensityScannerInstalled is true || snapshot.HoloScannerInstalled is true
+            ? true
+            : snapshot.DensityScannerInstalled is false && snapshot.HoloScannerInstalled is false ? false : null;
+        (string audited, IReadOnlyList<PromptContradiction> removed) =
+            PromptFactAudit.Apply(SystemPrompt, new PromptFacts(scanner, snapshot.SynchronizedCredits));
+        if (removed.Count > 0)
+        {
+            PromptFactAudit.Log(string.IsNullOrWhiteSpace(context.AgentId) ? "agent" : context.AgentId, "strategist", removed);
+        }
+        return audited;
     }
 
     private static JsonElement BuildAssessmentSchema(StrategicReviewContext context)

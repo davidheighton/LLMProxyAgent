@@ -96,7 +96,21 @@ Corp Menu
   <!> Citadel Help             <Q> Leave the Citadel
 ```
 
-## Hardware Emporium (StarDock, `P` then the Emporium): `W` TransWarp Drives
+## Hardware Emporium (StarDock, `P` then the Emporium): live menu (read 2026-12-06)
+```
+<A> Atomic Detonators     <L> Limpet Tracking Mines
+<B> Marker Beacons        <M> Space Mines
+<C> Corbomite Devices     <P> Photon Missiles
+<D> Cloaking Devices      <R> Long Range Scanners (Density or Holo, asked next)
+<E> SubSpace Ether Probes <S> Mine Disruptors
+<F> Planet Scanners       <T> Genesis Torpedoes
+                          <W> TransWarp Drives
+                          <Y> Psychic Probes
+<!> Hardware Emporium Help   <Q> Leave the Emporium
+```
+Note: the bot's `D` (Density scanner) is not the top-level `D`: it is answered inside the `R` Long Range Scanners menu.
+
+## Hardware Emporium: `W` TransWarp Drives
 ```
 Type 1:  TransWarp a single ship, costs 100,000 credits
 Type 2:  TransWarp your ship plus a ship in tow, costs 130,000 credits

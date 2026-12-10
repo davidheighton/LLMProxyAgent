@@ -11,7 +11,9 @@ public sealed record CorpStrategyMember(
     long? Credits,
     long? Experience,
     int? Sector,
-    string? Activity);
+    string? Activity,
+    // Verified facts about the hull and standing (holds, scanners, TransWarp, commission); unknown stays unknown.
+    string? Facts = null);
 
 /// <summary>A threat the corp knows about.</summary>
 public sealed record CorpStrategyThreat(int Sector, string Description, int Fighters, DateTimeOffset SeenAt);
@@ -40,10 +42,27 @@ public sealed record CorpStrategyDigest(
     IReadOnlyList<string> RecentEvents,
     IReadOnlyList<string> Lessons,
     CorpStrategySettings Current,
-    IReadOnlyList<string> DutiesNotYetAvailable);
+    IReadOnlyList<string> DutiesNotYetAvailable,
+    // Refusals by reason and watchdog stalls over the last hour (P3, 2026-12-06): evidence the digest was missing.
+    IReadOnlyList<string>? Signals = null);
 
-/// <summary>A role change the strategist suggests; version 1 journals it for the CEO's planner rather than applying it.</summary>
-public sealed record CorpRoleRecommendation(string Member, string Role, string Why);
+/// <summary>
+/// A role or duty change the strategist directs for one member (step 4 of docs/POLICY_PRIORITY_GAP_ANALYSIS.md): the CEO validates it
+/// against <c>CorpDirectives</c>, applies it for three hours on top of the fleet plan, and journals what it refused and why.
+/// </summary>
+public sealed record CorpRoleRecommendation(string Member, string Role, string Why)
+{
+    /// <summary>Duties to add to the member's bundle (veteran names: Trader, Gridder, Explorer, Colonizer, Builder, Hunter, Killer).</summary>
+    public IReadOnlyList<string> AddDuties { get; init; } = [];
+    /// <summary>Duties to take out of the member's bundle.</summary>
+    public IReadOnlyList<string> RemoveDuties { get; init; } = [];
+}
+
+/// <summary>A tunable the strategist asks to move (step 6): the registry id, a value, and why. It is clamped to the tunable's range and expires.</summary>
+public sealed record CorpTunableAdjustment(string Tunable, double Value, string Why);
+
+/// <summary>A rule level the strategist asks for: the rule id, one of hold, low, normal, high, and why.</summary>
+public sealed record CorpRuleAdjustment(string Rule, string Level, string Why);
 
 /// <summary>The strategist's answer: a fixed vocabulary that the worker validates and carries out.</summary>
 public sealed record CorpStrategyDirectives(
@@ -55,6 +74,12 @@ public sealed record CorpStrategyDirectives(
     IReadOnlyList<CorpRoleRecommendation> RoleRecommendations)
 {
     public string? InteractionId { get; init; }
+    /// <summary>Optional note for the developers (2026-12-06): what the strategist wanted the rules to allow.</summary>
+    public string? DeveloperFeedback { get; init; }
+    /// <summary>Rule levels for the next few hours (step 3 of docs/POLICY_PRIORITY_GAP_ANALYSIS.md).</summary>
+    public IReadOnlyList<CorpRuleAdjustment> RuleAdjustments { get; init; } = [];
+    /// <summary>Tunable moves for the next few hours (step 6 of docs/POLICY_PRIORITY_GAP_ANALYSIS.md).</summary>
+    public IReadOnlyList<CorpTunableAdjustment> TunableAdjustments { get; init; } = [];
 }
 
 /// <summary>The model behind the CEO strategist.</summary>

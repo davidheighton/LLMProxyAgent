@@ -15,18 +15,168 @@ namespace LLMSurvivingProxyAgent.Runtime;
 
 public sealed partial class AutonomousTestWorker
 {
-    private enum PlanetTradeStage { None, ShipToPort, PlanetToPort, AtPort, BuyFuel, DumpFuel, PlanetHome }
+    private enum PlanetTradeStage { None, ShipToPort, PlanetToPort, AtPort, BuyFuel, DumpFuel, NextPort, PlanetHome }
 
     private static readonly TimeSpan PlanetTradeInterval = TimeSpan.FromMinutes(45);
     private static readonly TimeSpan PlanetTradeIdleInterval = TimeSpan.FromHours(1);
     private static readonly TimeSpan PlanetTradeGiveUpAfter = TimeSpan.FromMinutes(120);
     private static readonly TimeSpan PlanetTradeNoDriveHold = TimeSpan.FromHours(24);
     private static readonly TimeSpan PlanetTradePortHold = TimeSpan.FromHours(6);
+    private const long PlanetTradeWorkingFundsMinimum = 2_000_000;
+    private const long PlanetTradeWorkingFunds = 5_000_000;
+    private const long PlanetTradeTreasuryReserve = 20_000_000;
+    private DateTimeOffset _nextTradeFundsAt = DateTimeOffset.MinValue;
     /// <summary>How old a deployed-fighter scan (G) may be and still tell where our grid fighters are laid.</summary>
     private static readonly TimeSpan DeployedGridScanMaxAge = TimeSpan.FromHours(2);
     private const int PlanetTradeMaximumAttempts = 3;
     /// <summary>Hold loads of Fuel Ore bought and left on the planet in one run, at most.</summary>
-    private const int PlanetTradeMaximumFuelLoads = 12;
+    // User, 2026-12-08: a fully upgraded Sxx port is emptied onto the planet, load after load (10 times the trading range).
+    private const int PlanetTradeMaximumFuelLoads = 200;
+
+    /// <summary>
+    /// A port is visited once a day (user, 2026-12-08): it needs the time to restock its goods and reset its buying power, so the planet
+    /// works down a list of targets instead of returning to the best one. Shared by the corp through a file, kept across restarts.
+    /// </summary>
+    private static readonly TimeSpan PlanetTradePortRest = TimeSpan.FromHours(24);
+
+    private static string PlanetTradeVisitsPath => System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "LLMSurvivingProxyAgent", "feedback", "planet-trade-port-visits.txt");
+
+    private static Dictionary<int, DateTimeOffset> ReadPlanetTradeVisits()
+    {
+        var visits = new Dictionary<int, DateTimeOffset>();
+        try
+        {
+            if (System.IO.File.Exists(PlanetTradeVisitsPath))
+            {
+                foreach (string line in System.IO.File.ReadAllLines(PlanetTradeVisitsPath))
+                {
+                    string[] parts = line.Split('|');
+                    if (parts.Length == 2 && int.TryParse(parts[0], out int port) &&
+                        DateTimeOffset.TryParse(parts[1], null, System.Globalization.DateTimeStyles.RoundtripKind, out DateTimeOffset at) &&
+                        DateTimeOffset.UtcNow - at < PlanetTradePortRest)
+                    {
+                        visits[port] = at;
+                    }
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+        return visits;
+    }
+
+    private static IEnumerable<int> PortsRestingFromPlanetTrade() => ReadPlanetTradeVisits().Keys;
+
+    /// <summary>
+    /// A failed port stays held for <see cref="PlanetTradePortHold"/> across restarts (01 flew to port 14175 at 03:00, lost the route at 03:18, and after
+    /// the restart planned the same port again at 03:35, 2026-12-09): it is recorded as a visit that has 6 hours of its 24-hour rest left.
+    /// </summary>
+    private static void HoldPlanetTradePortAcrossRestarts(int port)
+    {
+        try
+        {
+            Dictionary<int, DateTimeOffset> visits = ReadPlanetTradeVisits();
+            DateTimeOffset heldVisit = DateTimeOffset.UtcNow - (PlanetTradePortRest - PlanetTradePortHold);
+            if (visits.TryGetValue(port, out DateTimeOffset existing) && existing >= heldVisit)
+            {
+                return;
+            }
+            visits[port] = heldVisit;
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(PlanetTradeVisitsPath)!);
+            System.IO.File.WriteAllLines(PlanetTradeVisitsPath, visits.Select(pair => $"{pair.Key}|{pair.Value:O}"));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void MarkPlanetTradePortVisited(int port)
+    {
+        try
+        {
+            Dictionary<int, DateTimeOffset> visits = ReadPlanetTradeVisits();
+            visits[port] = DateTimeOffset.UtcNow;
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(PlanetTradeVisitsPath)!);
+            System.IO.File.WriteAllLines(PlanetTradeVisitsPath, visits.Select(pair => $"{pair.Key}|{pair.Value:O}"));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    // The planet walks from port to port (user, 2026-12-08: "10-15 ports in a row that count as a 24 hour trade route"): each port rests 24 hours,
+    // so a walk uses the nearest ports that still hold something to sell or buy for the planet, and ends when none is left or the chain is long enough.
+    private const int PlanetTradeMaximumChain = 15;
+    private int _planetTradeFrom;
+    private int _planetTradeChain;
+    private DateTimeOffset _nextTradeRouteNoteAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextPlanetAwayCheckAt = DateTimeOffset.MinValue;
+
+    private static string PlanetAwayPath => System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "LLMSurvivingProxyAgent", "feedback", "planet-trade-away.txt");
+
+    private static void WritePlanetAway(string planet, int number, int port)
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(PlanetAwayPath)!);
+            System.IO.File.WriteAllText(PlanetAwayPath, $"{planet}|{number}|{port}|{DateTimeOffset.UtcNow:O}");
+            _planetAwayCachedAt = DateTimeOffset.MinValue;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // the run still returns the planet; only restart recovery is lost
+        }
+    }
+
+    private static void ClearPlanetAway()
+    {
+        try
+        {
+            System.IO.File.Delete(PlanetAwayPath);
+            _planetAwayCachedAt = DateTimeOffset.MinValue;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static (string Planet, int Number, int Port)? _planetAwayCached;
+    private static DateTimeOffset _planetAwayCachedAt = DateTimeOffset.MinValue;
+
+    /// <summary>Where the home planet waits while it is out, read at most every two seconds (home is asked for many times a cycle).</summary>
+    private static (string Planet, int Number, int Port)? CurrentPlanetAway()
+    {
+        if (DateTimeOffset.UtcNow - _planetAwayCachedAt > TimeSpan.FromSeconds(2))
+        {
+            _planetAwayCached = ReadPlanetAway();
+            _planetAwayCachedAt = DateTimeOffset.UtcNow;
+        }
+        return _planetAwayCached;
+    }
+
+    private static (string Planet, int Number, int Port)? ReadPlanetAway()
+    {
+        try
+        {
+            if (!System.IO.File.Exists(PlanetAwayPath))
+            {
+                return null;
+            }
+            string[] parts = System.IO.File.ReadAllText(PlanetAwayPath).Trim().Split('|');
+            return parts.Length >= 3 && int.TryParse(parts[1], out int number) && int.TryParse(parts[2], out int port)
+                ? (parts[0], number, port)
+                : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     private PlanetTradeStage _planetTradeStage = PlanetTradeStage.None;
     private PlanetTradePlan? _planetTrade;
@@ -37,6 +187,8 @@ public sealed partial class AutonomousTestWorker
     private readonly Dictionary<string, DateTimeOffset> _planetTradeNoDriveUntil = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, DateTimeOffset> _planetTradePortSkippedUntil = [];
     private readonly List<string> _planetTradeNotes = [];
+    private DateTimeOffset _nextPlanetTradeHomeTripAt = DateTimeOffset.MinValue;
+
     // Fuel Ore the ship buys at the port and leaves on the planet, one hold load at a time.
     private int _planetTradeFuelLeft;
     private int _planetTradeFuelAboard;
@@ -51,6 +203,61 @@ public sealed partial class AutonomousTestWorker
     {
         _deployedGridSectors = sectors.ToHashSet();
         _deployedGridScanAt = DateTimeOffset.UtcNow;
+        if (_deployedGridSectors.Count > 0)
+        {
+            try
+            {
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(GridFighterSectorsPath)!);
+                System.IO.File.WriteAllLines(GridFighterSectorsPath, _deployedGridSectors.Select(sector => sector.ToString()));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private static string GridFighterSectorsPath => System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "LLMSurvivingProxyAgent", "feedback", "grid-fighter-sectors.txt");
+
+    private HashSet<int>? _sharedFighterSectors;
+    private DateTimeOffset _sharedFighterSectorsReadAt = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// Sectors that hold the corp's fighters: this ship's own scan plus the last scan any member wrote (the strike members scan; the CEO does
+    /// not, since the full dump drops its session).
+    /// </summary>
+    private IReadOnlySet<int> KnownFighterSectors()
+    {
+        if (_sharedFighterSectors is null || DateTimeOffset.UtcNow - _sharedFighterSectorsReadAt > TimeSpan.FromMinutes(10))
+        {
+            var sectors = new HashSet<int>();
+            try
+            {
+                if (System.IO.File.Exists(GridFighterSectorsPath))
+                {
+                    foreach (string line in System.IO.File.ReadLines(GridFighterSectorsPath))
+                    {
+                        if (int.TryParse(line, out int sector))
+                        {
+                            sectors.Add(sector);
+                        }
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+            }
+            _sharedFighterSectors = sectors;
+            _sharedFighterSectorsReadAt = DateTimeOffset.UtcNow;
+        }
+        if (_deployedGridSectors.Count == 0)
+        {
+            return _sharedFighterSectors;
+        }
+        var all = new HashSet<int>(_sharedFighterSectors);
+        all.UnionWith(_deployedGridSectors);
+        return all;
     }
 
     private async Task<AutonomousTestActionResult?> TryRunPlanetTradeAsync(
@@ -60,13 +267,21 @@ public sealed partial class AutonomousTestWorker
         int? currentSector,
         CancellationToken cancellationToken)
     {
+        if (_fuelDepotStage != "None" && allowGameActions && !TowActive && _team.CaughtUp &&
+            currentSector is { } depotSector && (_team.BaseHomeSector ?? _home?.HomeSector) is { } depotHome &&
+            situation.Snapshot is { } depotSnapshot && IsCommandPromptEligible(situation) &&
+            await TryStockColonisingFuelAsync(currentAgentId, sessionState, situation, depotSnapshot, depotSector, depotHome, cancellationToken)
+                .ConfigureAwait(false) is { } depotResult)
+        {
+            return depotResult;
+        }
         if (!allowGameActions ||
             !CeoFreeToHunt ||
             !_team.CaughtUp ||
             TowActive ||
             _flyingInterdictorHunter ||
             currentSector is not { } sector ||
-            (_team.HomeSector ?? _home?.HomeSector) is not { } home ||
+            (_team.BaseHomeSector ?? _home?.HomeSector) is not { } home ||
             situation.Snapshot is not { } snapshot ||
             GameplayRewardCalculator.IsEscapePod(snapshot) ||
             gameScriptRunner is not IAutonomousPlanetOperations planets ||
@@ -76,6 +291,10 @@ public sealed partial class AutonomousTestWorker
             _sellOffStage != SellOffStage.None ||
             _fuelDepotStage != "None")
         {
+            GateBlocked("RunPlanetTrade",
+                _sellOffStage != SellOffStage.None ? "sell-off in progress"
+                : _fuelDepotStage != "None" ? "fuel depot run in progress"
+                : PlanetRoutineGate(currentAgentId, currentSector, situation));
             return null;
         }
         if (_planetTradeStage != PlanetTradeStage.None && _planetTrade is { } running &&
@@ -83,6 +302,7 @@ public sealed partial class AutonomousTestWorker
         {
             _planetTradeNotes.Add($"gave up after {PlanetTradeGiveUpAfter.TotalMinutes:N0} min");
             _planetTradePortSkippedUntil[running.Port.Sector] = DateTimeOffset.UtcNow + PlanetTradePortHold;
+            HoldPlanetTradePortAcrossRestarts(running.Port.Sector);
             if (_planetTradeAt == home)
             {
                 return await EndPlanetTradeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
@@ -98,13 +318,15 @@ public sealed partial class AutonomousTestWorker
                     .ConfigureAwait(false),
                 PlanetTradeStage.ShipToPort => await ShipToPlanetTradePortAsync(currentAgentId, sessionState, situation, snapshot, sector, planets, cancellationToken)
                     .ConfigureAwait(false),
-                PlanetTradeStage.PlanetToPort => await PlanetTradeWarpToPortAsync(currentAgentId, sessionState, situation, sector, home, planets, cancellationToken)
+                PlanetTradeStage.PlanetToPort => await PlanetTradeWarpToPortAsync(currentAgentId, sessionState, situation, sector, _planetTradeFrom, planets, cancellationToken)
                     .ConfigureAwait(false),
                 PlanetTradeStage.AtPort => await TradeAtPlanetTradePortAsync(currentAgentId, sessionState, situation, snapshot, sector, planets, cancellationToken)
                     .ConfigureAwait(false),
                 PlanetTradeStage.BuyFuel => await BuyPlanetTradeFuelAsync(currentAgentId, sessionState, situation, snapshot, sector, planets, cancellationToken)
                     .ConfigureAwait(false),
                 PlanetTradeStage.DumpFuel => await DumpPlanetTradeFuelAsync(currentAgentId, sessionState, situation, sector, planets, cancellationToken)
+                    .ConfigureAwait(false),
+                PlanetTradeStage.NextPort => await PlanetTradeNextPortAsync(currentAgentId, sessionState, situation, sector, home, planets, cancellationToken)
                     .ConfigureAwait(false),
                 _ => await PlanetTradeWarpHomeAsync(currentAgentId, sessionState, situation, sector, home, planets, cancellationToken)
                     .ConfigureAwait(false)
@@ -117,6 +339,7 @@ public sealed partial class AutonomousTestWorker
             if (_planetTrade is { } failed)
             {
                 _planetTradePortSkippedUntil[failed.Port.Sector] = DateTimeOffset.UtcNow + PlanetTradePortHold;
+                HoldPlanetTradePortAcrossRestarts(failed.Port.Sector);
             }
             _planetTradeAttempts++;
             // A planet that already left home is brought back (up to a few tries); before that, nothing is undone.
@@ -139,26 +362,75 @@ public sealed partial class AutonomousTestWorker
         IAutonomousPlanetOperations planets,
         CancellationToken cancellationToken)
     {
+        // A restart while the planet sat at a port loses the run (the planet stayed out, 2026-12-08): the file written when it left says
+        // where it waits, and the run resumes at the stage that brings it home.
+        if (DateTimeOffset.UtcNow >= _nextPlanetAwayCheckAt)
+        {
+            // Checked every half minute, not once: a run that ends with the planet still out (a failed leg of a walk) leaves the marker too.
+            _nextPlanetAwayCheckAt = DateTimeOffset.UtcNow.AddSeconds(30);
+            if (ReadPlanetAway() is { } away && away.Port != home)
+            {
+                _planetTrade = new PlanetTradePlan(away.Planet, away.Number, new AutonomousNearbyPort(away.Port, 0, 0),
+                    new Dictionary<PlanetProduct, int>(), 0, $"{away.Planet} brought home from port {away.Port} after a restart");
+                _planetTradeStartedAt = DateTimeOffset.UtcNow;
+                _planetTradeAt = away.Port;
+                _planetTradeStage = PlanetTradeStage.PlanetHome;
+                _planetTradeNotes.Add($"found {away.Planet} waiting at port {away.Port} after a restart");
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+            ClearPlanetAway();
+        }
+        // The CEO was away from home 73% of the hour (ledger, 2026-12-07 23:53: 270 of 371 cycles blocked), so the run seldom
+        // started. Like the sell-off, a due trade pulls the CEO home, at most every 30 minutes.
+        if (DateTimeOffset.UtcNow >= _nextPlanetTradeAt &&
+            sector != home &&
+            DateTimeOffset.UtcNow >= _nextPlanetTradeHomeTripAt &&
+            sessionState.Travel is null &&
+            Tunable("sell_off.go_home") > 0)
+        {
+            _nextPlanetTradeHomeTripAt = DateTimeOffset.UtcNow.AddMinutes(10);
+            if (await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, home, "home",
+                    "The planet trade is due: go home to start it.", cancellationToken).ConfigureAwait(false) is { } homeTrip)
+            {
+                return homeTrip;
+            }
+        }
         if (DateTimeOffset.UtcNow < _nextPlanetTradeAt || sector != home)
         {
+            NotePlanetTradeGate(currentAgentId, sector, home, sector != home ? "CEO not in the home sector" : $"waiting for the next trade interval (due {_nextPlanetTradeAt:HH:mm:ss}Z)");
+            GateBlocked("RunPlanetTrade", sector != home ? "CEO not in the home sector" : "waiting for the next trade interval");
             return null;
         }
         // The CEO's hourly survey of the citadel planets plans the run; without a fresh one, no run.
         var citadels = new List<(string Planet, int PlanetNumber, PlanetReport Report)>();
+        var missingSurveys = new List<string>();
         foreach (string planetName in CitadelPlanetNames)
         {
             if (!_planetSurvey.TryGetValue(planetName, out var seen) ||
                 seen.Report.Production.Count == 0 ||
-                DateTimeOffset.UtcNow - seen.At > SellOffSurveyMaxAge)
+                DateTimeOffset.UtcNow - seen.At > TimeSpan.FromHours(Tunable("sell_off.survey_max_age_hours")))
             {
-                return null;
+                // One planet without a fresh survey (Farm 3, 2026-12-08 17:19) no longer holds back the others.
+                missingSurveys.Add(planetName);
+                continue;
             }
             citadels.Add((planetName, seen.Report.PlanetNumber, seen.Report));
         }
+        if (citadels.Count == 0)
+        {
+            string missing = $"no fresh survey of {string.Join(", ", missingSurveys)}";
+            NotePlanetTradeGate(currentAgentId, sector, home, missing);
+            GateBlocked("RunPlanetTrade", missing);
+            return null;
+        }
         // Where our grid fighters are laid comes from the deployed-fighter scan (G). It needs the fighter inventory loaded
         // (the status is in hand) and a recent scan; a stale scan is refreshed here, then the run is planned next time.
+        // The G listing is not scanned for the trade: the grid now holds fighters in ~24,000 sectors, TWGS sends them as one unpaged dump,
+        // and it dropped the session after about four minutes without input (01, 2026-12-08 00:37 and 01:25), so no run ever got past the scan.
+        // An empty scan makes the planner lay a beacon at the port, which tops up any fighter already there.
+        const bool ScanGridFightersForTrade = false;
         bool inventoryLoaded = situation.Snapshot?.Ship?.Fighters is not null;
-        if (inventoryLoaded && DateTimeOffset.UtcNow - _deployedGridScanAt > DeployedGridScanMaxAge &&
+        if (ScanGridFightersForTrade && inventoryLoaded && DateTimeOffset.UtcNow - _deployedGridScanAt > DeployedGridScanMaxAge &&
             gameScriptRunner is IAutonomousCombatOperations combat)
         {
             IReadOnlyList<int> listed;
@@ -178,7 +450,7 @@ public sealed partial class AutonomousTestWorker
         IReadOnlySet<int> laidBeams = inventoryLoaded && DateTimeOffset.UtcNow - _deployedGridScanAt <= DeployedGridScanMaxAge
             ? _deployedGridSectors
             : new HashSet<int>();
-        _nextPlanetTradeAt = DateTimeOffset.UtcNow + PlanetTradeInterval;
+        _nextPlanetTradeAt = DateTimeOffset.UtcNow + Minutes(Tunable("planet_trade.interval_minutes"));
         foreach (int expired in _planetTradePortSkippedUntil.Where(pair => pair.Value <= DateTimeOffset.UtcNow).Select(pair => pair.Key).ToArray())
         {
             _planetTradePortSkippedUntil.Remove(expired);
@@ -188,14 +460,57 @@ public sealed partial class AutonomousTestWorker
             _planetTradeNoDriveUntil.Remove(expired);
         }
         IReadOnlyList<AutonomousNearbyPort> ports = await gameWorldProvider!
-            .GetPortsWithinHopsAsync(home, CorpPlanetSellOff.MaximumHops, cancellationToken).ConfigureAwait(false);
+            .GetPortsWithinHopsAsync(home, CorpPlanetTrade.MaximumHops, cancellationToken).ConfigureAwait(false);
+        // The corp's team routes (SBS/SSB pairs and chains) over the ports that are not resting, written down once an hour for the developers.
+        if (DateTimeOffset.UtcNow >= _nextTradeRouteNoteAt && situation.Snapshot?.HoldsTotal is > 0 and int ceoHolds &&
+            CorpTradeRoutes.BestRoute(currentAgentId, ceoHolds,
+                // Chains of ports are searched in cubic time: only the near ports (the 12-hop list holds thousands, and the search froze the CEO, 2026-12-08 17:45).
+                ports.Where(port => port.Hops <= CorpPlanetSellOff.MaximumHops).ToList(), PortsRestingFromPlanetTrade().ToHashSet()) is { } candidate)
+        {
+            _nextTradeRouteNoteAt = DateTimeOffset.UtcNow.AddHours(1);
+            DeveloperFeedbackLog.Append(new DeveloperFeedbackEntry(DateTimeOffset.UtcNow, currentAgentId, "diagnostic", "trade-route-candidate",
+                $"Best corp trade route for {ceoHolds} holds: {candidate.Why} (profit about {candidate.Profit:N0} over {candidate.Legs} legs).", "corp trade routes"));
+        }
         PlanetTradePlan? plan = CorpPlanetTrade.Plan(citadels, ports,
             _planetTradeNoDriveUntil.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
-            _planetTradePortSkippedUntil.Keys.ToHashSet(),
+            _planetTradePortSkippedUntil.Keys.Concat(PortsRestingFromPlanetTrade()).ToHashSet(),
             laidBeams);
+        // A port the ship has no safe route to is dropped at planning time, not after the CEO has set out for it (port 14175 was planned
+        // and dropped at 21:20, 21:36 and 00:28: "no safe route"; the hold is lost at each restart).
+        for (int tries = 0; plan is not null && tries < 8; tries++)
+        {
+            if (await TryCreateTravelDestinationAsync(home, plan.Port.Sector, $"port {plan.Port.Sector}", sessionState, cancellationToken).ConfigureAwait(false) is not null)
+            {
+                break;
+            }
+            _planetTradePortSkippedUntil[plan.Port.Sector] = DateTimeOffset.UtcNow + PlanetTradePortHold;
+            HoldPlanetTradePortAcrossRestarts(plan.Port.Sector);
+            plan = CorpPlanetTrade.Plan(citadels, ports,
+                _planetTradeNoDriveUntil.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
+                _planetTradePortSkippedUntil.Keys.Concat(PortsRestingFromPlanetTrade()).ToHashSet(),
+                laidBeams);
+        }
+        if (plan is null && DateTimeOffset.UtcNow >= _nextPlanetRefuelAt && DateTimeOffset.UtcNow >= _fuelDepotBlockedUntil &&
+            citadels.Any(item => item.Planet == FuelDepotPlanetName && item.Report.Row(PlanetProduct.FuelOre) is { } depotFuel && depotFuel.PlanetAmount < 8_000))
+        {
+            // A planet drained of Fuel Ore cannot warp (Farm 2 held 420 = 1 hop, 2026-12-08 22:34, with the planner finding nothing in reach).
+            // The existing fuel-depot run buys at the nearest fuel port and drops it on the depot planet. (The Gather script cannot do this
+            // from home: with no port in the home sector it searched the planets there and waited for 15 minutes, 2026-12-08 22:49.)
+            _nextPlanetRefuelAt = DateTimeOffset.UtcNow.AddMinutes(45);
+            _fuelDepotStage = "Buy";
+            _fuelDepotLoadsLeft = 40; // about 8,000 Fuel Ore, roughly 19 hops of TransWarp
+            _planetSurvey.Remove(FuelDepotPlanetName);
+            return RecordPlanetStep(currentAgentId, situation, "CEO planet refuel", "BuyFuelOre",
+                $"{FuelDepotPlanetName} is too low on Fuel Ore to warp; stocking it from the nearest fuel port.");
+        }
         if (plan is null)
         {
-            _nextPlanetTradeAt = DateTimeOffset.UtcNow + PlanetTradeIdleInterval;
+            _nextPlanetTradeAt = DateTimeOffset.UtcNow + Minutes(Tunable("planet_trade.idle_interval_minutes"));
+            DeveloperFeedbackLog.Append(new DeveloperFeedbackEntry(DateTimeOffset.UtcNow, currentAgentId, "diagnostic", "planet-trade-no-plan",
+                $"No planet trade planned: {citadels.Count} surveyed planet(s), {ports.Count} port(s) within {CorpPlanetTrade.MaximumHops} hops of home, " +
+                $"{PortsRestingFromPlanetTrade().Count()} resting from the last 24 hours, {_planetTradePortSkippedUntil.Count} held after a failure. " +
+                string.Join("; ", citadels.Select(item => $"{item.Planet}: power {item.Report.PowerHops?.ToString() ?? "?"} hops, fuel {item.Report.Row(PlanetProduct.FuelOre)?.PlanetAmount:N0}, sellable Equipment {(item.Report.Row(PlanetProduct.Equipment) is { } eq ? CorpPlanetTrade.Sellable(eq) : 0):N0} / Organics {(item.Report.Row(PlanetProduct.Organics) is { } og ? CorpPlanetTrade.Sellable(og) : 0):N0}")), "planet trade"));
+            GateBlocked("RunPlanetTrade", "no planet or port worth a trade");
             return null;
         }
         if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
@@ -206,9 +521,45 @@ public sealed partial class AutonomousTestWorker
             return AutonomousTestActionResult.StatusRefreshPending;
         }
 
+        // The run buys Fuel Ore and port upgrades with the ship's own credits: 01 left on a trade with 18 aboard while Farm 2's citadel held 40 million.
+        // Draw working funds from the treasury first (home, where the planet is).
+        if (situation.Snapshot?.SynchronizedCredits is < PlanetTradeWorkingFundsMinimum && DateTimeOffset.UtcNow >= _nextTradeFundsAt)
+        {
+            _nextTradeFundsAt = DateTimeOffset.UtcNow.AddMinutes(10);
+            bool landedForTradeFunds = false;
+            string fundsNote;
+            try
+            {
+                await planets.LandOnPlanetAsync(currentAgentId, TreasuryPlanetName, cancellationToken).ConfigureAwait(false);
+                landedForTradeFunds = true;
+                IReadOnlyList<string> drawn = await planets.WithdrawCitadelTreasuryAsync(currentAgentId, PlanetTradeWorkingFunds,
+                    PlanetTradeTreasuryReserve, cancellationToken).ConfigureAwait(false);
+                fundsNote = $"Drew working funds (up to {PlanetTradeWorkingFunds:N0}) from the {TreasuryPlanetName} treasury for the planet trade, " +
+                            $"{situation.Snapshot.SynchronizedCredits:N0} aboard: " +
+                            string.Join(" | ", drawn.Where(line => line.Contains("Treasury has", StringComparison.OrdinalIgnoreCase)).TakeLast(1));
+            }
+            finally
+            {
+                if (landedForTradeFunds)
+                {
+                    await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            if (agentStore is not null)
+            {
+                await agentStore.AppendJournalEntryAsync(currentAgentId, new AgentJournalEntry(DateTimeOffset.UtcNow, "Colonize", fundsNote), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            _nextPlanetTradeAt = DateTimeOffset.UtcNow;
+            RecordPlanetStep(currentAgentId, situation, "Treasury funds for the planet trade", "WithdrawTreasury", fundsNote);
+            return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
+        }
+
         _planetTrade = plan;
         _planetTradeStartedAt = DateTimeOffset.UtcNow;
         _planetTradeAt = home;
+        _planetTradeFrom = home;
+        _planetTradeChain = 1;
         _planetTradeAttempts = 0;
         _planetTradeNotes.Clear();
         _planetTradeNotes.Add(plan.Why);
@@ -220,6 +571,9 @@ public sealed partial class AutonomousTestWorker
     }
 
     /// <summary>The ship goes ahead to the port and lays the locating beam (one fighter) the planet's TransWarp needs.</summary>
+    private int _planetTradeNoRoute;
+    private DateTimeOffset _nextPlanetRefuelAt = DateTimeOffset.MinValue;
+
     private async Task<AutonomousTestActionResult?> ShipToPlanetTradePortAsync(
         string currentAgentId,
         AutonomousTestSessionState sessionState,
@@ -232,8 +586,33 @@ public sealed partial class AutonomousTestWorker
         int port = _planetTrade!.Port.Sector;
         if (sector != port)
         {
-            return await TravelForPlanetTradeAsync(currentAgentId, sessionState, situation, sector, port, $"port {port}",
+            AutonomousTestActionResult? trip = await TravelForPlanetTradeAsync(currentAgentId, sessionState, situation, sector, port, $"port {port}",
                 "Planet trade: the ship goes ahead to lay the locating beam for the planet's TransWarp.", cancellationToken).ConfigureAwait(false);
+            if (trip is not null)
+            {
+                _planetTradeNoRoute = 0;
+                return trip;
+            }
+            // No safe route (01, 2026-12-08 20:34: hostile fighters on the way to port 14175) left the run parked in this stage while
+            // the pilot wandered; the port is dropped and the planner picks another next time. The planet has not left home yet.
+            // A null while the trip to this port is under way is normal (the travel routine moves the ship); only a trip that
+            // never started means there is no route.
+            if (sessionState.Travel is { } underway && underway.Destination.Sector == port)
+            {
+                return null;
+            }
+            if (++_planetTradeNoRoute >= 3)
+            {
+                _planetTradeNoRoute = 0;
+                _planetTradePortSkippedUntil[port] = DateTimeOffset.UtcNow + PlanetTradePortHold;
+                HoldPlanetTradePortAcrossRestarts(port);
+                _planetTradeNotes.Add($"no safe route to port {port}; dropped it");
+                AutonomousTestActionResult ended = await EndPlanetTradeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                // Nothing was sold: try another port in minutes, not after the full interval.
+                _nextPlanetTradeAt = DateTimeOffset.UtcNow.AddMinutes(5);
+                return ended;
+            }
+            return null;
         }
         if (snapshot.Ship?.Fighters is not > 0)
         {
@@ -265,9 +644,36 @@ public sealed partial class AutonomousTestWorker
         PlanetReport report = await planets.LandOnPlanetAsync(currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
         if (report.PlanetNumber != plan.PlanetNumber)
         {
+            _planetSurvey.Remove(plan.Planet); // the survey was wrong: survey it again
             throw new InvalidOperationException($"{plan.Planet} is planet #{report.PlanetNumber}, not #{plan.PlanetNumber}");
         }
+        // PGrid rules (pgrid2, ram-pgrid-driver): never jump where the planet cannot afford the hops there and back.
+        if (report.PowerHops is { } power && gameWorldProvider is not null)
+        {
+            IReadOnlyList<int> route = await gameWorldProvider.GetRouteAsync(sector, port, cancellationToken).ConfigureAwait(false);
+            if (route.Count > 1)
+            {
+                int hops = route.Count - 1;
+                PGridMap gridMap = new(sector, power, new HashSet<int> { port }, new HashSet<int>(), new Dictionary<int, int>(),
+                    (from, to) => from == to ? 0 : hops, protectedSector => protectedSector <= 10 || protectedSector == _lastKnownStarDockSector);
+                PGridJump check = PGridPlanner.Evaluate(gridMap, port, home, new PGridSettings(FuelReserveShare: 0.15, RequireReturn: true));
+                if (check.Verdict is PGridVerdict.TooFar or PGridVerdict.Forbidden)
+                {
+                    await LeavePlanetQuietlyAsync(planets, currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
+                    _planetTradePortSkippedUntil[port] = DateTimeOffset.UtcNow + PlanetTradePortHold;
+                    HoldPlanetTradePortAcrossRestarts(port);
+                    _planetTradeNotes.Add($"{plan.Planet} stays home: PGrid check for sector {port}: {check.Why}");
+                    return await EndPlanetTradeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
         TransWarpOutcome outcome;
+        // A warp whose dialog ends unreadable may still have moved the planet (Farm 2, 2026-12-09 14:41: "stopped at an unrecognized prompt" at the port, and the
+        // planet was not where the file said): the file names the target until the outcome says the planet stayed.
+        if (!plan.Port.Sector.Equals(sector))
+        {
+            WritePlanetAway(plan.Planet, plan.PlanetNumber, port);
+        }
         try
         {
             outcome = await planets.PlanetaryTransWarpAsync(currentAgentId, port, cancellationToken).ConfigureAwait(false);
@@ -281,10 +687,13 @@ public sealed partial class AutonomousTestWorker
         {
             _planetSurvey.Remove(plan.Planet);
             _planetTradeAt = port;
+            WritePlanetAway(plan.Planet, plan.PlanetNumber, port);
+            MarkPlanetTradePortVisited(port);
             _planetTradeStage = PlanetTradeStage.AtPort;
             _planetTradeNotes.Add($"{plan.Planet} TransWarped to sector {port}");
             return AutonomousTestActionResult.StatusRefreshPending;
         }
+        WritePlanetAway(plan.Planet, plan.PlanetNumber, home); // the planet stayed where it was
         if (outcome == TransWarpOutcome.NoDrive)
         {
             _planetTradeNoDriveUntil[plan.Planet] = DateTimeOffset.UtcNow + PlanetTradeNoDriveHold;
@@ -292,6 +701,7 @@ public sealed partial class AutonomousTestWorker
         else
         {
             _planetTradePortSkippedUntil[port] = DateTimeOffset.UtcNow + PlanetTradePortHold;
+            HoldPlanetTradePortAcrossRestarts(port);
         }
         _planetTradeNotes.Add($"{plan.Planet}'s TransWarp to sector {port} gave {outcome}");
         return await EndPlanetTradeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
@@ -342,6 +752,13 @@ public sealed partial class AutonomousTestWorker
             int shortfall = product == PlanetProduct.FuelOre
                 ? Math.Max(0, plan.FuelUnits - (plan.Port.FuelOreAmount ?? 0))
                 : retrySell.GetValueOrDefault(product);
+            // User, 2026-12-08: every visit also grows the port a little (Fuel Ore it sells extends the walk, what it buys sells more
+            // after its 24 hours rest): a standing slice of units even when nothing was left unsold.
+            bool portUsesProduct = product == PlanetProduct.FuelOre ? (plan.Port.FuelOreAmount ?? 0) > 0 : plan.Sell.ContainsKey(product);
+            if (portUsesProduct)
+            {
+                shortfall = Math.Max(shortfall, product == PlanetProduct.FuelOre ? PortFuelFullUpgradeUnits : PortSlowGrowthUnits);
+            }
             if (shortfall <= 0)
             {
                 continue;
@@ -351,7 +768,7 @@ public sealed partial class AutonomousTestWorker
             credits -= spent;
             soldUpgraded |= invested && product != PlanetProduct.FuelOre;
         }
-        if (soldUpgraded)
+        if (soldUpgraded && retrySell.Count > 0)
         {
             PlanetPortTradeResult second = await planets.NegotiatePlanetTradeAsync(currentAgentId, plan.PlanetNumber, retrySell,
                 new Dictionary<PlanetProduct, int>(), cancellationToken).ConfigureAwait(false);
@@ -360,7 +777,7 @@ public sealed partial class AutonomousTestWorker
 
         ResetPlanetTradeFuel();
         _planetTradeFuelLeft = plan.FuelUnits;
-        _planetTradeStage = plan.FuelUnits > 0 ? PlanetTradeStage.BuyFuel : PlanetTradeStage.PlanetHome;
+        _planetTradeStage = plan.FuelUnits > 0 ? PlanetTradeStage.BuyFuel : PlanetTradeStage.NextPort;
         return AutonomousTestActionResult.StatusRefreshPending;
     }
 
@@ -386,21 +803,145 @@ public sealed partial class AutonomousTestWorker
         }
         if (_planetTradeFuelLeft <= 0 || _planetTradeFuelLoads >= PlanetTradeMaximumFuelLoads)
         {
-            _planetTradeStage = PlanetTradeStage.PlanetHome;
+            _planetTradeStage = PlanetTradeStage.NextPort;
             return AutonomousTestActionResult.StatusRefreshPending;
         }
-        int bought = await planets.BuyFuelOreAsync(currentAgentId, _planetTradeFuelLeft, cancellationToken).ConfigureAwait(false);
-        if (bought <= 0)
+        // A ship whose holds are already full of Fuel Ore (the CEO's 200 TransWarp holds, 2026-12-08 02:48: "0 empty cargo holds", the port sold
+        // it nothing) leaves that load on the planet first; the holds are then empty for the next purchase.
+        if (snapshot.HoldsEmpty is 0 && snapshot.FuelOre is > 0 && snapshot.FuelOre.Value >= (snapshot.HoldsTotal ?? int.MaxValue) - 20)
         {
-            _planetTradeNotes.Add($"port {port} sold the ship no Fuel Ore");
-            _planetTradeStage = PlanetTradeStage.PlanetHome;
+            _planetTradeFuelAboard = snapshot.FuelOre.Value;
+            _planetTradeNotes.Add($"the ship's holds were full of Fuel Ore ({_planetTradeFuelAboard:N0}); it goes to the planet first");
+            _planetTradeStage = PlanetTradeStage.DumpFuel;
             return AutonomousTestActionResult.StatusRefreshPending;
         }
-        _planetTradeFuelAboard = bought;
-        _planetTradeNotes.Add($"bought {bought:N0} Fuel Ore at port {port}");
-        _planetTradeStage = PlanetTradeStage.DumpFuel;
+        // User, 2026-12-09: no Gather script; "record the first loop of keystrokes into a macro, then pound the hotkey till the port is empty". The loop
+        // is the same here: buy a load at the port, land, leave it on the planet, lift off, and again, in one go without a decision cycle between
+        // loads, until the port has no more, the planet is full, or the planet's Fuel Ore need is met.
+        // The ship's TransWarp reserve fills its holds (01: 200 holds, 176 Fuel Ore, 24 empty, so every load was 24 units and the trade ended with 216 moved,
+        // 2026-12-09 11:33). The reserve above what the way home needs goes on the planet first, and comes back aboard when the loop is done.
+        int keepAboard = Math.Max(PlanetTradeKeepFuelAboard, 4 * (plan.Port.Hops + 2));
+        if (!_planetTradeParkTried && snapshot.FuelOre is { } aboardNow && aboardNow > keepAboard + 50 && (_planetTradeParkTried = true))
+        {
+            PlanetReport parkLanding = await planets.LandOnPlanetAsync(currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (parkLanding.PlanetNumber == plan.PlanetNumber)
+                {
+                    _planetTradeReserveParked = await planets.MovePlanetProductAsync(currentAgentId, PlanetProduct.FuelOre, take: false, aboardNow - keepAboard, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                await LeavePlanetQuietlyAsync(planets, currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
+            }
+            // The buy after a landing needs a fresh verified Command prompt ("Buying Fuel Ore requires a verified Command prompt", 01, 11:50): refresh first.
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        int reserveParked = _planetTradeReserveParked;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int bought = 0;
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    bought = await planets.BuyFuelOreAsync(currentAgentId, _planetTradeFuelLeft, cancellationToken).ConfigureAwait(false);
+                    break;
+                }
+                catch (InvalidOperationException exception) when (exception.Message.Contains("verified Command prompt", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (attempt >= 6)
+                    {
+                        // The loads already left on the planet stand: end the loop here, and the reserve still comes back aboard.
+                        _planetTradeNotes.Add($"no Command prompt for the next Fuel Ore purchase after {_planetTradeFuelLoads} loads ({_planetTradeFuelDelivered:N0} Fuel Ore left on {plan.Planet})");
+                        bought = 0;
+                        break;
+                    }
+                    // The prompt after a landing or a port upgrade is not verified yet (01, 11:50 and 12:21: "Buying Fuel Ore requires a verified Command prompt" ended the trade's fuel step): wait for it.
+                    await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
+                }
+            }
+            if (bought <= 0)
+            {
+                _planetTradeNotes.Add($"port {port} sold the ship no more Fuel Ore ({_planetTradeFuelDelivered:N0} left on {plan.Planet} in {_planetTradeFuelLoads} loads)");
+                break;
+            }
+            _planetTradeFuelAboard = bought;
+            PlanetReport landed = await planets.LandOnPlanetAsync(currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
+            int moved = 0;
+            try
+            {
+                if (landed.PlanetNumber != plan.PlanetNumber)
+                {
+                    throw new InvalidOperationException($"{plan.Planet} is planet #{landed.PlanetNumber}, not #{plan.PlanetNumber}");
+                }
+                moved = await planets.MovePlanetProductAsync(currentAgentId, PlanetProduct.FuelOre, take: false, bought, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                await LeavePlanetQuietlyAsync(planets, currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
+            }
+            _planetTradeFuelAboard = Math.Max(0, bought - moved);
+            _planetTradeFuelLeft = Math.Max(0, _planetTradeFuelLeft - moved);
+            _planetTradeFuelDelivered += moved;
+            _planetTradeFuelLoads++;
+            if (moved < bought)
+            {
+                _planetTradeNotes.Add($"the planet is full: {_planetTradeFuelDelivered:N0} Fuel Ore left on {plan.Planet} in {_planetTradeFuelLoads} loads");
+                break;
+            }
+            if (_planetTradeFuelLeft <= 0 || _planetTradeFuelLoads >= PlanetTradeMaximumFuelLoads)
+            {
+                _planetTradeNotes.Add($"left {_planetTradeFuelDelivered:N0} Fuel Ore on {plan.Planet} in {_planetTradeFuelLoads} loads");
+                break;
+            }
+        }
+        if (reserveParked > 0)
+        {
+            try
+            {
+                PlanetReport backLanding = await planets.LandOnPlanetAsync(currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    if (backLanding.PlanetNumber == plan.PlanetNumber)
+                    {
+                        int back = await planets.MovePlanetProductAsync(currentAgentId, PlanetProduct.FuelOre, take: true, reserveParked, cancellationToken)
+                            .ConfigureAwait(false);
+                        _planetTradeNotes.Add($"the TransWarp reserve ({back:N0} Fuel Ore) is back aboard");
+                    }
+                }
+                finally
+                {
+                    await LeavePlanetQuietlyAsync(planets, currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Could not take the TransWarp reserve back from {Planet} for agent {AgentId}.", plan.Planet, currentAgentId);
+            }
+        }
+        _planetTradeReserveParked = 0;
+        _planetTradeParkTried = false;
+        _planetTradeRescueTried = false;
+        _planetSurvey.Remove(plan.Planet);
+        _planetTradeStage = PlanetTradeStage.NextPort;
         return AutonomousTestActionResult.StatusRefreshPending;
     }
+
+    /// <summary>Fuel Ore the ship keeps aboard through a planet trade's buy-and-dump loop (the way home, 3 or so a sector).</summary>
+    private const int PlanetTradeKeepFuelAboard = 60;
+
+    private int _planetTradeReserveParked;
+
+    private bool _planetTradeParkTried;
+
+    private bool _planetTradeRescueTried;
+
+    private readonly HashSet<int> _planetSearchTried = [];
 
     /// <summary>
     /// The planet is beside the port: the ship lands on it and leaves the Fuel Ore aboard. The run goes back for another load
@@ -428,7 +969,8 @@ public sealed partial class AutonomousTestWorker
         {
             if (report.PlanetNumber != plan.PlanetNumber)
             {
-                throw new InvalidOperationException($"{plan.Planet} is planet #{report.PlanetNumber}, not #{plan.PlanetNumber}");
+                _planetSurvey.Remove(plan.Planet); // the survey was wrong: survey it again
+            throw new InvalidOperationException($"{plan.Planet} is planet #{report.PlanetNumber}, not #{plan.PlanetNumber}");
             }
             moved = await planets.MovePlanetProductAsync(currentAgentId, PlanetProduct.FuelOre, take: false, aboard, cancellationToken)
                 .ConfigureAwait(false);
@@ -446,8 +988,10 @@ public sealed partial class AutonomousTestWorker
         bool planetFull = moved < aboard;
         _planetTradeNotes.Add($"left {moved:N0} Fuel Ore on {plan.Planet} ({_planetTradeFuelDelivered:N0} of {plan.FuelUnits:N0})" +
                               (planetFull ? "; the planet is full" : string.Empty));
-        _planetTradeStage = _planetTradeFuelLeft <= 0 || planetFull || _planetTradeFuelLoads >= PlanetTradeMaximumFuelLoads
-            ? PlanetTradeStage.PlanetHome
+        // A ship that carries under 100 Fuel Ore a load (33 holds, 2026-12-08) cannot fill a planet: one load is the courtesy, not twelve.
+        int maximumLoads = PlanetTradeMaximumFuelLoads;
+        _planetTradeStage = _planetTradeFuelLeft <= 0 || planetFull || _planetTradeFuelLoads >= maximumLoads
+            ? PlanetTradeStage.NextPort
             : PlanetTradeStage.BuyFuel;
         return AutonomousTestActionResult.StatusRefreshPending;
     }
@@ -470,7 +1014,7 @@ public sealed partial class AutonomousTestWorker
         {
             return (false, 0);
         }
-        long budget = Math.Min(PortUpgradeMaximumBudget, credits - PortUpgradeReserveCredits);
+        long budget = Math.Min(product == PlanetProduct.FuelOre ? 2_000_000 : PortUpgradeMaximumBudget, credits - PortUpgradeReserveCredits);
         int units = CorpPlanetSellOff.UpgradeUnitsForUnsold(shortfall, budget, PortUnitCost[productNumber]);
         if (units <= 0)
         {
@@ -486,12 +1030,37 @@ public sealed partial class AutonomousTestWorker
         return (upgrade.UnitsInvested > 0, upgrade.UnitsInvested * (long)PortUnitCost[productNumber]);
     }
 
+    /// <summary>Cargo units (10 per upgrade unit) a visit adds to a port's capacity for a product it trades with the planet.</summary>
+    private const int PortSlowGrowthUnits = 1_000;
+
+    /// <summary>A port that sells Fuel Ore is upgraded to its maximum (the game clamps to the room left) before the planet empties it.</summary>
+    private const int PortFuelFullUpgradeUnits = 1_000_000;
+
+    private int _planetTradeGatherPort;
+
+    private DateTimeOffset _nextPlanetTradeGateNoteAt;
+
+    /// <summary>Hourly, says in the developer feedback file why the planet trade did not start (the ledger only counts reasons).</summary>
+    private void NotePlanetTradeGate(string agentId, int sector, int home, string reason)
+    {
+        if (DateTimeOffset.UtcNow < _nextPlanetTradeGateNoteAt || sector != home)
+        {
+            return;
+        }
+        _nextPlanetTradeGateNoteAt = DateTimeOffset.UtcNow.AddMinutes(30);
+        DeveloperFeedbackLog.Append(new DeveloperFeedbackEntry(DateTimeOffset.UtcNow, agentId, "diagnostic", "planet-trade-gate",
+            $"The CEO is home in sector {home} and the planet trade did not start: {reason}.", "planet trade"));
+    }
+
     private void ResetPlanetTradeFuel()
     {
         _planetTradeFuelLeft = 0;
         _planetTradeFuelAboard = 0;
         _planetTradeFuelDelivered = 0;
         _planetTradeFuelLoads = 0;
+        _planetTradeReserveParked = 0;
+        _planetTradeParkTried = false;
+        _planetTradeRescueTried = false;
     }
 
     /// <summary>The planet TransWarps home from the port, once the trade is done.</summary>
@@ -511,10 +1080,44 @@ public sealed partial class AutonomousTestWorker
             return await TravelForPlanetTradeAsync(currentAgentId, sessionState, situation, sector, here, $"sector {here}",
                 "Planet trade: the ship returns to the planet's sector.", cancellationToken).ConfigureAwait(false);
         }
-        await planets.LandOnPlanetAsync(currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await planets.LandOnPlanetAsync(currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidDataException) when (moveTargetProvider is not null && _planetSearchTried.Count < 8)
+        {
+            // The planet is not in this sector (the file named a sector it left after an unreadable warp dialog: Farm 2, 2026-12-09 14:41-15:36, looked for
+            // at 13413 every minute): look in the sectors next door, one at a time.
+            _planetSearchTried.Add(here);
+            IReadOnlyList<int> neighbours = await moveTargetProvider.GetFreshAdjacentSectorIdsAsync(here, cancellationToken).ConfigureAwait(false);
+            if (neighbours.Where(next => next > 10 && !_planetSearchTried.Contains(next)).Cast<int?>().FirstOrDefault() is { } nextSector)
+            {
+                _planetTradeAt = nextSector;
+                WritePlanetAway(plan.Planet, plan.PlanetNumber, nextSector);
+                _planetTradeNotes.Add($"{plan.Planet} is not in sector {here}; looking in {nextSector}");
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+            throw;
+        }
         TransWarpOutcome outcome;
         try
         {
+            if (_planetTradeReserveParked > 0)
+            {
+                // The ship's TransWarp reserve parked on the planet for the buy-and-dump loop goes back aboard before the planet leaves; an aborted run
+                // had left the CEO at a port with 60 Fuel Ore and "NotEnoughFuel" for every jump (2026-12-09 14:28).
+                int parked = _planetTradeReserveParked;
+                _planetTradeReserveParked = 0;
+                try
+                {
+                    int back = await planets.MovePlanetProductAsync(currentAgentId, PlanetProduct.FuelOre, take: true, parked, cancellationToken).ConfigureAwait(false);
+                    _planetTradeNotes.Add($"the TransWarp reserve ({back:N0} Fuel Ore) is back aboard");
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    logger.LogWarning(exception, "Could not take the parked reserve back from {Planet} for agent {AgentId}.", plan.Planet, currentAgentId);
+                }
+            }
             outcome = await planets.PlanetaryTransWarpAsync(currentAgentId, home, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -527,6 +1130,18 @@ public sealed partial class AutonomousTestWorker
             _planetTradeAt = home;
             _planetTradeNotes.Add($"{plan.Planet} TransWarped home");
             return await EndPlanetTradeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+        }
+        if (outcome == TransWarpOutcome.NotEnoughFuel && !_planetTradeRescueTried)
+        {
+            // The planet is out of Fuel Ore at the port (Farm 2, the depot the ships draw 200 at a time from, sat at port 22061 and every TransWarp home gave
+            // NotEnoughFuel even with 180 left on it, 2026-12-09 13:35-14:06): the ship runs the buy-and-dump loop for a real load, then the warp is tried again.
+            _planetTradeRescueTried = true;
+            _planetTradeFuelLeft = 3_000;
+            _planetTradeFuelAboard = 0;
+            _planetTradeParkTried = false;
+            _planetTradeNotes.Add($"{plan.Planet} cannot warp home on its Fuel Ore; the ship loads it from the port");
+            _planetTradeStage = PlanetTradeStage.BuyFuel;
+            return AutonomousTestActionResult.StatusRefreshPending;
         }
         _planetTradeAttempts++;
         _planetTradeNotes.Add($"the TransWarp home gave {outcome}");
@@ -560,10 +1175,22 @@ public sealed partial class AutonomousTestWorker
     private async Task<AutonomousTestActionResult> EndPlanetTradeAsync(string currentAgentId, CancellationToken cancellationToken)
     {
         string summary = $"CEO planet trade ({_planetTrade?.Why ?? "no plan"}): " + string.Join("; ", _planetTradeNotes);
-        if (summary.Length > 900)
+        if (summary.Length > 1800)
         {
-            summary = summary[..900];
+            // The end of a long walk says how it ended: keep the start and the last 700 characters.
+            summary = summary[..1000] + " ... " + summary[^700..];
         }
+        // Eight runs on 2026-12-07 ended "PlanetToPort failed" and only the journal showed it: say so where the developers read.
+        if (summary.Contains("failed", StringComparison.OrdinalIgnoreCase) || summary.Contains("gave up", StringComparison.OrdinalIgnoreCase))
+        {
+            DeveloperFeedbackLog.Append(new DeveloperFeedbackEntry(DateTimeOffset.UtcNow, currentAgentId, "diagnostic", "planet-trade-failed",
+                summary, "planet trade"));
+        }
+        if (_planetTradeAt == (_team.BaseHomeSector ?? _home?.HomeSector))
+        {
+            ClearPlanetAway();
+        }
+        _planetSearchTried.Clear();
         _planetTradeStage = PlanetTradeStage.None;
         _planetTrade = null;
         _planetTradeAt = 0;
@@ -575,6 +1202,68 @@ public sealed partial class AutonomousTestWorker
             await agentStore.AppendJournalEntryAsync(currentAgentId,
                 new AgentJournalEntry(DateTimeOffset.UtcNow, "Ceo", summary), cancellationToken).ConfigureAwait(false);
         }
+        return AutonomousTestActionResult.StatusRefreshPending;
+    }
+
+    /// <summary>
+    /// The planet's work at this port is done: the next closest port that has something to sell to the planet or buy from it takes the
+    /// planet on, in any port combination; the chain ends when no port is left, the planet lacks the Fuel Ore to warp, or it is long enough.
+    /// </summary>
+    private async Task<AutonomousTestActionResult?> PlanetTradeNextPortAsync(
+        string currentAgentId,
+        AutonomousTestSessionState sessionState,
+        GameSituationReport situation,
+        int sector,
+        int home,
+        IAutonomousPlanetOperations planets,
+        CancellationToken cancellationToken)
+    {
+        PlanetTradePlan current = _planetTrade!;
+        int at = _planetTradeAt;
+        if (sector != at)
+        {
+            return await TravelForPlanetTradeAsync(currentAgentId, sessionState, situation, sector, at, $"sector {at}",
+                "Planet trade: the ship stays with the planet to plan its next port.", cancellationToken).ConfigureAwait(false);
+        }
+        if (_planetTradeChain >= PlanetTradeMaximumChain || gameWorldProvider is null)
+        {
+            _planetTradeStage = PlanetTradeStage.PlanetHome;
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        PlanetReport report = await planets.LandOnPlanetAsync(currentAgentId, current.Planet, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (report.PlanetNumber != current.PlanetNumber)
+            {
+                throw new InvalidOperationException($"{current.Planet} is planet #{report.PlanetNumber}, not #{current.PlanetNumber}");
+            }
+        }
+        finally
+        {
+            await LeavePlanetQuietlyAsync(planets, currentAgentId, current.Planet, cancellationToken).ConfigureAwait(false);
+        }
+        IReadOnlyList<AutonomousNearbyPort> ports = await gameWorldProvider
+            .GetPortsWithinHopsAsync(at, CorpPlanetTrade.MaximumHops, cancellationToken).ConfigureAwait(false);
+        PlanetTradePlan? next = CorpPlanetTrade.Plan(
+            [(current.Planet, current.PlanetNumber, report)],
+            ports.Where(port => port.Sector != at).ToList(),
+            _planetTradeNoDriveUntil.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
+            _planetTradePortSkippedUntil.Keys.Concat(PortsRestingFromPlanetTrade()).ToHashSet(),
+            new HashSet<int>());
+        if (next is null)
+        {
+            _planetTradeNotes.Add($"the walk ends after {_planetTradeChain} port(s): no port nearby has anything left to trade with {current.Planet}");
+            _planetTradeStage = PlanetTradeStage.PlanetHome;
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        _planetTrade = next;
+        _planetTradeFrom = at;
+        _planetTradeChain++;
+        _planetTradeStartedAt = DateTimeOffset.UtcNow;
+        _planetTradeAttempts = 0;
+        ResetPlanetTradeFuel();
+        _planetTradeNotes.Add($"next port {next.Port.Sector} ({_planetTradeChain} of at most {PlanetTradeMaximumChain})");
+        _planetTradeStage = PlanetTradeStage.ShipToPort;
         return AutonomousTestActionResult.StatusRefreshPending;
     }
 

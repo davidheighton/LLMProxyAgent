@@ -75,6 +75,10 @@ public partial class MainWindow
                     isDockShopperRunning: IsStarDockShopperRunningAsync,
                     isMassColoniseRunning: IsMassColoniseRunningAsync,
                     isMassUpgradeRunning: IsMassUpgradeRunningAsync,
+                    isScriptRunning: async name =>
+                        (await ListMtcRpcScriptsAsync().ConfigureAwait(false)).Any(script =>
+                            script.Name.Contains(name, StringComparison.OrdinalIgnoreCase) ||
+                            script.Reference.Contains(name, StringComparison.OrdinalIgnoreCase)),
                     stopScriptByName: name => StopMtcRpcScriptAsync(null, name),
                     getRecentServerLines: GetRecentAgentServerLines,
                     getCurrentScriptInputPrompt: _gameAgent.GetCurrentScriptInputPrompt,

@@ -154,6 +154,21 @@ public static class CorpFleetPlanner
             spec.TransWarp ? "1" : "0", spec.OffensiveOdds.ToString(CultureInfo.InvariantCulture), spec.ExperienceRequired,
             spec.DefensiveOdds.ToString(CultureInfo.InvariantCulture), spec.Source, spec.Interdictor ? "1" : "0")));
 
+    /// <summary>
+    /// The hulls the yard scan found parked (the "parked-hulls" post): names joined by "|", or "none" when there are none.
+    /// Every member reads it back, so the CEO's fleet plan sees the same list as the member that scanned the yard.
+    /// </summary>
+    public static string FormatParkedHulls(IEnumerable<string> hulls)
+    {
+        string[] names = hulls.Select(name => name.Replace("|", "/").Trim()).Where(name => name.Length > 0).ToArray();
+        return names.Length == 0 ? "none" : string.Join("|", names);
+    }
+
+    public static IReadOnlyList<string> ParseParkedHulls(string body) =>
+        body.Trim() == "none"
+            ? []
+            : body.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
     public static IReadOnlyList<ShipSpec> ParseSpecPost(string body)
     {
         var specs = new List<ShipSpec>();
@@ -186,6 +201,9 @@ public static class CorpFleetPlanner
         specs.Where(spec => shipType.Contains(spec.Name, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(spec => spec.Name.Length)
             .FirstOrDefault();
+
+    private static bool FlownHullUnknown(FleetMember member, IReadOnlyList<ShipSpec> specs) =>
+        !string.IsNullOrWhiteSpace(member.ShipType) && !IsPod(member.ShipType) && SpecFor(member.ShipType, specs) is null;
 
     public static bool IsCapturedTradeHull(string shipType) =>
         CapturedTradeHulls.Any(hull => shipType.Contains(hull, StringComparison.OrdinalIgnoreCase));
@@ -297,7 +315,11 @@ public static class CorpFleetPlanner
         bool colonizingNeeded,
         string? capturePilot,
         long corpFunds,
-        IReadOnlyCollection<string>? parkedHulls = null)
+        IReadOnlyCollection<string>? parkedHulls = null,
+        IReadOnlyCollection<string>? outOfStock = null,
+        bool earnerMode = false,
+        IReadOnlyCollection<string>? driveRefused = null,
+        string? currentDefender = null)
     {
         var plan = new Dictionary<string, FleetAssignment>(StringComparer.OrdinalIgnoreCase);
         // Hulls the corp already owns, unmanned: boarding one costs nothing, so the warship budget does not apply to it.
@@ -310,7 +332,7 @@ public static class CorpFleetPlanner
         double baseline = specs.FirstOrDefault(spec => spec.Name.Contains("Enterprise", StringComparison.OrdinalIgnoreCase))?.CombatScore ?? 0;
         ShipSpec? Upgrade(FleetMember member)
         {
-            if (!researchComplete || IsCapturedTradeHull(member.ShipType))
+            if (!researchComplete || IsCapturedTradeHull(member.ShipType) || FlownHullUnknown(member, specs))
             {
                 return null;
             }
@@ -375,7 +397,12 @@ public static class CorpFleetPlanner
             .OrderByDescending(pair => pair.ship.CombatScore)
             .ThenByDescending(pair => pair.member.Experience)
             .FirstOrDefault();
-        var chosen = incumbent.member is not null && strongest.ship.CombatScore < incumbent.ship.CombatScore * WarshipUpgradeFactor
+        // The member holding the defender role now keeps it unless another's warship is clearly stronger: the plan's inputs (the parked hulls) change as members
+        // board them, and the role flipped between 02 and 03 every half hour, each swap sending both to change hulls (2026-12-09 07:27-08:08).
+        var held = currentDefender is null ? default : candidates.FirstOrDefault(pair => string.Equals(pair.member.Id, currentDefender, StringComparison.OrdinalIgnoreCase));
+        var chosen = held.member is not null && strongest.ship.CombatScore < held.ship.CombatScore * WarshipUpgradeFactor
+            ? held
+            : incumbent.member is not null && strongest.ship.CombatScore < incumbent.ship.CombatScore * WarshipUpgradeFactor
             ? incumbent
             : strongest;
         if (chosen is { member: { } defender, ship: { } warship })
@@ -401,11 +428,37 @@ public static class CorpFleetPlanner
             pilot = members.Where(member => !plan.ContainsKey(member.Id)).OrderByDescending(member => member.Experience).FirstOrDefault();
             handedOn = pilot is not null;
         }
-        if (pilot is not null)
+        // Earner mode (user, 2026-12-06): no capture role is assigned; the pilot falls through to the earners below.
+        if (pilot is not null && !earnerMode)
         {
-            // The pilot keeps the interdictor it already flies; the Soyuz is the default when it flies none.
+            // The pilot keeps the interdictor it already flies; the Soyuz is the default when it flies none. An interdictor
+            // without a TransWarp drive (a captured Keldon) is kept only while the corp cannot pay for a Soyuz: the Soyuz can
+            // TransWarp to a strike, the Keldon cannot (user, 2026-12-06: the pilot looped between ships, never choosing).
+            bool flownInterdictor = IsInterdictorHull(pilot.ShipType, specs);
+            bool noTransWarp = SpecFor(pilot.ShipType, specs) is { TransWarp: false };
+            // A Soyuz StarDock has run out of is not ordered (user, 2026-12-06: the CEO ordered one with none in stock).
+            bool soyuzInStock = outOfStock is null ||
+                                !outOfStock.Any(hull => CaptureOnlyHulls[0].Contains(hull, StringComparison.OrdinalIgnoreCase) ||
+                                                        hull.Contains(CaptureOnlyHulls[0], StringComparison.OrdinalIgnoreCase));
+            // A Soyuz the Emporium refused a drive for walks like the Keldon without one, and only the Soyuz costs more: it is no
+            // upgrade (user, 2026-12-07: 05 flew a driveless Soyuz while a Keldon with a drive sat parked).
+            bool soyuzRefused = driveRefused?.Any(hull => hull.Contains(CaptureOnlyHulls[0], StringComparison.OrdinalIgnoreCase) ||
+                                                          CaptureOnlyHulls[0].Contains(hull, StringComparison.OrdinalIgnoreCase)) == true;
+            bool soyuzAffordable = soyuzInStock && !soyuzRefused && SpecFor(CaptureOnlyHulls[0], specs) is { Buyable: true } soyuzSpec &&
+                                   corpFunds >= soyuzSpec.Cost * 2;
+            bool flyingSoyuz = pilot.ShipType.Contains("Soyuz", StringComparison.OrdinalIgnoreCase);
+            string? altInterdictor = soyuzRefused
+                ? parkedFree.FirstOrDefault(hull => IsInterdictorHull(hull, specs) &&
+                                                    !hull.Contains("Soyuz", StringComparison.OrdinalIgnoreCase))
+                : null;
+            // With no interdictor flown and no Soyuz to buy, a parked interdictor hull (the Keldon) is the capture ship.
+            string? parkedInterdictor = flownInterdictor || (soyuzInStock && !soyuzRefused)
+                ? altInterdictor
+                : parkedFree.FirstOrDefault(hull => IsInterdictorHull(hull, specs));
             plan[pilot.Id] = new FleetAssignment(RoleCapturer,
-                IsInterdictorHull(pilot.ShipType, specs) ? pilot.ShipType : CaptureOnlyHulls[0],
+                flownInterdictor && !(noTransWarp && soyuzAffordable) && !(flyingSoyuz && altInterdictor is not null)
+                    ? pilot.ShipType
+                    : parkedInterdictor ?? CaptureOnlyHulls[0],
                 handedOn
                     ? "capture pilot: takes over the corp's Soyuz from the new defender; interdictor ON, capture-sized attacks on aliens outside FedSpace"
                     : "capture pilot: interdictor ON, capture-sized attacks on aliens outside FedSpace");
@@ -429,7 +482,9 @@ public static class CorpFleetPlanner
             // that cannot defend its cargo is replaced even by one with fewer holds.
             bool currentUnarmed = current is not null && current.MaxFighters < TradeHullMinimumFighters &&
                                   hull is { MaxFighters: >= TradeHullMinimumFighters };
-            string? order = hull is not null && (hull.MaxHolds >= currentHolds || currentUnarmed) ? hull.Name : null;
+            // A hull flown that the catalog has no sheet for is an alien or captured hull whose stats are not in hand (right after a restart, or
+            // with the hangar out of reach): never order a purchase over it (user, 2026-12-08: the CEO recommended Nebulas to members already in better alien hulls).
+            string? order = hull is not null && (hull.MaxHolds >= currentHolds || currentUnarmed) && !FlownHullUnknown(member, specs) ? hull.Name : null;
             bool flying = order is not null && member.ShipType.Contains(order, StringComparison.OrdinalIgnoreCase);
             plan[member.Id] = new FleetAssignment(RoleEarner, order,
                 order is null ? "earner: World Trade"

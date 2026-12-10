@@ -81,6 +81,25 @@ public sealed class CorpHangarHullTests
     }
 
     [Fact]
+    public void TheParkedHullsPostRoundTripsForEveryMember()
+    {
+        // The scanning member posts the list; every member (the CEO included) reads it back as its ParkedHulls.
+        string body = CorpFleetPlanner.FormatParkedHulls(["D'Kora Marauder", "Keldon Warship", "Bad|Name ", ""]);
+
+        Assert.Equal("D'Kora Marauder|Keldon Warship|Bad/Name", body);
+        Assert.Equal(["D'Kora Marauder", "Keldon Warship", "Bad/Name"], CorpFleetPlanner.ParseParkedHulls(body));
+    }
+
+    [Fact]
+    public void AnEmptyParkedHullsPostClearsTheList()
+    {
+        string body = CorpFleetPlanner.FormatParkedHulls([]);
+
+        Assert.Equal("none", body);
+        Assert.Empty(CorpFleetPlanner.ParseParkedHulls(body));
+    }
+
+    [Fact]
     public void NothingParkedMeansNoPick()
     {
         Assert.Null(CorpFleetPlanner.BestHangarHull(CorpFleetPlanner.RoleEarner, Specs, []));

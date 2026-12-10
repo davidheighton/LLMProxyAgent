@@ -35,6 +35,14 @@ public static class CorpStrike
     public static bool SoloHuntAffordable(int alienFighters, double lossPerKill, long? budget) =>
         budget is { } allowed && alienFighters > 0 && SoloHuntCost(alienFighters, lossPerKill) <= allowed;
 
+    /// <summary>
+    /// Interdictor tactic 4: the capture pilot's hull holds at least twice the alien's fighters, and the expected losses at the
+    /// hull's own rate leave the defender's reserve intact. Such a fight needs no defender and no solo-hunt budget.
+    /// </summary>
+    public static bool SoloCaptureByStrength(int ourFighters, int alienFighters, double lossPerKill) =>
+        alienFighters > 0 && lossPerKill > 0 && ourFighters >= alienFighters * 2L &&
+        alienFighters * lossPerKill <= ourFighters - DefenderReserve;
+
     /// <summary>The smallest alien fleet worth a two-ship strike; anything smaller the capture pilot fights alone.</summary>
     public const int MinimumTargetFighters = 30_000;
 

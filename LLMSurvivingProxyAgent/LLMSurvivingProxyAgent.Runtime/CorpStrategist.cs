@@ -28,7 +28,7 @@ public static class CorpStrategist
         new(huntBudgetShare, Colonizing: true, treasuryReserve);
 
     public static readonly IReadOnlySet<string> Priorities =
-        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "economy", "defense", "expansion", "capture", "colonize" };
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "economy", "defense", "expansion", "capture", "colonize", "outfit" };
 
     /// <summary>
     /// The answer made safe: knobs clamped to their bounds (an invalid value keeps the current one), lessons and the
@@ -53,7 +53,7 @@ public static class CorpStrategist
         string? message = raw.CorpMessage is { } said && Plain(said) is { Length: > 0 } plain
             ? plain.Length <= MaximumMessageLength ? plain : plain[..MaximumMessageLength]
             : null;
-        string[] roles = [CorpFleetPlanner.RoleOps, CorpFleetPlanner.RoleEarner, CorpFleetPlanner.RoleColonizer,
+        string[] roles = ["keep", CorpFleetPlanner.RoleOps, CorpFleetPlanner.RoleEarner, CorpFleetPlanner.RoleColonizer,
             CorpFleetPlanner.RoleDefender, CorpFleetPlanner.RoleCapturer];
         CorpRoleRecommendation[] recommendations = raw.RoleRecommendations
             .Where(item => memberSet.Contains(item.Member) && roles.Contains(item.Role, StringComparer.OrdinalIgnoreCase))
@@ -68,7 +68,20 @@ public static class CorpStrategist
             Settings = new CorpStrategySettings(share, raw.Settings.Colonizing, reserve),
             Lessons = lessons,
             CorpMessage = message,
-            RoleRecommendations = recommendations
+            RoleRecommendations = recommendations,
+            TunableAdjustments = raw.TunableAdjustments
+                .Where(item => PolicyRegistry.Tunable(item.Tunable) is { Adjustable: true } && double.IsFinite(item.Value))
+                .Select(item => item with { Why = Plain(item.Why) is { Length: > 200 } why ? why[..200] : Plain(item.Why) })
+                .DistinctBy(item => item.Tunable, StringComparer.OrdinalIgnoreCase)
+                .Take(4)
+                .ToArray(),
+            RuleAdjustments = raw.RuleAdjustments
+                .Where(item => PolicyRegistry.Rule(item.Rule) is { Class: RuleClass.Work } &&
+                               Enum.TryParse<RuleLevel>(item.Level, ignoreCase: true, out _))
+                .Select(item => item with { Why = Plain(item.Why) is { Length: > 200 } why ? why[..200] : Plain(item.Why) })
+                .DistinctBy(item => item.Rule, StringComparer.OrdinalIgnoreCase)
+                .Take(6)
+                .ToArray()
         };
     }
 

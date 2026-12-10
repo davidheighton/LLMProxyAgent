@@ -339,6 +339,19 @@ public partial class MainWindow
                             scriptsDirectory);
                     }
 
+                    if (scriptReference.EndsWith("trading-cashing/port-fuel-to-planet-agent.ts", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string gatherDirectory = GetConfiguredScriptsDirectoryValue();
+                        string gatherPath = string.IsNullOrWhiteSpace(gatherDirectory)
+                            ? string.Empty
+                            : Path.GetFullPath(Path.Combine(Path.GetFullPath(gatherDirectory), scriptReference.Replace('/', Path.DirectorySeparatorChar)));
+                        if (gatherPath.Length == 0 || !File.Exists(gatherPath))
+                        {
+                            return Task.FromResult(MtcRpcActionResult.Fail($"The port-fuel gather script was not found ('{gatherPath}')."));
+                        }
+                        scriptReference = gatherPath;
+                    }
+
                     if (isMassColoniseScript)
                     {
                         string scriptsDirectory = GetConfiguredScriptsDirectoryValue();

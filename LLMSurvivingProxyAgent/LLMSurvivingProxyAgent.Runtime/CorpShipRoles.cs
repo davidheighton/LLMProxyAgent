@@ -17,7 +17,7 @@ public static class CorpShipRoles
     public sealed record RoleScores(double Trade, double Fight, double Planetary);
 
     public static RoleScores Score(ShipSpec spec) => new(
-        Trade: spec.MaxHolds * (spec.TransWarp ? TransWarpBonus : 1.0),
+        Trade: spec.MaxHolds * (spec.TransWarp ? TransWarpBonus : 1.0) / Math.Max(1, spec.TurnsPerWarp),
         Fight: spec.CombatScore,
         Planetary: spec.TransWarp ? spec.MaxHolds * TransWarpBonus : 0);
 
