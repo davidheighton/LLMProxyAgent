@@ -473,6 +473,39 @@ public sealed class EpisodeHarnessTests
     }
 
     [Fact]
+    public async Task CallHomeIsPostedAndTheDockedMembersAreReadBack()
+    {
+        using var database = new TemporaryDatabase();
+        var teamStore = new LLMSurvivingProxyAgent.Agent.SqliteAgentTeamStore(database.ConnectionString);
+        await teamStore.InitializeAsync();
+
+        long callId = await CorpOperations.CallHomeAsync(teamStore, "corp-x");
+        await teamStore.PostMessageAsync("corp-x", "learner-02", null, "docked", "3200");
+        await teamStore.PostMessageAsync("corp-x", "learner-03", null, "threat", "1234|5|10 fighters");
+
+        IReadOnlyDictionary<string, string> docked = await CorpOperations.DockedAsync(teamStore, "corp-x", callId);
+        KeyValuePair<string, string> only = Assert.Single(docked);
+        Assert.Equal(("learner-02", "3200"), (only.Key, only.Value));
+        Assert.Empty(await CorpOperations.DockedAsync(teamStore, "corp-x", callId + 5));
+        AgentTeamMessage call = (await teamStore.GetMessagesAsync("corp-x", 0)).First();
+        Assert.Equal(("operator", "callhome"), (call.FromAgentId, call.Kind));
+    }
+
+    [Fact]
+    public void CallHomeStartsOnALivePostAndEndsOnALaterResume()
+    {
+        DateTimeOffset started = DateTimeOffset.UtcNow;
+        DateTimeOffset call = started.AddMinutes(1);
+        DateTimeOffset since = AutonomousTestWorker.ApplyCallHomePost(DateTimeOffset.MinValue, "callhome", call, started);
+        Assert.Equal(call, since);
+        Assert.Equal(since, AutonomousTestWorker.ApplyCallHomePost(since, "resume", call.AddSeconds(-5), started)); // an older resume changes nothing
+        Assert.Equal(DateTimeOffset.MinValue, AutonomousTestWorker.ApplyCallHomePost(since, "resume", call.AddMinutes(10), started));
+        // History replayed at start-up (a call home from before this worker started) is ignored, so a restart after a shutdown plays on.
+        Assert.Equal(DateTimeOffset.MinValue, AutonomousTestWorker.ApplyCallHomePost(DateTimeOffset.MinValue, "callhome", started.AddHours(-1), started));
+        Assert.Equal(since, AutonomousTestWorker.ApplyCallHomePost(since, "threat", call.AddMinutes(1), started));
+    }
+
+    [Fact]
     public async Task CorpStatusJoinsEachMemberWithItsLiveTeamStatus()
     {
         using var database = new TemporaryDatabase();

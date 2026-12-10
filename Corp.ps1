@@ -34,7 +34,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("menu", "start", "stop", "restart", "status", "logs", "hold", "brains", "list")]
+    [ValidateSet("menu", "start", "stop", "restart", "status", "logs", "hold", "callhome", "shutdown", "resume", "brains", "list")]
     [string] $Action = "menu",
     [string] $Corp,
     [string[]] $Members,
@@ -56,6 +56,8 @@ param(
     [int] $HoldMinutes = 0,
     # stop: seconds to wait after posting the hold before closing MTC. Default: the corp's holdSeconds.
     [int] $HoldSeconds = -1,
+    # callhome/shutdown: minutes to wait for the members to dock at home before giving up.
+    [int] $HomeMinutes = 25,
     # logs: lines to show; -Follow keeps streaming.
     [int] $Tail = 40,
     [switch] $Follow,
@@ -613,6 +615,45 @@ function Send-Hold($CorpConfig) {
     } | Out-Null
 }
 
+function Send-CallHome($CorpConfig, [switch] $Quiet) {
+    Write-Step "Call home"
+    $all = Get-MemberStatus $CorpConfig
+    $selected = Select-Members $all
+    $ids = @($selected | ForEach-Object { $_.AgentId })
+    $running = @(Get-MtcProcesses | Where-Object { $ids -contains $_.AgentId } | ForEach-Object { $_.AgentId } | Sort-Object -Unique)
+    if ($running.Count -eq 0) { Write-Ok "No selected member is running; nothing to call home."; return $true }
+    if ($DryRun) { Write-Note "[dry run] would call $($running -join ', ') home and wait up to $HomeMinutes min for them to dock."; return $true }
+    $post = Invoke-Harness @("corp-callhome", "--team-id", $CorpConfig.TeamId)
+    if ($post.ExitCode -ne 0) { throw "corp-callhome failed." }
+    $callId = [long](($post.Output -join " ") -replace '.*#(\d+).*', '$1')
+    Write-Note "Each member finishes the job in hand (a planet trade can take an hour), stops World Trade, flies home and docks."
+    $deadline = (Get-Date).AddMinutes($HomeMinutes)
+    $docked = @{}
+    while ((Get-Date) -lt $deadline) {
+        $result = Invoke-Harness @("corp-docked", "--team-id", $CorpConfig.TeamId, "--after", "$callId") -Quiet
+        foreach ($line in $result.Output) { if ($line -match '^(?<a>[^|]+)\|(?<s>.*)$') { $docked[$Matches.a] = $Matches.s } }
+        $waiting = @($running | Where-Object { -not $docked.ContainsKey($_) })
+        Write-Progress -Activity "Calling members home" -Status "$($docked.Count) of $($running.Count) docked" -PercentComplete (100 * $docked.Count / $running.Count)
+        if ($waiting.Count -eq 0) { break }
+        Start-Sleep -Seconds 10
+    }
+    Write-Progress -Activity "Calling members home" -Completed
+    foreach ($id in $running) {
+        if ($docked.ContainsKey($id)) { Write-Ok "$id docked at sector $($docked[$id])." } else { Write-Warn "$id has not docked yet." }
+    }
+    $waiting = @($running | Where-Object { -not $docked.ContainsKey($_) })
+    if ($waiting.Count -gt 0) { Write-Warn "Not everyone is home after $HomeMinutes min: $($waiting -join ', '). Run again with a longer -HomeMinutes, or check status." }
+    return ($waiting.Count -eq 0)
+}
+
+function Send-Resume($CorpConfig) {
+    Write-Step "Resume"
+    Invoke-Change "post a resume to $($CorpConfig.TeamId)" {
+        $post = Invoke-Harness @("corp-resume", "--team-id", $CorpConfig.TeamId)
+        if ($post.ExitCode -ne 0) { throw "corp-resume failed." }
+    } | Out-Null
+}
+
 function Show-Status($CorpConfig) {
     Write-Host "Corp $($CorpConfig.Name): $($CorpConfig.Description)" -ForegroundColor White
     Write-Note "Batch $($CorpConfig.Batch), team $($CorpConfig.TeamId)"
@@ -687,6 +728,9 @@ function Show-Menu($CorpConfig) {
         Write-Host "  7  Follow the activity log"
         Write-Host "  8  Post a maintenance hold"
         Write-Host "  9  Check / start the brains"
+        Write-Host "  C  Call everyone home (and wait until they dock)"
+        Write-Host "  S  Shut down: call home, then close MTC"
+        Write-Host "  R  Resume play after a call home"
         Write-Host "  Q  Quit"
         $choice = (Read-Host "Choose").Trim().ToUpperInvariant()
         try {
@@ -700,6 +744,9 @@ function Show-Menu($CorpConfig) {
                 "7" { $script:Members = $null; $script:Follow = $true; Show-Logs $CorpConfig }
                 "8" { Send-Hold $CorpConfig }
                 "9" { $null = Confirm-Brains $CorpConfig }
+                "C" { $null = Send-CallHome $CorpConfig }
+                "S" { if (Send-CallHome $CorpConfig) { $script:NoHold = [switch]::new($true); Stop-Corp $CorpConfig } else { Write-Fail "Not everyone is home: the corp stays up." } }
+                "R" { Send-Resume $CorpConfig }
                 "Q" { return }
                 default { Write-Warn "Unknown choice '$choice'." }
             }
@@ -722,6 +769,13 @@ try {
         "status" { Show-Status $corpConfig }
         "logs" { Show-Logs $corpConfig }
         "hold" { Send-Hold $corpConfig }
+        "callhome" { if (-not (Send-CallHome $corpConfig)) { exit 1 } }
+        "resume" { Send-Resume $corpConfig }
+        "shutdown" {
+            if (-not (Send-CallHome $corpConfig)) { Write-Fail "Not everyone is home: the corp stays up so no ship is left in space."; exit 1 }
+            $script:NoHold = [switch]::new($true)
+            Stop-Corp $corpConfig
+        }
         "brains" { if (-not (Confirm-Brains $corpConfig)) { exit 1 } }
     }
 } catch {

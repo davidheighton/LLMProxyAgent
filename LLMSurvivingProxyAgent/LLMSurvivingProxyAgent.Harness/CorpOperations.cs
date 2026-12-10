@@ -122,6 +122,27 @@ public static class CorpOperations
         return teamStore.PostMessageAsync(teamId, OperatorId, null, "maintenance", minutes.ToString(System.Globalization.CultureInfo.InvariantCulture), cancellationToken);
     }
 
+    /// <summary>Calls every member home: each finishes its job, stops World Trade, flies home and posts "docked" (AutonomousTestWorker.TryCallHomeAsync).</summary>
+    public static Task<long> CallHomeAsync(IAgentTeamStore teamStore, string teamId, CancellationToken cancellationToken = default) =>
+        teamStore.PostMessageAsync(teamId, OperatorId, null, "callhome", "now", cancellationToken);
+
+    /// <summary>Ends a call home: members go back to work.</summary>
+    public static Task<long> ResumeAsync(IAgentTeamStore teamStore, string teamId, CancellationToken cancellationToken = default) =>
+        teamStore.PostMessageAsync(teamId, OperatorId, null, "resume", "now", cancellationToken);
+
+    /// <summary>The members that posted "docked" after the given message (the call home's id), with the sector they docked in.</summary>
+    public static async Task<IReadOnlyDictionary<string, string>> DockedAsync(
+        IAgentTeamStore teamStore, string teamId, long afterMessageId, CancellationToken cancellationToken = default)
+    {
+        IReadOnlyList<AgentTeamMessage> posts = await teamStore.GetMessagesAsync(teamId, afterMessageId, cancellationToken).ConfigureAwait(false);
+        var docked = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (AgentTeamMessage post in posts.Where(post => post.Kind == "docked"))
+        {
+            docked[post.FromAgentId] = post.Body;
+        }
+        return docked;
+    }
+
     /// <summary>Each selected member's harness episode, trajectory status and latest live team status.</summary>
     public static async Task<IReadOnlyList<CorpMemberReport>> GetStatusAsync(
         ITrajectoryStore trajectoryStore,

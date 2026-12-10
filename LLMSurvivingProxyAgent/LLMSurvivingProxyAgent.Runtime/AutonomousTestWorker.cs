@@ -10745,6 +10745,10 @@ public sealed partial class AutonomousTestWorker(
                     // so no ship is mid-jump when the session drops.
                     _maintenanceHoldUntil = MaintenanceHoldEnds(_maintenanceHoldUntil, message.Body, message.SentAt);
                     break;
+                case "callhome":
+                case "resume":
+                    _callHomeSince = ApplyCallHomePost(_callHomeSince, message.Kind, message.SentAt, _workerStartedAt);
+                    break;
                 case "avoid":
                     // A corp mate retreated from (or was mined in) this sector: everyone routes around it.
                     // The ledger keeps why and when; an avoid whose lifetime ran out before this post was read (replayed
@@ -19281,6 +19285,10 @@ public sealed partial class AutonomousTestWorker(
             return AutonomousTestActionResult.WaitingForFreshPrompt;
         }
 
+        if (await TryCallHomeAsync(currentAgentId, sessionState, situation, cancellationToken).ConfigureAwait(false) is { } calledHome)
+        {
+            return calledHome;
+        }
         if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
         {
             if (await gameScriptRunner.IsWorldTradeModeRunningAsync(

@@ -52,6 +52,9 @@ harness is still running from.
 | `restart` | `stop`, then `start`. |
 | `status` | Brain health, harness processes for the batch, a member table (harness state, episode status, segments, age of last live update, sector, turns, credits, current goal or end reason), and each member's MTC process, build folder and last activity line. |
 | `logs` | The last `-Tail` activity lines for the members. `-Follow` keeps streaming. |
+| `callhome` | Posts a call home to the corp and waits (up to `-HomeMinutes`, default 25) until every running member has docked at its home. Each member finishes the job in hand (a planet trade, a tow, a swap), stops World Trade, flies home and posts `docked`. Members stay docked until `resume`, a close, or a restart; a restarted corp ignores a call home posted before it started. |
+| `shutdown` | `callhome`, then closes MTC (no maintenance hold needed, the members are home). If anyone has not docked in time, the corp stays up and the script says who is missing, so no ship is left in space. |
+| `resume` | Ends a call home without a restart: members go back to work. |
 | `hold` | Posts a maintenance hold only: for `holdMinutes`, no member starts a hunt, patrol or strike call. |
 | `brains` | Checks the corp's brains and starts them if they're down. |
 | `list` | The corps in `corps.json`; `*` marks the default. |

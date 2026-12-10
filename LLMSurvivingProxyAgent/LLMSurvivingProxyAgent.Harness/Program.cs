@@ -42,6 +42,13 @@ internal static class HarnessCli
           corp-hold   --team-id <team> [--minutes 3]
                                       Post a maintenance hold: for that long (1-30 minutes) no member starts a hunt,
                                       patrol or strike call, so none is mid-jump when MTC is closed.
+          corp-callhome --team-id <team>
+                                      Call every member home: each finishes its job, stops World Trade, flies home and
+                                      posts 'docked'. Prints the message id for corp-docked.
+          corp-docked --team-id <team> --after <id>
+                                      The members that have docked since that call, one 'agent|sector' per line.
+          corp-resume --team-id <team>
+                                      End a call home: members go back to work.
           report  --batch <id>        Rebuild the batch report.
           cleanup [--batch <id>]      Remove finished learners' registry entries and profiles (logs are archived).
           bench   --brain pilot|strategic --models <spec>,<spec>,... [--samples 40] [--agent <id>]
@@ -102,6 +109,9 @@ internal static class HarnessCli
                 "corp-status" => await CorpStatusAsync(options, dataDirectory, harnessStore, trajectoryStore, cancellation.Token),
                 "corp-reset" => await CorpResetAsync(options, harnessStore, trajectoryStore, cancellation.Token),
                 "corp-hold" => await CorpHoldAsync(options, dataDirectory, cancellation.Token),
+                "corp-callhome" => await CorpCallHomeAsync(options, dataDirectory, resume: false, cancellation.Token),
+                "corp-resume" => await CorpCallHomeAsync(options, dataDirectory, resume: true, cancellation.Token),
+                "corp-docked" => await CorpDockedAsync(options, dataDirectory, cancellation.Token),
                 "report" => await ReportAsync(options, reportDirectory, harnessStore, trajectoryStore, cancellation.Token),
                 "cleanup" => await CleanupAsync(options, dataDirectory, harnessStore, cancellation.Token),
                 "bench" => await BenchAsync(options, connectionString, reportDirectory, cancellation.Token),
@@ -414,6 +424,38 @@ internal static class HarnessCli
         long messageId = await CorpOperations.HoldAsync(teamStore, teamId, minutes, cancellationToken);
         Console.WriteLine(
             $"Posted maintenance hold #{messageId} to {teamId}: no new hunts, patrols or strike calls for {minutes} minute(s).");
+        return 0;
+    }
+
+    private static async Task<int> CorpCallHomeAsync(
+        Dictionary<string, string> options,
+        string dataDirectory,
+        bool resume,
+        CancellationToken cancellationToken)
+    {
+        string teamId = Require(options, "team-id");
+        SqliteAgentTeamStore teamStore = CreateTeamStore(dataDirectory);
+        await teamStore.InitializeAsync(cancellationToken);
+        long messageId = resume
+            ? await CorpOperations.ResumeAsync(teamStore, teamId, cancellationToken)
+            : await CorpOperations.CallHomeAsync(teamStore, teamId, cancellationToken);
+        Console.WriteLine(resume ? $"Posted resume #{messageId} to {teamId}." : $"Posted call home #{messageId} to {teamId}.");
+        return 0;
+    }
+
+    private static async Task<int> CorpDockedAsync(
+        Dictionary<string, string> options,
+        string dataDirectory,
+        CancellationToken cancellationToken)
+    {
+        string teamId = Require(options, "team-id");
+        long after = ParseInt(options, "after", 0, minimum: 0);
+        SqliteAgentTeamStore teamStore = CreateTeamStore(dataDirectory);
+        await teamStore.InitializeAsync(cancellationToken);
+        foreach ((string agent, string sector) in await CorpOperations.DockedAsync(teamStore, teamId, after, cancellationToken))
+        {
+            Console.WriteLine($"{agent}|{sector}");
+        }
         return 0;
     }
 
