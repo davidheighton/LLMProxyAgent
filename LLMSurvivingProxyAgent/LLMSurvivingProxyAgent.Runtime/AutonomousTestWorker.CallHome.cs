@@ -13,6 +13,7 @@ public sealed partial class AutonomousTestWorker
     private DateTimeOffset _callHomeSince = DateTimeOffset.MinValue;
     private DateTimeOffset _callHomeDockedFor = DateTimeOffset.MinValue;
     private DateTimeOffset _nextCallHomePeekAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextCallHomeLookAt = DateTimeOffset.MinValue;
 
     /// <summary>
     /// The call-home time after a corp post: a live "callhome" starts it, a later live "resume" ends it. Posts from before this
@@ -89,6 +90,18 @@ public sealed partial class AutonomousTestWorker
 
         int? here = LatestPromptSector(situation) ?? situation.Snapshot?.CurrentSector;
         int? home = _team.HomeSector ?? _home?.HomeSector;
+        if (here is null || home is null)
+        {
+            // Never dock on a guess (first live call home, 2026-12-10 04:42: members with no known sector posted "docked" at sector "?" while
+            // still in World Trade): ask the game where the ship is, and wait for the answer.
+            if (DateTimeOffset.UtcNow >= _nextCallHomeLookAt && IsCommandPromptEligible(situation))
+            {
+                _nextCallHomeLookAt = DateTimeOffset.UtcNow.AddSeconds(15);
+                await commandSender.SendAsync(currentAgentId, new GameCommandRequest(GameCommand.DisplayCurrentSector), cancellationToken).ConfigureAwait(false);
+            }
+            statusStore?.SetActivity(currentAgentId, "Called home: finding out where the ship is", situation);
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
         if (here is { } origin && home is { } target && origin != target)
         {
             if (sessionState.Travel is not null)
@@ -107,10 +120,10 @@ public sealed partial class AutonomousTestWorker
         if (_callHomeDockedFor != _callHomeSince && teamStore is not null && !string.IsNullOrWhiteSpace(teamId))
         {
             _callHomeDockedFor = _callHomeSince;
-            await teamStore.PostMessageAsync(teamId, currentAgentId, null, "docked", (here?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "?"),
+            await teamStore.PostMessageAsync(teamId, currentAgentId, null, "docked", here.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 cancellationToken).ConfigureAwait(false);
         }
-        statusStore?.SetActivity(currentAgentId, $"Docked at home (sector {here?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "?"}): safe to close", situation);
+        statusStore?.SetActivity(currentAgentId, $"Docked at home (sector {here.Value}): safe to close", situation);
         return AutonomousTestActionResult.ScriptModeRunning;
     }
 }
