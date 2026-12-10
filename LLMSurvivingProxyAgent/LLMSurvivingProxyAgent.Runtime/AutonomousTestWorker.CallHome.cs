@@ -102,7 +102,7 @@ public sealed partial class AutonomousTestWorker
             if (DateTimeOffset.UtcNow >= _nextCallHomeLookAt && IsCommandPromptEligible(situation))
             {
                 _nextCallHomeLookAt = DateTimeOffset.UtcNow.AddSeconds(15);
-                await commandSender.SendAsync(currentAgentId, new GameCommandRequest(GameCommand.DisplayCurrentSector), cancellationToken).ConfigureAwait(false);
+                await commandSender.SendAsync(currentAgentId, new GameCommandRequest(GameCommand.RequestShipInformation), cancellationToken).ConfigureAwait(false);
             }
             statusStore?.SetActivity(currentAgentId, here is null ? "Called home: finding out where the ship is" : "Called home: finding out where home is", situation);
             return AutonomousTestActionResult.StatusRefreshPending;
