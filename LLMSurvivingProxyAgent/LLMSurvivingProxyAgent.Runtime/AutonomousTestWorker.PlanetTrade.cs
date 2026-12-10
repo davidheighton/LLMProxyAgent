@@ -972,6 +972,30 @@ public sealed partial class AutonomousTestWorker
     private bool _planetTradeRescueTried;
 
     private readonly HashSet<int> _planetSearchTried = [];
+    private bool _planetLocateTried;
+
+    /// <summary>The sector on the corporate planet list's line for the planet (any number on it that is neither the planet's number nor part of its name).</summary>
+    public static int? ParsePlanetSector(IEnumerable<string> lines, string planet, int planetNumber)
+    {
+        foreach (string line in lines)
+        {
+            int at = line.IndexOf(planet, StringComparison.OrdinalIgnoreCase);
+            if (at < 0)
+            {
+                continue;
+            }
+            string rest = line.Remove(at, planet.Length);
+            foreach (System.Text.RegularExpressions.Match number in System.Text.RegularExpressions.Regex.Matches(rest, @"(?<![\d,])\d{1,5}(?![\d,])"))
+            {
+                int value = int.Parse(number.Value, System.Globalization.CultureInfo.InvariantCulture);
+                if (value != planetNumber && value is > 10 and <= 30000)
+                {
+                    return value;
+                }
+            }
+        }
+        return null;
+    }
 
     /// <summary>
     /// The planet is beside the port: the ship lands on it and leaves the Fuel Ore aboard. The run goes back for another load
@@ -1119,6 +1143,28 @@ public sealed partial class AutonomousTestWorker
             // The planet is not in this sector (the file named a sector it left after an unreadable warp dialog: Farm 2, 2026-12-09 14:41-15:36, looked for
             // at 13413 every minute): look in the sectors next door, one at a time.
             _planetSearchTried.Add(here);
+            // The game's own list of corporate planets names the sector: ask it once before wandering (Farm 5 was lost for hours).
+            if (!_planetLocateTried)
+            {
+                _planetLocateTried = true;
+                try
+                {
+                    IReadOnlyList<string> listed = await planets.ReadCorporatePlanetsAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                    DeveloperFeedbackLog.Append(new DeveloperFeedbackEntry(DateTimeOffset.UtcNow, currentAgentId, "diagnostic", "corporate-planets",
+                        string.Join(" / ", listed.Take(40)), "planet trade"));
+                    if (ParsePlanetSector(listed, plan.Planet, plan.PlanetNumber) is { } found && found != here)
+                    {
+                        _planetTradeAt = found;
+                        WritePlanetAway(plan.Planet, plan.PlanetNumber, found);
+                        _planetTradeNotes.Add($"the corporate planet list puts {plan.Planet} in sector {found}");
+                        return AutonomousTestActionResult.StatusRefreshPending;
+                    }
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    _planetTradeNotes.Add($"corporate planet list failed: {exception.Message}");
+                }
+            }
             IReadOnlyList<int> neighbours = await moveTargetProvider.GetFreshAdjacentSectorIdsAsync(here, cancellationToken).ConfigureAwait(false);
             // The sector the planet left comes first: an unreadable warp dialog often means it never moved.
             int? previous = ReadPlanetAlt() is { } alt && !_planetSearchTried.Contains(alt) ? alt : null;
@@ -1223,6 +1269,7 @@ public sealed partial class AutonomousTestWorker
             ClearPlanetAway();
         }
         _planetSearchTried.Clear();
+        _planetLocateTried = false;
         _planetTradeStage = PlanetTradeStage.None;
         _planetTrade = null;
         _planetTradeAt = 0;

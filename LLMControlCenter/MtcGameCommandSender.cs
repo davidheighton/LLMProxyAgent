@@ -5084,6 +5084,33 @@ internal sealed class MtcGameCommandSender(
         return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
     }
 
+    /// <summary>The Corporate menu's planet list: "T", then "L" at the Corporate prompt, Enter at every pause, one "Q" back out.</summary>
+    public async Task<IReadOnlyList<string>> ReadCorporatePlanetsAsync(string agentId, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor("Listing the corporate planets");
+        bool listSent = false;
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Corporate planets",
+            "T",
+            false,
+            [
+                new(new Regex(@"Corporate\s+command.*\(\?=help\)", RegexOptions.IgnoreCase), (_, use) =>
+                {
+                    if (use == 0)
+                    {
+                        listSent = true;
+                        return "L";
+                    }
+                    return "Q";
+                }, MaxUses: 2),
+                new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 20)
+            ],
+            prompt => listSent && IsMainCommandPromptText(prompt),
+            cancellationToken).ConfigureAwait(false);
+        return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+    }
+
     /// <summary>The game's instructions: "Z" then "Y" at the Command prompt, Enter at every pause until the prompt is back.</summary>
     public async Task<IReadOnlyList<string>> ReadGameInstructionsAsync(string agentId, CancellationToken cancellationToken = default)
     {

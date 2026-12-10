@@ -492,6 +492,14 @@ public sealed class EpisodeHarnessTests
     }
 
     [Fact]
+    public void CorporatePlanetListNamesThePlanetsSector()
+    {
+        string[] lines = ["Corporate Planets", "  10  Farm 4   2707", "  11  Farm 5   19,039   Class M", "  11  Farm 5   19039"];
+        Assert.Equal(19039, AutonomousTestWorker.ParsePlanetSector(lines.Skip(3), "Farm 5", 11));
+        Assert.Null(AutonomousTestWorker.ParsePlanetSector(lines.Take(2), "Farm 5", 11));
+    }
+
+    [Fact]
     public void CallHomeStartsOnALivePostAndEndsOnALaterResume()
     {
         DateTimeOffset started = DateTimeOffset.UtcNow;

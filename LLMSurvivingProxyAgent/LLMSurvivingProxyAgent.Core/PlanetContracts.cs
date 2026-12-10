@@ -253,6 +253,10 @@ public interface IAutonomousPlanetOperations
     Task<IReadOnlyList<string>> ReadMenuHelpAsync(string agentId, string openKey, bool fromPlanet, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<string>>([]);
 
+    /// <summary>The Corporate menu's "L" list of corporate planets (T, L, Q), paged through; the lines name each planet's sector.</summary>
+    Task<IReadOnlyList<string>> ReadCorporatePlanetsAsync(string agentId, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
+
     /// <summary>The game's instructions ("Z", "Y"), paged through to the end.</summary>
     Task<IReadOnlyList<string>> ReadGameInstructionsAsync(string agentId, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<string>>([]);
