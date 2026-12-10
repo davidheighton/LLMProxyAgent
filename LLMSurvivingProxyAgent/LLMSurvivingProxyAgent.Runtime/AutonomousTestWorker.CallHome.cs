@@ -90,6 +90,11 @@ public sealed partial class AutonomousTestWorker
 
         int? here = LatestPromptSector(situation) ?? situation.Snapshot?.CurrentSector;
         int? home = _team.HomeSector ?? _home?.HomeSector;
+        if (home is null)
+        {
+            // The home is loaded on demand (the first call home found no member with one: all five waited "to find out where the ship is").
+            home = (await EnsureHomeSectorAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false))?.HomeSector;
+        }
         if (here is null || home is null)
         {
             // Never dock on a guess (first live call home, 2026-12-10 04:42: members with no known sector posted "docked" at sector "?" while
@@ -99,7 +104,7 @@ public sealed partial class AutonomousTestWorker
                 _nextCallHomeLookAt = DateTimeOffset.UtcNow.AddSeconds(15);
                 await commandSender.SendAsync(currentAgentId, new GameCommandRequest(GameCommand.DisplayCurrentSector), cancellationToken).ConfigureAwait(false);
             }
-            statusStore?.SetActivity(currentAgentId, "Called home: finding out where the ship is", situation);
+            statusStore?.SetActivity(currentAgentId, here is null ? "Called home: finding out where the ship is" : "Called home: finding out where home is", situation);
             return AutonomousTestActionResult.StatusRefreshPending;
         }
         if (here is { } origin && home is { } target && origin != target)
