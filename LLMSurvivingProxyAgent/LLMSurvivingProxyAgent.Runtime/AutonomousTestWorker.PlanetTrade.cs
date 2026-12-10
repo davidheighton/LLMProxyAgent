@@ -133,10 +133,39 @@ public sealed partial class AutonomousTestWorker
         }
     }
 
+    // Where the planet last was before a warp whose dialog ended unreadable: when it is not at the sector the marker names, it
+    // never left (Farm 5, 2026-12-10 02:49-03:03: the marker named the next port, the planet still sat at the last one, and the
+    // neighbour search drifted 9 sectors away on each recovery).
+    private static string PlanetAltPath => System.IO.Path.ChangeExtension(PlanetAwayPath, ".alt.txt");
+
+    private static void WritePlanetAlt(int sector)
+    {
+        try
+        {
+            System.IO.File.WriteAllText(PlanetAltPath, sector.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static int? ReadPlanetAlt()
+    {
+        try
+        {
+            return System.IO.File.Exists(PlanetAltPath) && int.TryParse(System.IO.File.ReadAllText(PlanetAltPath).Trim(), out int alt) ? alt : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     private static void ClearPlanetAway()
     {
         try
         {
+            System.IO.File.Delete(PlanetAltPath);
             System.IO.File.Delete(PlanetAwayPath);
             _planetAwayCachedAt = DateTimeOffset.MinValue;
         }
@@ -672,6 +701,7 @@ public sealed partial class AutonomousTestWorker
         // planet was not where the file said): the file names the target until the outcome says the planet stayed.
         if (!plan.Port.Sector.Equals(sector))
         {
+            WritePlanetAlt(sector);
             WritePlanetAway(plan.Planet, plan.PlanetNumber, port);
         }
         try
@@ -1090,7 +1120,9 @@ public sealed partial class AutonomousTestWorker
             // at 13413 every minute): look in the sectors next door, one at a time.
             _planetSearchTried.Add(here);
             IReadOnlyList<int> neighbours = await moveTargetProvider.GetFreshAdjacentSectorIdsAsync(here, cancellationToken).ConfigureAwait(false);
-            if (neighbours.Where(next => next > 10 && !_planetSearchTried.Contains(next)).Cast<int?>().FirstOrDefault() is { } nextSector)
+            // The sector the planet left comes first: an unreadable warp dialog often means it never moved.
+            int? previous = ReadPlanetAlt() is { } alt && !_planetSearchTried.Contains(alt) ? alt : null;
+            if ((previous ?? neighbours.Where(next => next > 10 && !_planetSearchTried.Contains(next)).Cast<int?>().FirstOrDefault()) is { } nextSector)
             {
                 _planetTradeAt = nextSector;
                 WritePlanetAway(plan.Planet, plan.PlanetNumber, nextSector);
