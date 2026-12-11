@@ -13717,6 +13717,13 @@ public sealed partial class AutonomousTestWorker(
             return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
         }
         int fuel = snapshot.FuelOre ?? 0;
+        // A ship with fewer holds than the fuel target plus the colonist room filled every hold with fuel, then cleared them for colonists,
+        // then reloaded fuel: 03 (175 holds, target 190) did this 114 times from 07:09 to 13:37 on 2026-12-11. Keep colonist room free.
+        int? fuelHoldCap = snapshot.HoldsTotal is { } totalHolds && totalHolds > MinimumColonistHolds ? totalHolds - MinimumColonistHolds : null;
+        if (fuelHoldCap is { } cap && minimum > cap)
+        {
+            minimum = cap;
+        }
         if (fuel >= minimum || DateTimeOffset.UtcNow < _fuelAssumedAboardUntil)
         {
             statusStore?.SetActivity(currentAgentId, fuel >= minimum ? $"Fuel top-up: {fuel} aboard is enough" : $"Fuel top-up: holds assumed to carry fuel until {_fuelAssumedAboardUntil:HH:mm:ss}", situation);
@@ -13757,6 +13764,10 @@ public sealed partial class AutonomousTestWorker(
             return null;
         }
         int load = Math.Max(0, Math.Min(room, minimum + 50 - fuel));
+        if (fuelHoldCap is { } loadCap)
+        {
+            load = Math.Max(0, Math.Min(load, loadCap - fuel));
+        }
         if (_fuelPorts.ContainsKey(sector))
         {
             int bought = await planets.BuyFuelOreAsync(currentAgentId, load, cancellationToken).ConfigureAwait(false);
