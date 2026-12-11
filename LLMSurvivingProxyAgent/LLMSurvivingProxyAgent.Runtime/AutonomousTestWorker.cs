@@ -3459,7 +3459,9 @@ public sealed partial class AutonomousTestWorker(
                     }
                     statusStore?.SetActivity(currentAgentId,
                         $"Soyuz errand due: {credits:N0} credits, {_soyuzFightersAtErrand:N0} fighters (refill costs {refillCost:N0})", situation);
-                    int? resolvedHome = _team.HomeSector;
+                    // The parked landers wait at the base, not at the mobile home planet's port: with Farm 5 out at 21394 the pilot found
+                    // itself "home" there and could not board (errand-skip 2026-12-11 17:02).
+                    int? resolvedHome = _team.BaseHomeSector ?? _team.HomeSector;
                     if (resolvedHome is null &&
                         await EnsureHomeSectorAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false) is { HomeSector: > 0 } ownHome)
                     {
