@@ -20940,7 +20940,10 @@ public sealed partial class AutonomousTestWorker(
             sessionState.Travel is null && // the refresh is skipped mid-trip, so do not wait for it then
             // The CIM refresh above is skipped while a refurb is due here, so waiting for it deadlocked (observed: an
             // Enterprise holding a 1M corp gift sat at StarDock for over an hour, 405 "Waiting for port CIM" cycles).
-            !refurbRoutineDueHere)
+            !refurbRoutineDueHere &&
+            // The refresh is also skipped while a planet is out on a trade walk, and the walk's own stages (fuel bought for the planet
+            // is carried cargo) run after this check: waiting held the CEO at the port for 22+ minutes with Farm 2 out (01, 2026-12-11 11:14-11:37).
+            _planetTradeStage == PlanetTradeStage.None)
         {
             statusStore?.SetActivity(
                 currentAgentId,
