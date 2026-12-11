@@ -179,10 +179,10 @@ public sealed partial class AutonomousTestWorker
 
     /// <summary>
     /// A planet out longer than this no longer moves the corp's home to it: the CEO's yard, parked ships and treasury errands stay at the base
-    /// (Farm 3 sat out at 14114 from 09:04 and the CEO shuttled between StarDock and the planet's sector for over an hour, never reaching
+    /// (Farm 3 sat out at 14114 from 09:04, and Farm 2 for 25 minutes at 22817 from 11:41 and the CEO shuttled between StarDock and the planet's sector for over an hour, never reaching
     /// its parked ships, so no recovery ran and 05's treasury errand found no lander).
     /// </summary>
-    private static readonly TimeSpan PlanetAwayHomeMaximumAge = TimeSpan.FromMinutes(25);
+    private static readonly TimeSpan PlanetAwayHomeMaximumAge = TimeSpan.FromMinutes(12);
 
     /// <summary>Where the home planet waits while it is out and the corp still follows it: null once the planet has been out too long.</summary>
     private static (string Planet, int Number, int Port)? CurrentPlanetAwayForHome()
