@@ -19277,7 +19277,9 @@ public sealed partial class AutonomousTestWorker(
             {
                 _lastPromptWaitNoteAt = DateTimeOffset.UtcNow;
                 DeveloperFeedbackLog.Append(new DeveloperFeedbackEntry(DateTimeOffset.UtcNow, currentAgentId, "diagnostic", "prompt-wait",
-                    $"Waiting for a fresh Command prompt: {waitReason}.", "prompt freshness"));
+                    $"Waiting for a fresh Command prompt: {waitReason}. Screen: " +
+                    string.Join(" / ", situation.RecentServerText.TakeLast(4).Select(line =>
+                        line.Text.Length > 140 ? line.Text[..140] : line.Text)), "prompt freshness"));
             }
             logger.LogInformation(
                 "Skipping autonomous smoke-test action for agent {AgentId}: session is not connected, authenticated, and at the Command prompt.",
