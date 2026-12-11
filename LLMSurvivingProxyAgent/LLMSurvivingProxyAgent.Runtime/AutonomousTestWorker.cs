@@ -3525,6 +3525,8 @@ public sealed partial class AutonomousTestWorker(
                     {
                         // A failed boarding must not burn the 45-minute cooldown: 05 sat broke (24k credits) for 45 min after each skip (2026-12-11).
                         _nextErrandAt = DateTimeOffset.UtcNow.AddMinutes(4);
+                        DeveloperFeedbackLog.Append(new DeveloperFeedbackEntry(DateTimeOffset.UtcNow, currentAgentId, "diagnostic", "errand-skip",
+                            $"Treasury errand could not board a parked corp ship in sector {sector}: " + string.Join(" | ", boarded.TakeLast(6)), "hunter errand"));
                         return RecordPlanetStep(currentAgentId, situation, "Soyuz errand skipped", "TransportToShip",
                             "No parked corp ship that can land at home: " + string.Join(" | ", boarded.TakeLast(4)));
                     }
