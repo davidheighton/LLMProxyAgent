@@ -12,7 +12,8 @@ public static class ServerDataLines
     private static readonly Regex DataLine = new(
         @"^\s*(?:(?:Traders|Ships|Fighters|Planets|Ports|Beacon|Mines|Limpets|NavHaz|Federals|Aliens|Warps to Sector\(s\))\s*:" +
         @"|[A-Z][\w']*\s{2,}:" +
-        @"|Deployed Fighters Report\b)",
+        @"|Deployed Fighters Report\b" +
+        @"|-{3}\s+\(\d+\))",
         RegexOptions.Compiled);
 
     /// <summary>Whether a dialog should wait past this "prompt" rather than give up on it.</summary>
