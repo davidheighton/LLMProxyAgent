@@ -176,6 +176,7 @@ public sealed partial class AutonomousTestWorker
 
     private static (string Planet, int Number, int Port)? _planetAwayCached;
     private static DateTimeOffset _planetAwayFileAt = DateTimeOffset.MinValue;
+    private bool _planetWarpUncertain;
 
     /// <summary>
     /// A planet out longer than this no longer moves the corp's home to it: the CEO's yard, parked ships and treasury errands stay at the base
@@ -720,9 +721,11 @@ public sealed partial class AutonomousTestWorker
             WritePlanetAlt(sector);
             WritePlanetAway(plan.Planet, plan.PlanetNumber, port);
         }
+        _planetWarpUncertain = !plan.Port.Sector.Equals(sector);
         try
         {
             outcome = await planets.PlanetaryTransWarpAsync(currentAgentId, port, cancellationToken).ConfigureAwait(false);
+            _planetWarpUncertain = false;
         }
         finally
         {
@@ -1280,10 +1283,13 @@ public sealed partial class AutonomousTestWorker
             DeveloperFeedbackLog.Append(new DeveloperFeedbackEntry(DateTimeOffset.UtcNow, currentAgentId, "diagnostic", "planet-trade-failed",
                 summary, "planet trade"));
         }
-        if (_planetTradeAt == (_team.BaseHomeSector ?? _home?.HomeSector))
+        // A warp that threw (Farm 2, 2026-12-11 19:21: the dialog ended at the Command prompt of the port) may have moved the planet: its marker stays so
+        // the next run finds it. Clearing it left Farm 2 at 17349 with every later landing at home failing.
+        if (_planetTradeAt == (_team.BaseHomeSector ?? _home?.HomeSector) && !_planetWarpUncertain)
         {
             ClearPlanetAway();
         }
+        _planetWarpUncertain = false;
         _planetSearchTried.Clear();
         _planetLocateTried = false;
         _planetTradeStage = PlanetTradeStage.None;
