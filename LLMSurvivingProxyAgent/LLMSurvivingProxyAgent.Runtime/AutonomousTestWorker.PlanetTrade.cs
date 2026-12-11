@@ -175,6 +175,21 @@ public sealed partial class AutonomousTestWorker
     }
 
     private static (string Planet, int Number, int Port)? _planetAwayCached;
+    private static DateTimeOffset _planetAwayFileAt = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// A planet out longer than this no longer moves the corp's home to it: the CEO's yard, parked ships and treasury errands stay at the base
+    /// (Farm 3 sat out at 14114 from 09:04 and the CEO shuttled between StarDock and the planet's sector for over an hour, never reaching
+    /// its parked ships, so no recovery ran and 05's treasury errand found no lander).
+    /// </summary>
+    private static readonly TimeSpan PlanetAwayHomeMaximumAge = TimeSpan.FromMinutes(25);
+
+    /// <summary>Where the home planet waits while it is out and the corp still follows it: null once the planet has been out too long.</summary>
+    private static (string Planet, int Number, int Port)? CurrentPlanetAwayForHome()
+    {
+        var away = CurrentPlanetAway();
+        return away is not null && DateTimeOffset.UtcNow - _planetAwayFileAt <= PlanetAwayHomeMaximumAge ? away : null;
+    }
     private static DateTimeOffset _planetAwayCachedAt = DateTimeOffset.MinValue;
 
     /// <summary>Where the home planet waits while it is out, read at most every two seconds (home is asked for many times a cycle).</summary>
@@ -184,6 +199,7 @@ public sealed partial class AutonomousTestWorker
         {
             _planetAwayCached = ReadPlanetAway();
             _planetAwayCachedAt = DateTimeOffset.UtcNow;
+            _planetAwayFileAt = _planetAwayCached is null ? DateTimeOffset.MinValue : new DateTimeOffset(System.IO.File.GetLastWriteTimeUtc(PlanetAwayPath), TimeSpan.Zero);
         }
         return _planetAwayCached;
     }

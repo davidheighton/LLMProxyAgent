@@ -9411,7 +9411,7 @@ public sealed partial class AutonomousTestWorker(
         /// </summary>
         public int? HomeSector
         {
-            get => CurrentPlanetAway() is { } away ? away.Port : BaseHomeSector;
+            get => CurrentPlanetAwayForHome() is { } away ? away.Port : BaseHomeSector;
             set => BaseHomeSector = value;
         }
         public Dictionary<string, (string Alias, DateTimeOffset At)> Needs { get; } = new(StringComparer.OrdinalIgnoreCase);
