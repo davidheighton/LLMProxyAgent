@@ -3316,6 +3316,7 @@ public sealed partial class AutonomousTestWorker(
     // The trip back runs on the lander's transporter, whose range is unknown; 7 hops is what a HoloShip reaches.
     private const int ErrandTransportHops = 7;
     private bool _errandRemote;
+    private DateTimeOffset _lastErrandGateNoteAt;
     private int _soyuzFightersAtErrand;
     private DateTimeOffset _nextRemoteErrandAt;
 
@@ -3417,6 +3418,15 @@ public sealed partial class AutonomousTestWorker(
                         DateTimeOffset.UtcNow < _nextErrandAt ||
                         snapshot.SynchronizedCredits is not { } credits)
                     {
+                        // Say why a poor pilot is not fetching funds (05, 2026-12-11 09:50-10:06: 5,245 credits, 1 Fuel Ore, 250 idle cycles and no errand).
+                        if (_flyingInterdictorHunter && snapshot.SynchronizedCredits < HunterLowCredits &&
+                            DateTimeOffset.UtcNow - _lastErrandGateNoteAt > TimeSpan.FromMinutes(10))
+                        {
+                            _lastErrandGateNoteAt = DateTimeOffset.UtcNow;
+                            DeveloperFeedbackLog.Append(new DeveloperFeedbackEntry(DateTimeOffset.UtcNow, currentAgentId, "diagnostic", "errand-gate",
+                                $"The poor pilot ({snapshot.SynchronizedCredits:N0} credits) is not on a funds errand: ship {snapshot.Ship?.ShipType ?? "?"}, " +
+                                $"hunter hull {IsInterdictorHunter(snapshot)}, next errand {_nextErrandAt:HH:mm:ss}Z.", "hunter errand"));
+                        }
                         return null;
                     }
                     // Fund a real refill, not 3M (user, 2026-11-28: "the capturer is still running around with a very low
