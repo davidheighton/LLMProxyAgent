@@ -1777,6 +1777,19 @@ public sealed partial class AutonomousTestWorker(
              !await gameScriptRunner.IsWorldTradeModeRunningAsync(currentAgentId, cancellationToken)
                  .ConfigureAwait(false)))
         {
+            // A colonist question classed as a Command prompt (03 sat on "(L)eave or (T)ake Colonists? [T]" at Terra from 14:11 to 14:36
+            // on 2026-12-11, 378 reprocess cycles): Q leaves it.
+            if (gameScriptRunner is IAutonomousCombatOperations colonistLines &&
+                colonistLines.ReadRecentServerLines(currentAgentId).LastOrDefault(line => !string.IsNullOrWhiteSpace(line.Text)) is { } colonistLine &&
+                colonistLine.Text.Contains("(L)eave or (T)ake Colonists", StringComparison.OrdinalIgnoreCase))
+            {
+                await commandSender.SendAsync(
+                    currentAgentId,
+                    new GameCommandRequest(GameCommand.BackOutOfStalledMenu),
+                    cancellationToken).ConfigureAwait(false);
+                statusStore?.SetActivity(currentAgentId, "Left an abandoned colonist question");
+                return StalledPromptRecovery.Recovered;
+            }
             // Nothing answered a Command prompt for a minute (observed: two idle minutes after a port trade that
             // had nothing to buy). Run a fresh decision cycle before the server's five-minute idle kick.
             statusStore?.SetActivity(

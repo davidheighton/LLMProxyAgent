@@ -444,6 +444,18 @@ internal sealed class MtcGameCommandSender(
                 }
                 return;
             }
+            if (stalled is not null && Regex.IsMatch(stalled.Text, @"\(L\)eave or \(T\)ake Colonists\?", RegexOptions.IgnoreCase))
+            {
+                // A colonist question left open when the planet routine failed at Terra for lack of holds: 03 sat on it for 25+ minutes
+                // (2026-12-11 14:11-14:36). Q leaves it, as the prompt itself offers.
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Leaving stalled colonist question '{stalled.Text.Trim()}' with Q.\n");
+                MtcRpcActionResult leaveColonists = await submitCommand("Q", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!leaveColonists.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the colonist-question exit: {leaveColonists.Message}");
+                }
+                return;
+            }
             if (stalled is not null && Regex.IsMatch(stalled.Text,
                     @"Which Trader \?|Who do you want to send a message to|Sub-space radio|Federation comm-link|\[<ENTER> for multiple lines\]",
                     RegexOptions.IgnoreCase))
