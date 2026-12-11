@@ -432,6 +432,18 @@ internal sealed class MtcGameCommandSender(
                 }
                 return;
             }
+            if (stalled is not null && Regex.IsMatch(stalled.Text, @"Which\s+Sector\s*(?:\[\s*\d+\s*\]\s*)?\?", RegexOptions.IgnoreCase))
+            {
+                // A move question left open (01 on 2026-12-11 07:19 and 04 at 08:02: "MoveSector" sat unanswered, nothing was sent, and the game
+                // dropped the session on its idle timeout four minutes later). An empty line leaves it.
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Leaving stalled move question '{stalled.Text.Trim()}' with an empty line.\n");
+                MtcRpcActionResult leaveMove = await submitCommand(string.Empty, true).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!leaveMove.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the move-question exit: {leaveMove.Message}");
+                }
+                return;
+            }
             if (stalled is not null && Regex.IsMatch(stalled.Text,
                     @"Which Trader \?|Who do you want to send a message to|Sub-space radio|Federation comm-link|\[<ENTER> for multiple lines\]",
                     RegexOptions.IgnoreCase))
