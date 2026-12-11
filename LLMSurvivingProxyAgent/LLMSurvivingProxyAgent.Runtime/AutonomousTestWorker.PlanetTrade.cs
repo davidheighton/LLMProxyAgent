@@ -584,6 +584,12 @@ public sealed partial class AutonomousTestWorker
                             $"{situation.Snapshot.SynchronizedCredits:N0} aboard: " +
                             string.Join(" | ", drawn.Where(line => line.Contains("Treasury has", StringComparison.OrdinalIgnoreCase)).TakeLast(1));
             }
+            catch (Exception exception) when (exception is InvalidOperationException or InvalidDataException or TimeoutException)
+            {
+                // A fighter report scrambling the citadel dialog (01, 2026-12-11 14:51 and 21:24) cost a 10-minute wait before the next draw: retry in one.
+                _nextTradeFundsAt = DateTimeOffset.UtcNow.AddMinutes(1);
+                throw;
+            }
             finally
             {
                 if (landedForTradeFunds)
