@@ -7488,7 +7488,9 @@ public sealed partial class AutonomousTestWorker(
         }
 
         _classZeroVisitedAt[target] = DateTimeOffset.UtcNow;
-        long budget = Math.Max(1, credits - OutfitRichReserve);
+        // The capture pilot spent every errand's millions on fighters and had 24 credits left for its Strike fuel, so it sat "restocking"
+        // until the next errand (05, 2026-12-11 19:06). A hunter hull keeps fuel money back.
+        long budget = Math.Max(1, credits - (_flyingInterdictorHunter ? HunterRearmReserve : OutfitRichReserve));
         IReadOnlyList<string> armed = await shipyard
             .BuyStarDockDefensesAsync(currentAgentId, budget, cancellationToken, includeHolds: false, classZeroPort: true)
             .ConfigureAwait(false);
@@ -11625,6 +11627,7 @@ public sealed partial class AutonomousTestWorker(
     private const long OutfitRichCredits = 300_000;
     private const long LadderArmingMargin = 60_000;
     private const long OutfitRichReserve = 150_000;
+    private const long HunterRearmReserve = 600_000;
     private const long OutfitRichMaximumSpend = 400_000;
 
     /// <summary>Trade-in upgrades by ship class: Game E's Cruiser; Game X's Courier, then its Imperial-class Enterprise.</summary>
