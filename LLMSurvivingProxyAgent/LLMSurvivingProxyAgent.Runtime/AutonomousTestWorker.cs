@@ -18911,7 +18911,9 @@ public sealed partial class AutonomousTestWorker(
                             // "Choose which ship to beam to (Q=Quit)" held 03 for 20+ minutes on 2026-12-07 after a restart cut a
                             // transport dialog short; every "(Q=Quit)" menu can be left with Q.
                             prompt.Contains("Q=Quit", StringComparison.OrdinalIgnoreCase) ||
-                            prompt.Contains("Choose which ship", StringComparison.OrdinalIgnoreCase));
+                            prompt.Contains("Choose which ship", StringComparison.OrdinalIgnoreCase) ||
+                            // 03 sat on "(L)eave or (T)ake Colonists? [T] (Q to leave)" for 15+ minutes (2026-12-11 22:15-22:37) in the fresh-prompt wait.
+                            prompt.Contains("Take Colonists", StringComparison.OrdinalIgnoreCase));
         bool parked = situation.Presence == GamePresenceState.Connected &&
                       situation.Authentication == GameAuthenticationState.Authenticated &&
                       stalledMenu &&
