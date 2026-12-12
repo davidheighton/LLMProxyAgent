@@ -2930,7 +2930,7 @@ internal sealed class MtcGameCommandSender(
         }
     }
 
-    private static readonly TimeSpan WarpCimInterval = TimeSpan.FromHours(6);
+    private static readonly TimeSpan WarpCimInterval = TimeSpan.FromDays(7); // warps never change within a game; the dump blocks a member ~10 minutes (01, 2026-12-12)
     private DateTimeOffset _lastWarpCimAt = DateTimeOffset.MinValue;
 
     private async Task RunCimScriptAsync(string script, CancellationToken cancellationToken)
