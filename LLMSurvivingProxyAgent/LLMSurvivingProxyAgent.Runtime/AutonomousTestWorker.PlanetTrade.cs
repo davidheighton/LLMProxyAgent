@@ -26,6 +26,9 @@ public sealed partial class AutonomousTestWorker
     private const long PlanetTradeWorkingFunds = 5_000_000;
     private const long PlanetTradeTreasuryReserve = 20_000_000;
     private DateTimeOffset _nextTradeFundsAt = DateTimeOffset.MinValue;
+    /// <summary>Port upgrade units (ten Fuel Ore each) bought to fuel a planet stranded at an emptied port.</summary>
+    private const int PlanetTradeRescueUpgradeUnits = 300;
+    private bool _planetTradeRescueUpgraded;
     /// <summary>How old a deployed-fighter scan (G) may be and still tell where our grid fighters are laid.</summary>
     private static readonly TimeSpan DeployedGridScanMaxAge = TimeSpan.FromHours(2);
     private const int PlanetTradeMaximumAttempts = 3;
@@ -920,6 +923,26 @@ public sealed partial class AutonomousTestWorker
                     await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
                 }
             }
+            if (bought <= 0 && _planetTradeRescueTried && !_planetTradeRescueUpgraded)
+            {
+                // A planet stranded for lack of fuel at an emptied port stays there for good: upgrading the port puts new stock on it
+                // (01 and Farm 2 at port 4304, 2026-12-12 17:31, asked the same empty port again after every resume).
+                _planetTradeRescueUpgraded = true;
+                try
+                {
+                    PortUpgradeResult upgrade = await planets.UpgradePortAsync(currentAgentId, 1, PlanetTradeRescueUpgradeUnits, cancellationToken)
+                        .ConfigureAwait(false);
+                    _planetTradeNotes.Add($"upgraded port {port}'s Fuel Ore by {upgrade.UnitsInvested:N0} units to free {plan.Planet}");
+                    if (upgrade.UnitsInvested > 0)
+                    {
+                        continue;
+                    }
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or InvalidDataException or TimeoutException)
+                {
+                    _planetTradeNotes.Add($"port {port} Fuel Ore upgrade failed: {exception.Message}");
+                }
+            }
             if (bought <= 0)
             {
                 _planetTradeNotes.Add($"port {port} sold the ship no more Fuel Ore ({_planetTradeFuelDelivered:N0} left on {plan.Planet} in {_planetTradeFuelLoads} loads)");
@@ -1293,6 +1316,7 @@ public sealed partial class AutonomousTestWorker
             // The planet is out of Fuel Ore at the port (Farm 2, the depot the ships draw 200 at a time from, sat at port 22061 and every TransWarp home gave
             // NotEnoughFuel even with 180 left on it, 2026-12-09 13:35-14:06): the ship runs the buy-and-dump loop for a real load, then the warp is tried again.
             _planetTradeRescueTried = true;
+                _planetTradeRescueUpgraded = false;
             _planetTradeFuelLeft = 3_000;
             _planetTradeFuelAboard = 0;
             _planetTradeParkTried = false;
