@@ -998,6 +998,7 @@ public sealed partial class AutonomousTestWorker
 
     private readonly HashSet<int> _planetSearchTried = [];
     private bool _planetLocateTried;
+    private int _planetLocateFailures;
 
     /// <summary>The sector on the corporate planet list's line for the planet (any number on it that is neither the planet's number nor part of its name).</summary>
     public static int? ParsePlanetSector(IEnumerable<string> lines, string planet, int planetNumber)
@@ -1194,6 +1195,13 @@ public sealed partial class AutonomousTestWorker
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
                     _planetTradeNotes.Add($"corporate planet list failed: {exception.Message}");
+                    // Without the list the search guesses and overwrites the marker (Farm 2 drifted through nine sectors, 2026-12-12 09:00):
+                    // the prompt is usually only unverified for a cycle, so ask again.
+                    if (++_planetLocateFailures < 4)
+                    {
+                        _planetLocateTried = false;
+                        return AutonomousTestActionResult.StatusRefreshPending;
+                    }
                 }
             }
             IReadOnlyList<int> neighbours = await moveTargetProvider.GetFreshAdjacentSectorIdsAsync(here, cancellationToken).ConfigureAwait(false);
@@ -1316,6 +1324,7 @@ public sealed partial class AutonomousTestWorker
         _planetWarpUncertain = false;
         _planetSearchTried.Clear();
         _planetLocateTried = false;
+        _planetLocateFailures = 0;
         _planetTradeStage = PlanetTradeStage.None;
         _planetTrade = null;
         _planetTradeAt = 0;
