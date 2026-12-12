@@ -7251,6 +7251,8 @@ public sealed partial class AutonomousTestWorker(
     private static readonly Regex ClassZeroPortLine = new(@"^\s*Ports\s*:\s*(?<name>[^,]+),\s*Class 0\b", RegexOptions.Compiled);
     private readonly Dictionary<int, DateTimeOffset> _classZeroVisitedAt = [];
     private static readonly TimeSpan ClassZeroRevisitAfter = TimeSpan.FromMinutes(45);
+    private DateTimeOffset _rearmRouteBlockedAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextHomeRearmTripAt = DateTimeOffset.MinValue;
 
     /// <summary>
     /// The Class 0 port to re-arm at: the current sector first, then one FedSpace protects (a new good player only), never a
@@ -7498,6 +7500,17 @@ public sealed partial class AutonomousTestWorker(
             DateTimeOffset.UtcNow, candidate => FedSpaceProtects(snapshot, candidate));
         if (portSector is not { } target)
         {
+            // Every port is blocked or used up: our planets and the home sector's fighters re-arm it too (user, 2026-12-12).
+            if (DateTimeOffset.UtcNow - _rearmRouteBlockedAt < ClassZeroRevisitAfter &&
+                DateTimeOffset.UtcNow >= _nextHomeRearmTripAt &&
+                fighters < maximumFighters / 2 &&
+                (_team.BaseHomeSector ?? _home?.HomeSector) is { } rearmHome && sector != rearmHome &&
+                sessionState.Travel is null && !sessionState.WorldTradeModeStarted)
+            {
+                _nextHomeRearmTripAt = DateTimeOffset.UtcNow.AddMinutes(20);
+                return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, rearmHome, "home",
+                    "No Class 0 port can be reached: re-arm from the home planets.", cancellationToken).ConfigureAwait(false);
+            }
             return null;
         }
         if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
@@ -7514,12 +7527,21 @@ public sealed partial class AutonomousTestWorker(
             {
                 sessionState.Travel = null; // An unarmed Soyuz's other trips wait until it has fighters.
             }
-            return sessionState.Travel is null
-                ? await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, target,
-                    _team.ClassZeroPorts[target],
-                    soyuzArming ? "Arm the new Soyuz at a Class 0 port before any StarDock visit." : "Re-arm at a Class 0 port: StarDock is out of fighters.",
-                    cancellationToken).ConfigureAwait(false)
-                : null;
+            if (sessionState.Travel is not null)
+            {
+                return null;
+            }
+            AutonomousTestActionResult? trip = await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, target,
+                _team.ClassZeroPorts[target],
+                soyuzArming ? "Arm the new Soyuz at a Class 0 port before any StarDock visit." : "Re-arm at a Class 0 port: StarDock is out of fighters.",
+                cancellationToken).ConfigureAwait(false);
+            if (trip is null)
+            {
+                // No way there (observed 2026-12-12: 05 asked for the same route to Rylos for ten minutes with no shields):
+                // set this port aside so the next cycle tries another.
+                _classZeroVisitedAt[target] = _rearmRouteBlockedAt = DateTimeOffset.UtcNow;
+            }
+            return trip;
         }
 
         _classZeroVisitedAt[target] = DateTimeOffset.UtcNow;
@@ -19437,8 +19459,13 @@ public sealed partial class AutonomousTestWorker(
                 {
                     _nextSwapDueStopAt = DateTimeOffset.UtcNow.AddMinutes(10);
                 }
+                if (await TryRecallDefenderFromTradeAsync(currentAgentId, sessionState, situation, cancellationToken).ConfigureAwait(false) is { } recalled)
+                {
+                    return recalled;
+                }
                 if (allowGameActions &&
-                    (worldTradeCredits >= AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits &&
+                    (!IdleDefenderMayTrade &&
+                     worldTradeCredits >= AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits &&
                      !IsRefurbBudgetIdle(sessionState) &&
                      !IsNearlyMaxedForRefurb(situation.Snapshot) ||
                      shipHandOffPending || swapDue) &&
@@ -19556,7 +19583,7 @@ public sealed partial class AutonomousTestWorker(
                         return AutonomousTestActionResult.StatusRefreshPending;
                     }
                     // No spare to swap into: the earner flies its profits home itself.
-                    if (string.Equals(_myRole, RoleEarner, StringComparison.OrdinalIgnoreCase) &&
+                    if ((string.Equals(_myRole, RoleEarner, StringComparison.OrdinalIgnoreCase) || IdleDefenderMayTrade) &&
                         worldTradeCredits is { } carried &&
                         DateTimeOffset.UtcNow - _lastTreasuryDepositAt >= MinimumDepositSpacing &&
                         TreasuryDepositDue(carried, TreasuryDepositLine(_myRole, SpareSwapUsable(situation.Snapshot?.Ship?.ShipType)).Above,
@@ -22147,20 +22174,22 @@ public sealed partial class AutonomousTestWorker(
         else if (gameActionsEnabled &&
                  gameScriptRunner is not null &&
                  WorldTradeStartsHere(currentSector, starDockSector,
-                     !string.IsNullOrWhiteSpace(teamId) && string.Equals(_myRole, RoleEarner, StringComparison.OrdinalIgnoreCase) &&
+                     (IdleDefenderMayTrade || !string.IsNullOrWhiteSpace(teamId) && string.Equals(_myRole, RoleEarner, StringComparison.OrdinalIgnoreCase)) &&
                      // A reborn shuttle rebuilds first: trade it in for the ordered hull, then trade (observed 2026-11-30 01:21).
                      !(situation.Snapshot is { } rebuildSnapshot && TradesInForOrder(rebuildSnapshot.Ship?.ShipType) && ShipOrderPending(rebuildSnapshot))) &&
                  situation.Snapshot is { SynchronizedCredits: { } worldTradeCredits } &&
                  (situation.Snapshot.DensityScannerInstalled is true ||
                   situation.Snapshot.HoloScannerInstalled is true) &&
-                 (worldTradeCredits < AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits ||
+                 (IdleDefenderMayTrade ||
+                  worldTradeCredits < AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits ||
                   IsRefurbBudgetIdle(sessionState) ||
                   IsNearlyMaxedForRefurb(situation.Snapshot)) &&
                  // World Trade buys at every port pair; with almost no credits it docks endlessly without trading.
                  worldTradeCredits >= AutonomousTradePolicy.MinimumWorldTradeStartCredits &&
                  // Sell leftover cargo (e.g. the Dock Shopper's Fuel Ore) first; World Trade would jettison it. A few
                  // stray units are not worth that (observed: 1 Organics kept a 10M/hour Enterprise out of World Trade).
-                 (!HasCarriedCargo(situation.Snapshot!) ||
+                 (IdleDefenderMayTrade || // its strike Fuel Ore is restocked after a recall
+                  !HasCarriedCargo(situation.Snapshot!) ||
                   (situation.Snapshot!.FuelOre ?? 0) + (situation.Snapshot.Organics ?? 0) + (situation.Snapshot.Equipment ?? 0) < 10 ||
                   // A maxed earner loses far more by idling than the cargo is worth (observed: 160 holds of leftover
                   // Fuel Ore/Equipment after a funding stop kept a 10M/hour Enterprise out of World Trade).
@@ -22169,7 +22198,7 @@ public sealed partial class AutonomousTestWorker(
                  !NewPlayerGoalBlocksWorldTrade() &&
                  // Only roles that trade (observed 2026-11-27: the CEO and defender at StarDock were handed World Trade and
                  // refused it by role several times a minute, all morning).
-                 CanWorldTradeNow() &&
+                 (CanWorldTradeNow() || IdleDefenderMayTrade) &&
                  DateTimeOffset.UtcNow >= _worldTradeHeldUntil &&
                  sessionState.LastWorldTradeAttemptSector != currentSector)
         {
@@ -22837,7 +22866,7 @@ public sealed partial class AutonomousTestWorker(
                     situation);
                 return AutonomousTestActionResult.Handled;
             }
-            if (!CanWorldTradeNow())
+            if (!CanWorldTradeNow() && !IdleDefenderMayTrade)
             {
                 // The CEO gave this member another role (operations center, hunter, colonizer).
                 statusStore?.SetActivity(currentAgentId, $"World Trade deferred: corp role is {_myRole}", situation);
@@ -22863,6 +22892,7 @@ public sealed partial class AutonomousTestWorker(
             }
             if (situation.Snapshot.SynchronizedCredits is not { } worldTradeCredits ||
                 worldTradeCredits >= AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits &&
+                !IdleDefenderMayTrade &&
                 !IsRefurbBudgetIdle(sessionState) &&
                 !IsNearlyMaxedForRefurb(situation.Snapshot))
             {
@@ -22873,7 +22903,7 @@ public sealed partial class AutonomousTestWorker(
                 return AutonomousTestActionResult.Handled;
             }
             if (!WorldTradeStartsHere(worldTradeCurrentSector, verifiedStarDockSector,
-                    !string.IsNullOrWhiteSpace(teamId) && string.Equals(_myRole, RoleEarner, StringComparison.OrdinalIgnoreCase) &&
+                    (IdleDefenderMayTrade || !string.IsNullOrWhiteSpace(teamId) && string.Equals(_myRole, RoleEarner, StringComparison.OrdinalIgnoreCase)) &&
                      // A reborn shuttle rebuilds first: trade it in for the ordered hull, then trade (observed 2026-11-30 01:21).
                      !(situation.Snapshot is { } rebuildSnapshot && TradesInForOrder(rebuildSnapshot.Ship?.ShipType) && ShipOrderPending(rebuildSnapshot))))
             {
@@ -22919,6 +22949,7 @@ public sealed partial class AutonomousTestWorker(
             }
             sessionState.LastWorldTradeAttemptSector = worldTradeCurrentSector;
             sessionState.WorldTradeModeStarted = true;
+            _defenderTradeSince = DateTimeOffset.UtcNow;
             sessionState.ActiveScriptObjective = activeObjective;
             statusStore?.RecordDecision(
                 currentAgentId,
