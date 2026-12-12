@@ -3299,7 +3299,7 @@ internal sealed class MtcGameCommandSender(
                 }
                 continue;
             }
-            if (!answered && dataLineSkips < 8 && LLMSurvivingProxyAgent.Core.ServerDataLines.MistakenForPrompt(prompt.Text))
+            if (!answered && dataLineSkips < 200 && LLMSurvivingProxyAgent.Core.ServerDataLines.MistakenForPrompt(prompt.Text))
             {
                 // A display line caught unterminated, or a fighter report mid-dialog: its full text still reaches the
                 // server lines (observed 2026-11-30: 17 holo scans failed on "Traders : Captain VORTEXCLIMB [1]", and a
