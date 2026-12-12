@@ -332,6 +332,25 @@ public sealed partial class AutonomousTestWorker(
             if (sessionEvent.Event.Kind == "PresenceHeartbeat")
             {
                 statusStore?.MarkHeartbeat(agentId);
+                // After the quit for a mangled name the server can say nothing more: 01 sat 20 minutes (2026-12-12 18:46) waiting
+                // for a prompt or a disconnect. Answer the name prompt again; never while the game menu is still up.
+                if (loginSession is { IsAuthenticated: false } && loginNameCorrupted && corruptedLoginQuitSent &&
+                    DateTimeOffset.UtcNow - corruptedLoginQuitAt > TimeSpan.FromSeconds(45) &&
+                    !(TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(sessionEvent.Event.PromptSurface ?? string.Empty, out string quitSurface) &&
+                      string.Equals(quitSurface, "GameSelection", StringComparison.OrdinalIgnoreCase)))
+                {
+                    loginNameCorrupted = false;
+                    corruptedLoginQuitSent = false;
+                    bbsNameSent = false;
+                    lastLoginPromptAt = null;
+                    lastLoginPromptAnswered = false;
+                    lastLoginPromptSurface = null;
+                    loginSession = CreateLoginSession(loginCredentials);
+                    statusStore?.SetActivity(agentId, "No prompt after quitting a mangled login; answering the TWGS name prompt again");
+                    eventHub.TryPublish(new ProxySessionEvent(agentId, new ProxyGameEvent(
+                        DateTimeOffset.UtcNow, "ServerPrompt", null, TwgsNamePromptText)));
+                    continue;
+                }
                 if (ShouldNudgeLoginPrompt(
                         loginCredentials is not null && loginSession is { IsAuthenticated: false },
                         bbsNameSent || lastLoginPromptAt is not null,
