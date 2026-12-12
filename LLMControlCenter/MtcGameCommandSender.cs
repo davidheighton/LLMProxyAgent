@@ -5590,7 +5590,9 @@ internal sealed class MtcGameCommandSender(
                     new(new Regex(@"Planetary Attack Command", RegexOptions.IgnoreCase), (_, _) => "Q"),
                     // A planet sub-command's opening question (observed 2026-11-29 12:16 around a reconnect: the lift-off
                     // stopped at "Display planet?" and the farm routine failed).
-                    new(new Regex(@"Display planet", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 2)
+                    new(new Regex(@"Display planet", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 2),
+                    // A treasury draw that lost its dialog to a fighter report leaves this question open (2026-12-12 03:03): Q backs out.
+                    new(new Regex(@"Transfer To or From the Treasury", RegexOptions.IgnoreCase), (_, _) => "Q", MaxUses: 2)
                 ],
                 IsCommandPromptText,
                 cancellationToken)
