@@ -1161,7 +1161,13 @@ public sealed partial class AutonomousTestWorker
         }
         try
         {
-            await planets.LandOnPlanetAsync(currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
+            PlanetReport landed = await planets.LandOnPlanetAsync(currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
+            // A sector with one planet lands on it without asking: 01 sat on "Farm 20520-1" for an hour trying to warp it home as Farm 2 (2026-12-12).
+            if (landed.PlanetNumber != plan.PlanetNumber)
+            {
+                await LeavePlanetQuietlyAsync(planets, currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
+                throw new InvalidDataException($"{plan.Planet} (#{plan.PlanetNumber}) is not in sector {here}: landed on planet #{landed.PlanetNumber}");
+            }
         }
         catch (InvalidDataException) when (moveTargetProvider is not null && _planetSearchTried.Count < 8)
         {

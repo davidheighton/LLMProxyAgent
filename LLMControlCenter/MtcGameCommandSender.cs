@@ -6565,9 +6565,8 @@ internal sealed class MtcGameCommandSender(
                 new(new Regex(@"warp this planet to|\bsector\b.*[?:\])]\s*$", RegexOptions.IgnoreCase),
                     (_, _) => targetSector.ToString(CultureInfo.InvariantCulture),
                     AppendEnter: true, MaxUses: 2),
-                // A planet without a citadel offers to build one when C is pressed ("Do you wish to construct one?"): Farm 2 sat at
-                // port 20520 retrying every two minutes (2026-12-12 07:00-07:08). Citadels belong on every planet: build it.
-                new(new Regex(@"Do you wish to construct", RegexOptions.IgnoreCase), (_, _) => "Y", MaxUses: 1),
+                // Only a planet without a citadel asks this, so it is not the planet meant (01 landed on "Farm 20520-1", 2026-12-12): back out.
+                new(new Regex(@"Do you wish to construct", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 1),
                 // No locating beam at the target: never jump blind.
                 new(new Regex(@"blind", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 1),
                 // A locked beam: "All Systems Ready, shall we engage?" - one key, as for the ship's own beam. Eight planetary
