@@ -336,8 +336,9 @@ public sealed partial class AutonomousTestWorker(
                 // for a prompt or a disconnect. Answer the name prompt again; never while the game menu is still up.
                 if (loginSession is { IsAuthenticated: false } && loginNameCorrupted && corruptedLoginQuitSent &&
                     DateTimeOffset.UtcNow - corruptedLoginQuitAt > TimeSpan.FromSeconds(45) &&
+                    // Never type the name at a menu: its letters are menu keys (a T in the name entered the game, 2026-12-12 21:39).
                     !(TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(sessionEvent.Event.PromptSurface ?? string.Empty, out string quitSurface) &&
-                      string.Equals(quitSurface, "GameSelection", StringComparison.OrdinalIgnoreCase)))
+                      quitSurface is "GameSelection" or "Menu" or "DailyLog"))
                 {
                     loginNameCorrupted = false;
                     corruptedLoginQuitSent = false;
@@ -882,6 +883,8 @@ public sealed partial class AutonomousTestWorker(
                     // Retry from a clean login: the half-finished sequence no longer matches the server (observed
                     // 2026-11-26: after a failed send during a reconnect, a game letter was typed into the name prompt).
                     loginSession = CreateLoginSession(loginCredentials);
+                    // 01 waited 27 minutes at the daily log after a rejected 'Menu' prompt (2026-12-12 21:39).
+                    loginSession?.ExpectDailyLog();
                     lastLoginPromptSurface = null;
                     lastLoginPromptAt = null;
                     lastLoginPromptAnswered = false;

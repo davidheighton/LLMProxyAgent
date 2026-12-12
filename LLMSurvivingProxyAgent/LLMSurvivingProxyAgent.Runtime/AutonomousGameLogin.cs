@@ -88,6 +88,8 @@ public sealed class AutonomousExistingAccountLoginSession
     /// <summary>The player is at the game's own menu ("Enter your choice:"), the game already selected.</summary>
     public void MarkAtGameMenu() => _sequence.MarkGameSelected();
 
+    public void ExpectDailyLog() => _sequence.ExpectDailyLog();
+
     public async Task<AutonomousExistingAccountLoginResult> HandlePromptAsync(
         string promptSurface,
         Func<ReadOnlyMemory<byte>, CancellationToken, Task> sendAsync,

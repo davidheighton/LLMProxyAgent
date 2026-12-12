@@ -43,6 +43,11 @@ internal sealed class TradeWarsLoginPromptSequence(
 
     public bool PasswordSubmitted => _passwordSent;
 
+    private bool _dailyLogMayBeWaiting;
+
+    /// <summary>A retry after a blocked login can find the server already at the daily log: Enter moves past it.</summary>
+    public void ExpectDailyLog() => _dailyLogMayBeWaiting = true;
+
     // Home-planet naming and its confirmation are optional on some games; the confirmed ship name is the last
     // step every new character completes.
     private bool NewCharacterSetupComplete => !_newCharacterOffered || _shipNameConfirmed;
@@ -129,7 +134,7 @@ internal sealed class TradeWarsLoginPromptSequence(
                 _menuChoices++;
                 await SendAsync("T*", sendAsync, cancellationToken).ConfigureAwait(false);
                 return LoginPromptResult.InputSent;
-            case "DailyLog" when _menuChoiceSent:
+            case "DailyLog" when _menuChoiceSent || _dailyLogMayBeWaiting:
                 await SendAsync("*", sendAsync, cancellationToken).ConfigureAwait(false);
                 return LoginPromptResult.InputSent;
             case "ClearAvoids":

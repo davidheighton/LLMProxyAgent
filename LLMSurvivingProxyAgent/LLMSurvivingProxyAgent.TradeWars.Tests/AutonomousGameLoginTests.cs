@@ -6,6 +6,22 @@ namespace LLMSurvivingProxyAgent.TradeWars.Tests;
 public sealed class AutonomousGameLoginTests
 {
     [Fact]
+    public async Task ARetryAfterABlockedLoginMovesPastTheDailyLog()
+    {
+        var sent = new List<string>();
+        var session = new TradeWarsLoginPromptSequence("A");
+        session.ExpectDailyLog();
+
+        LoginPromptResult result = await session.HandlePromptAsync(
+            "DailyLog",
+            (input, _) => { sent.Add(System.Text.Encoding.ASCII.GetString(input.Span)); return Task.CompletedTask; },
+            CancellationToken.None);
+
+        Assert.Equal(LoginPromptResult.InputSent, result);
+        Assert.Equal(["\r"], sent);
+    }
+
+    [Fact]
     public async Task ExistingAccountLoginSubmitsOnlyExpectedLoginStages()
     {
         var session = new AutonomousExistingAccountLoginSession(
