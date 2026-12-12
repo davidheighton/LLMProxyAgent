@@ -1003,9 +1003,24 @@ public sealed partial class AutonomousTestWorker
     /// <summary>The sector on the corporate planet list's line for the planet (any number on it that is neither the planet's number nor part of its name).</summary>
     public static int? ParsePlanetSector(IEnumerable<string> lines, string planet, int planetNumber)
     {
-        foreach (string line in lines)
+        string[] all = lines.ToArray();
+        // The corporate list opens each planet with "sector  #number  name": the number is exact.
+        foreach (string line in all)
+        {
+            System.Text.RegularExpressions.Match row = System.Text.RegularExpressions.Regex.Match(line, $@"^\s*(\d{{1,5}})\s+#{planetNumber}(?!\d)");
+            if (row.Success)
+            {
+                return int.Parse(row.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            }
+        }
+        foreach (string line in all)
         {
             int at = line.IndexOf(planet, StringComparison.OrdinalIgnoreCase);
+            // "Farm 2" is not "Farm 20520-1" (01 was sent to 20520 and never found its planet, 2026-12-12 09:00).
+            while (at >= 0 && at + planet.Length < line.Length && (char.IsLetterOrDigit(line[at + planet.Length]) || line[at + planet.Length] == '-'))
+            {
+                at = line.IndexOf(planet, at + 1, StringComparison.OrdinalIgnoreCase);
+            }
             if (at < 0)
             {
                 continue;
