@@ -55,7 +55,16 @@ public sealed partial class AutonomousTestWorker
         {
             return null;
         }
-        await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+            // The script holds the game off the Command prompt: ask again next cycle.
+            _nextDefenderCallPeekAt = DateTimeOffset.MinValue;
+            return AutonomousTestActionResult.StatusRefreshPending;
+        }
         sessionState.WorldTradeModeStarted = false;
         sessionState.ActiveScriptObjective = null;
         sessionState.LastWorldTradeAttemptSector = null;

@@ -5592,7 +5592,10 @@ internal sealed class MtcGameCommandSender(
                     // stopped at "Display planet?" and the farm routine failed).
                     new(new Regex(@"Display planet", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 2),
                     // A treasury draw that lost its dialog to a fighter report leaves this question open (2026-12-12 03:03): Q backs out.
-                    new(new Regex(@"Transfer To or From the Treasury", RegexOptions.IgnoreCase), (_, _) => "Q", MaxUses: 2)
+                    new(new Regex(@"Transfer To or From the Treasury", RegexOptions.IgnoreCase), (_, _) => "Q", MaxUses: 2),
+                    // Citadel work that ended early leaves the build offer open (2026-12-12 23:25, Farm 20809-1: 03 sat at it until
+                    // the server dropped the connection). Declining costs nothing; the next visit asks again.
+                    new(new Regex(@"construct one\?", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 1)
                 ],
                 IsCommandPromptText,
                 cancellationToken)
