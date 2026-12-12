@@ -588,6 +588,7 @@ public sealed partial class AutonomousTestWorker
             {
                 // A fighter report scrambling the citadel dialog (01, 2026-12-11 14:51 and 21:24) cost a 10-minute wait before the next draw: retry in one.
                 _nextTradeFundsAt = DateTimeOffset.UtcNow.AddMinutes(1);
+                _nextPlanetTradeAt = _nextTradeFundsAt; // without this the run waited the whole interval, 45 minutes at home (2026-12-12 15:29)
                 throw;
             }
             finally
