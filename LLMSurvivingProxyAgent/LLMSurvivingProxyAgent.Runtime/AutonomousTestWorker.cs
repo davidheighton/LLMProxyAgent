@@ -18913,7 +18913,9 @@ public sealed partial class AutonomousTestWorker(
                             prompt.Contains("Q=Quit", StringComparison.OrdinalIgnoreCase) ||
                             prompt.Contains("Choose which ship", StringComparison.OrdinalIgnoreCase) ||
                             // 03 sat on "(L)eave or (T)ake Colonists? [T] (Q to leave)" for 15+ minutes (2026-12-11 22:15-22:37) in the fresh-prompt wait.
-                            prompt.Contains("Take Colonists", StringComparison.OrdinalIgnoreCase));
+                            prompt.Contains("Take Colonists", StringComparison.OrdinalIgnoreCase) ||
+                            // 03 sat on "Do you want to engage the TransWarp drive?" for 250+ s (2026-12-12 00:07); N declines it.
+                            prompt.Contains("engage the TransWarp drive", StringComparison.OrdinalIgnoreCase));
         bool parked = situation.Presence == GamePresenceState.Connected &&
                       situation.Authentication == GameAuthenticationState.Authenticated &&
                       stalledMenu &&
@@ -19132,6 +19134,13 @@ public sealed partial class AutonomousTestWorker(
                   boardSnapshot.Ship?.Fighters is >= 50_000 &&
                   earnerBoard.Count > 0 &&
                   earnerBoard.All(member => member.Credits is not { } mateCredits || mateCredits <= boardCredits);
+        }
+        if (sessionState.PendingRefurbVerification is { } stalePendingRefurb &&
+            DateTimeOffset.UtcNow - stalePendingRefurb.SentAt > TimeSpan.FromMinutes(3))
+        {
+            // 05 waited 20+ minutes for a ship status newer than its Refurb purchase (2026-12-12 00:00-00:07) and never played: give the check up.
+            sessionState.PendingRefurbVerification = null;
+            statusStore?.SetActivity(currentAgentId, "Gave up verifying the Refurb purchase after 3 minutes", situation);
         }
         if (sessionState.PendingRefurbVerification is { } pendingRefurb)
         {

@@ -444,6 +444,17 @@ internal sealed class MtcGameCommandSender(
                 }
                 return;
             }
+            if (stalled is not null && Regex.IsMatch(stalled.Text, @"engage the TransWarp drive\s*\?", RegexOptions.IgnoreCase))
+            {
+                // An unanswered TransWarp confirmation (03, 2026-12-12 00:07: 250+ s): N declines it.
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Declining stalled TransWarp question '{stalled.Text.Trim()}' with N.\n");
+                MtcRpcActionResult declineWarp = await submitCommand("N", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!declineWarp.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the TransWarp decline: {declineWarp.Message}");
+                }
+                return;
+            }
             if (stalled is not null && Regex.IsMatch(stalled.Text, @"\(L\)eave or \(T\)ake Colonists\?", RegexOptions.IgnoreCase))
             {
                 // A colonist question left open when the planet routine failed at Terra for lack of holds: 03 sat on it for 25+ minutes
