@@ -9,6 +9,7 @@ public sealed class ServerDataLinesTests
     [InlineData("Breen   :")]
     [InlineData("Deployed Fighters Report Sector 19848:")] // Farm 22199-2 landing, 16:09
     [InlineData("Fighters: 1,200 (belong to your Corp) [Defensive]")]
+    [InlineData("---   (9M)")]
     public void DisplayLinesAreNotQuestions(string text) => Assert.True(ServerDataLines.MistakenForPrompt(text));
 
     [Theory]

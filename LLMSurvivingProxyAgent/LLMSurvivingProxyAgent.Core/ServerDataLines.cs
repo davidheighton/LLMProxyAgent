@@ -13,7 +13,7 @@ public static class ServerDataLines
         @"^\s*(?:(?:Traders|Ships|Fighters|Planets|Ports|Beacon|Mines|Limpets|NavHaz|Federals|Aliens|Warps to Sector\(s\))\s*:" +
         @"|[A-Z][\w']*\s{2,}:" +
         @"|Deployed Fighters Report\b" +
-        @"|-{3}\s+\(\d+\))",
+        @"|-{3}\s+\(\d+[KMBT]?\))", // citadel-less planet rows: "---   (0)", "---   (9M)"
         RegexOptions.Compiled);
 
     /// <summary>Whether a dialog should wait past this "prompt" rather than give up on it.</summary>
