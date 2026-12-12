@@ -1169,6 +1169,30 @@ public sealed partial class AutonomousTestWorker
         CancellationToken cancellationToken)
     {
         PlanetTradePlan plan = _planetTrade!;
+        // A run resumed after a restart trusts only the game's list for the planet's sector: ask it first, from a settled prompt.
+        // Asked right after a failed landing it never had a verified prompt (four failures, 2026-12-12 10:01), and a guessed
+        // sector may have no safe route at all.
+        if (!_planetLocateTried && plan.Why.Contains("after a restart", StringComparison.Ordinal) && IsCommandPromptEligible(situation))
+        {
+            try
+            {
+                IReadOnlyList<string> corporate = await planets.ReadCorporatePlanetsAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                _planetLocateTried = true;
+                if (ParsePlanetSector(corporate, plan.Planet, plan.PlanetNumber) is { } listedAt && listedAt != _planetTradeAt)
+                {
+                    _planetTradeAt = listedAt;
+                    WritePlanetAway(plan.Planet, plan.PlanetNumber, listedAt);
+                    _planetTradeNotes.Add($"the corporate planet list puts {plan.Planet} in sector {listedAt}");
+                }
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                _planetTradeNotes.Add($"corporate planet list failed: {exception.Message}");
+                _planetLocateTried = ++_planetLocateFailures >= 4;
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+        }
         int here = _planetTradeAt;
         if (sector != here)
         {
