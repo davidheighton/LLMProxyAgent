@@ -63,7 +63,8 @@ public sealed partial class AutonomousTestWorker
         }
 
         // A planet away from home, a tow, a ship swap or a hand-off must end first: leaving any of them half done strands a planet or a ship.
-        if (_planetTradeStage != PlanetTradeStage.None || CurrentPlanetAway() is not null || _fuelDepotStage != "None" || TowActive ||
+        // The away marker is one file every member reads: only the CEO owns the planet (all five waited 25 min on the CEO's Farm 5 on 2026-12-12 and none docked).
+        if (_planetTradeStage != PlanetTradeStage.None || (IsCorpCeo(currentAgentId) && CurrentPlanetAway() is not null) || _fuelDepotStage != "None" || TowActive ||
             _yardStage != "None" || _swapJob is not null || _escortJob is not null || _errandStage != "None")
         {
             statusStore?.SetActivity(currentAgentId, "Called home: finishing the job in hand first", situation);
