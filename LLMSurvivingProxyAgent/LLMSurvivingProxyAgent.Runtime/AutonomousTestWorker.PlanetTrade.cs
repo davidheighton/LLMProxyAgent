@@ -1276,6 +1276,18 @@ public sealed partial class AutonomousTestWorker
             return null;
         }
         sessionState.Travel = null;
+        // Holds full of colonists leave no room for jump fuel, and the route on foot may be avoided: 01 held at 22199 for Farm 2 in 7691
+        // with 0 Fuel Ore and 200 colonists (2026-12-12 08:00). Colonists are free at Terra: drop them.
+        if (situation.Snapshot is { HoldsEmpty: 0, FuelOre: null or < MinimumTransWarpFuelAboard } &&
+            gameScriptRunner is IAutonomousPlanetOperations holds && IsCommandPromptEligible(situation) &&
+            DateTimeOffset.UtcNow >= _nextFuelCargoClearAt)
+        {
+            _nextFuelCargoClearAt = DateTimeOffset.UtcNow.AddMinutes(2);
+            IReadOnlyList<string> dropped = await holds.ClearCargoHoldsAsync(currentAgentId, jettisonRemainder: true, cancellationToken)
+                .ConfigureAwait(false);
+            return RecordPlanetStep(currentAgentId, situation, "Holds cleared for fuel", "ClearCargoHolds",
+                "Dropped the cargo for jump fuel to reach the planet: " + string.Join(" | ", dropped.TakeLast(2)));
+        }
         return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, target, label, reason, cancellationToken)
             .ConfigureAwait(false);
     }
