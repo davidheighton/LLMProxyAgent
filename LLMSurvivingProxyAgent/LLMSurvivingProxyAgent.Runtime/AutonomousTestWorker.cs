@@ -672,6 +672,19 @@ public sealed partial class AutonomousTestWorker(
                 logger.LogWarning("Agent {AgentId} is at the game menu; re-entering the game.", agentId);
             }
 
+            // Quitting the TWGS menu can put the server back at its name prompt on the same connection: that prompt is clean, so log
+            // in again (01 sat there 14 and 20 minutes on 2026-12-12, waiting for a disconnect that never came).
+            if (loginSession is { IsAuthenticated: false } && loginNameCorrupted && corruptedLoginQuitSent &&
+                string.Equals(promptSurface, "BBSName", StringComparison.OrdinalIgnoreCase))
+            {
+                loginNameCorrupted = false;
+                corruptedLoginQuitSent = false;
+                bbsNameSent = false;
+                lastLoginPromptAt = null;
+                lastLoginPromptAnswered = false;
+                lastLoginPromptSurface = null;
+                loginSession = CreateLoginSession(loginCredentials);
+            }
             if (loginSession is { IsAuthenticated: false } && loginNameCorrupted)
             {
                 // 01 sat silent 15 minutes (2026-12-08 08:21) after one Q the server never acted on: ask again every minute.
