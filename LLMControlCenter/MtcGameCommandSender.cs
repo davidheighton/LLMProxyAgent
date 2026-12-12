@@ -5138,7 +5138,7 @@ internal sealed class MtcGameCommandSender(
                         return "L";
                     }
                     return "Q";
-                }, MaxUses: 2),
+                }, MaxUses: 6),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 20)
             ],
             prompt => listSent && IsMainCommandPromptText(prompt),
