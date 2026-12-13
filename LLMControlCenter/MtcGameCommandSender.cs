@@ -5137,7 +5137,7 @@ internal sealed class MtcGameCommandSender(
                             return "?";
                         }
                         return "Q";
-                    }, MaxUses: 2),
+                    }, MaxUses: 2, SettleFirst: true),
                     new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 10)
                 ],
             prompt => (helpOnly || helpSent) && back(prompt),
@@ -5651,7 +5651,7 @@ internal sealed class MtcGameCommandSender(
                     }
                     upgradeAsked = true;
                     return "U";
-                }, MaxUses: 4),
+                }, MaxUses: 4, SettleFirst: true),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 6)
             ],
             prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
@@ -5742,7 +5742,7 @@ internal sealed class MtcGameCommandSender(
                     }
                     transporterAsked = true;
                     return "B";
-                }, MaxUses: 60),
+                }, MaxUses: 60, SettleFirst: true),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 6),
                 // A beam confirmation is accepted; nothing else.
                 new(new Regex(@"\(Y/N\)|\[Y/N\]", RegexOptions.IgnoreCase), (_, _) => beamSent ? "Y" : "N", MaxUses: 4)
@@ -5784,7 +5784,7 @@ internal sealed class MtcGameCommandSender(
                     }
                     transporterAsked = true;
                     return "B";
-                }, MaxUses: 3),
+                }, MaxUses: 3, SettleFirst: true),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 4),
                 // Any other question (an installed Transporter's own menu): leave without choosing.
                 new(new Regex(@"\?\s*$|\(Y/N\)", RegexOptions.IgnoreCase), (_, _) => transporterAsked ? "Q" : null, MaxUses: 3)
@@ -5827,7 +5827,7 @@ internal sealed class MtcGameCommandSender(
                     }
                     reactionAsked = true;
                     return "M";
-                }, MaxUses: 3),
+                }, MaxUses: 3, SettleFirst: true),
                 // A citadel without Combat Control offers to build it ("Do you wish to construct one?"): not without a
                 // decision on the cost (observed 2026-11-27 on Farms 3 and 5); decline so the dialog ends cleanly.
                 new(new Regex(@"construct one\?", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 1),
@@ -5873,7 +5873,7 @@ internal sealed class MtcGameCommandSender(
                     }
                     generatorOpened = true;
                     return "G";
-                }, MaxUses: 3),
+                }, MaxUses: 3, SettleFirst: true),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 4),
                 // Anything else that waits for input is the generator: the direction key, the amount, then Q.
                 new(new Regex(@"^(?!.*(Citadel command|Planet command)).+$", RegexOptions.IgnoreCase), (_, _) =>
@@ -5922,7 +5922,7 @@ internal sealed class MtcGameCommandSender(
                     }
                     opened = true;
                     return char.ToUpperInvariant(menuKey).ToString();
-                }, MaxUses: 3),
+                }, MaxUses: 3, SettleFirst: true),
                 // A bracketed default ("[0]", "[Y]") or any question: Enter keeps it, so nothing changes.
                 new(new Regex(@"\[[^\]]*\]\s*\??\s*$|\?\s*$", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 4),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 4)
@@ -6165,7 +6165,7 @@ internal sealed class MtcGameCommandSender(
                     }
                     treasuryAsked = true;
                     return "T";
-                }, MaxUses: 4),
+                }, MaxUses: 4, SettleFirst: true),
                 new(new Regex(@"\(T\)[^\r\n]*\(F\)|\bto or from\b|\(F\)rom|\(T/F\)", RegexOptions.IgnoreCase), (_, _) => toTreasury ? "T" : "F"),
                 new(new Regex(@"How many credits|credits do you want|How much", RegexOptions.IgnoreCase), (_, _) =>
                 {
