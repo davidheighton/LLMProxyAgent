@@ -5654,7 +5654,9 @@ internal sealed class MtcGameCommandSender(
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 6)
             ],
             prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            // A leftover Planet command line ended this before "Do you wish to construct one?" arrived (2026-12-12 18:47).
+            settleFinish: true).ConfigureAwait(false);
         string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
         TWXProxy.Core.GlobalModules.DebugLog($"[Citadel] {string.Join(" / ", lines.TakeLast(40))}\n");
         return lines;

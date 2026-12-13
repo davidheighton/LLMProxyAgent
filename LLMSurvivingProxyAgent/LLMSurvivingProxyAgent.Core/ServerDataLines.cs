@@ -10,6 +10,8 @@ namespace LLMSurvivingProxyAgent.Core;
 public static class ServerDataLines
 {
     private static readonly Regex DataLine = new(
+        // A ship row of a sector display, unterminated: "MC Colonial 02 [Owned by]".
+        @"\[Owned by\]|" +
         @"^\s*(?:(?:Traders|Ships|Fighters|Planets|Ports|Beacon|Mines|Limpets|NavHaz|Federals|Aliens|Warps to Sector\(s\))\s*:" +
         @"|[A-Z][\w']*\s{2,}:" +
         @"|Deployed Fighters Report\b" +
