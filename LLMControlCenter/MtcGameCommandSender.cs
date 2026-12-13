@@ -5881,7 +5881,6 @@ internal sealed class MtcGameCommandSender(
             throw new ArgumentOutOfRangeException(nameof(planetaryShields));
         }
         bool generatorOpened = false;
-        int generatorStage = 0;
         PlanetDialogResult result = await RunPlanetDialogAsync(
             toPlanet ? "Store shields on the planet" : "Take shields from the planet",
             "C",
@@ -5897,17 +5896,11 @@ internal sealed class MtcGameCommandSender(
                     return "G";
                 }, MaxUses: 3, SettleFirst: true),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 4),
-                // Anything else that waits for input is the generator: the direction key, the amount, then Q.
-                new(new Regex(@"^(?!.*(Citadel command|Planet command)).+$", RegexOptions.IgnoreCase), (_, _) =>
-                {
-                    generatorStage++;
-                    return generatorStage switch
-                    {
-                        1 => PlanetDialogKeyOnly + (toPlanet ? "T" : "F"),
-                        2 => planetaryShields.ToString(CultureInfo.InvariantCulture),
-                        _ => PlanetDialogKeyOnly + "Q"
-                    };
-                }, AppendEnter: true, MaxUses: 6)
+                // The generator's two questions (captured 2026-12-07). Only these: a fighter report mid-dialog ate a keystroke.
+                new(new Regex(@"Transfer To or From the Planetary Shield System", RegexOptions.IgnoreCase),
+                    (_, _) => PlanetDialogKeyOnly + (toPlanet ? "T" : "F")),
+                new(new Regex(@"How many shields", RegexOptions.IgnoreCase),
+                    (_, _) => planetaryShields.ToString(CultureInfo.InvariantCulture), AppendEnter: true)
             ],
             prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
             cancellationToken).ConfigureAwait(false);

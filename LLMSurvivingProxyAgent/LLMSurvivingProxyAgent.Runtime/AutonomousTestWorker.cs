@@ -21647,7 +21647,8 @@ public sealed partial class AutonomousTestWorker(
             },
             // Home with low ship shields: refill from the planet's Shield Generator (AutonomousTestWorker.PlanetShields.cs).
             ["RefillShieldsFromPlanet"] = async () =>
-                await TryRefillShieldsFromPlanetAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken).ConfigureAwait(false),
+                await TryRefillShieldsFromPlanetAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken).ConfigureAwait(false) ??
+                await TryStockPlanetShieldsAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken).ConfigureAwait(false),
             // One-time read of the citadel's shield generator, interdictor and planetary TransWarp screens (AutonomousTestWorker.PlanetMenus.cs).
             ["CapturePlanetMenus"] = async () =>
                 await TryCapturePlanetMenusAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken).ConfigureAwait(false),
