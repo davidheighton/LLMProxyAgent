@@ -13854,6 +13854,12 @@ public sealed partial class AutonomousTestWorker(
             }
         }
         int? home = _team.HomeSector ?? _home?.HomeSector;
+        // The depot is a planet and the Soyuz cannot land ("couldn't possibly stand the stress of landing", 2026-12-12: 05
+        // tried every ten minutes and never fuelled). It buys at ports instead.
+        if (IsCaptureShip(snapshot.Ship?.ShipType))
+        {
+            return null;
+        }
         if (home == sector)
         {
             if (DateTimeOffset.UtcNow < _fuelDepotAwayUntil)
