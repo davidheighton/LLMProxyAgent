@@ -20,8 +20,11 @@ public sealed partial class AutonomousTestWorker
     private DateTimeOffset _nextShieldGateReportAt = DateTimeOffset.MinValue;
     private int _shieldDepositsLogged;
 
-    /// <summary>Planetary shields the depot held when last read; 0 until read.</summary>
-    private static int _shieldDepotStock = ReadShieldDepotStock();
+    /// <summary>
+    /// Planetary shields the depot held when any member last read it; 0 until read. Members run in separate processes, so the
+    /// file is read every time: a copy kept from startup stayed at 710 while the depot held 889 (2026-12-13).
+    /// </summary>
+    private static int ShieldDepotStock => ReadShieldDepotStock();
 
     private static string ShieldDepotStockPath => System.IO.Path.Combine(
         System.IO.Path.GetDirectoryName(ShieldStoreEmptyPath)!, "planet-shield-stock.txt");
@@ -71,13 +74,12 @@ public sealed partial class AutonomousTestWorker
         {
             return;
         }
-        _shieldDepotStock = stock;
-        _shieldStoreEmptyUntil = stock > 0 ? DateTimeOffset.MinValue : DateTimeOffset.UtcNow.AddHours(3);
+        DateTimeOffset emptyUntil = stock > 0 ? DateTimeOffset.MinValue : DateTimeOffset.UtcNow.AddHours(3);
         try
         {
             System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(ShieldDepotStockPath)!);
             System.IO.File.WriteAllText(ShieldDepotStockPath, stock.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            System.IO.File.WriteAllText(ShieldStoreEmptyPath, _shieldStoreEmptyUntil.ToString("O"));
+            System.IO.File.WriteAllText(ShieldStoreEmptyPath, emptyUntil.ToString("O"));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -106,7 +108,7 @@ public sealed partial class AutonomousTestWorker
         }
         ShipSpec? spec = _ownShipSpec ?? CorpFleetPlanner.SpecFor(OwnShipType(snapshot.Ship?.ShipType) ?? string.Empty, _team.ShipSpecs);
         int amount = ShieldDepositAmount(shields, spec?.MaxShields ?? 0, Tunable("planet.shield_stock_keep"),
-            _shieldDepotStock, (int)Tunable("planet.shield_depot_target"));
+            ShieldDepotStock, (int)Tunable("planet.shield_depot_target"));
         if (amount <= 0 || (spec?.MaxShields ?? 0) <= 0)
         {
             // Said now and then: the first build stored nothing and nothing showed why (2026-12-13).
@@ -115,7 +117,7 @@ public sealed partial class AutonomousTestWorker
                 _nextShieldGateReportAt = DateTimeOffset.UtcNow.AddMinutes(30);
                 DeveloperFeedbackLog.Append(new DeveloperFeedbackEntry(DateTimeOffset.UtcNow, agentId, "diagnostic", "planet-shield-gate",
                     $"Home and storing no shields: ship {snapshot.Ship?.ShipType} has {shields:N0} of {spec?.MaxShields.ToString("N0") ?? "unknown"}; " +
-                    $"depot {_shieldDepotStock:N0} of {(int)Tunable("planet.shield_depot_target"):N0}.", $"{ShieldDepotPlanetName} in sector {home}"));
+                    $"depot {ShieldDepotStock:N0} of {(int)Tunable("planet.shield_depot_target"):N0}.", $"{ShieldDepotPlanetName} in sector {home}"));
             }
             return null;
         }
@@ -123,7 +125,7 @@ public sealed partial class AutonomousTestWorker
         (IReadOnlyList<string> lines, string failure) =
             await MoveDepotShieldsAsync(planets, agentId, toPlanet: true, amount, cancellationToken).ConfigureAwait(false);
         string text = $"Stored {amount:N0} planetary shields on {ShieldDepotPlanetName} (ship had {shields:N0}/{spec!.MaxShields:N0}; " +
-                      $"depot now {_shieldDepotStock:N0}): " + string.Join(" | ", lines.TakeLast(8)) +
+                      $"depot now {ShieldDepotStock:N0}): " + string.Join(" | ", lines.TakeLast(8)) +
                       (failure.Length > 0 ? " Stopped: " + failure : string.Empty);
         if (_shieldDepositsLogged++ < 5)
         {
@@ -166,7 +168,7 @@ public sealed partial class AutonomousTestWorker
     private int _shieldRefillsLogged;
 
     /// <summary>Shared by the corp: the depot planet held no shields when last asked (the first captures, 2026-12-07 09:19-09:51, were all empty).</summary>
-    private static DateTimeOffset _shieldStoreEmptyUntil = ReadShieldStoreEmptyUntil();
+    private static DateTimeOffset ShieldStoreEmptyUntil => ReadShieldStoreEmptyUntil();
 
     private static string ShieldStoreEmptyPath => System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -198,7 +200,7 @@ public sealed partial class AutonomousTestWorker
     {
         if (!allowGameActions || Tunable("planet.shield_refill") <= 0 ||
             gameScriptRunner is not IAutonomousPlanetOperations planets ||
-            DateTimeOffset.UtcNow < _shieldStoreEmptyUntil || DateTimeOffset.UtcNow < _nextShieldRefillAt || sessionState.Travel is not null ||
+            DateTimeOffset.UtcNow < ShieldStoreEmptyUntil || DateTimeOffset.UtcNow < _nextShieldRefillAt || sessionState.Travel is not null ||
             (_team.HomeSector ?? _home?.HomeSector) is not { } home || currentSector != home ||
             situation.Snapshot is not { Shields: { } shields } snapshot ||
             GameplayRewardCalculator.IsEscapePod(snapshot) || !IsCommandPromptEligible(situation))
