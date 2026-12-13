@@ -1153,8 +1153,8 @@ namespace TWXProxy.Core
                         // Send buffered data outside the lock
                         if (bufferedData != null && _serverStream != null)
                         {
-                            await SendToServerAsync(bufferedData);
                             MarkLocalInputProbe(bufferedData);
+                            await SendToServerAsync(bufferedData);
                         }
                     }
 
@@ -1410,6 +1410,8 @@ namespace TWXProxy.Core
             _pendingLocalInputProbeSummary = string.Empty;
         }
 
+        // Call before the send: a LAN server can reply before the send's continuation runs, and a probe armed after that
+        // reply waits for data a quiet prompt never sends, so a live connection was dropped (332 times on one member).
         private void MarkLocalInputProbe(byte[] data)
         {
             if (!ShouldProbeForServerResponse(data))
@@ -1567,8 +1569,8 @@ namespace TWXProxy.Core
                                         else
                                         {
                                             byte[] forwarded = new byte[] { b };
-                                            await SendToServerAsync(forwarded);
                                             MarkLocalInputProbe(forwarded);
+                                            await SendToServerAsync(forwarded);
                                         }
                                     }
                                     else if (scriptWaitingForInput && keypressMode && echoKeypressInput)
