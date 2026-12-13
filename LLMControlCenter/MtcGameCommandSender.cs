@@ -3334,6 +3334,17 @@ internal sealed class MtcGameCommandSender(
                 continue;
             }
             anyStepAnswered |= answered;
+            if (!answered && IsMainCommandPromptText(prompt))
+            {
+                // A fighter report redisplays the Command line while an answer is still being processed: "Land on which planet"
+                // -> 9, the line 0.2 s later, then the landing (2026-12-12 19:55 and 19:59). Fail only if nothing else follows.
+                await Task.Delay(TimeSpan.FromMilliseconds(900), cancellationToken).ConfigureAwait(false);
+                if (GetRecentPromptObservations().Any(candidate =>
+                        !candidate.IsPresenceHeartbeat && candidate.Timestamp > prompt.Timestamp && IsAwaitingInput(candidate.Text)))
+                {
+                    continue;
+                }
+            }
             if (!answered)
             {
                 // Never leave the session parked in a submenu: when the prompt offers a quit key, back out first.
@@ -5508,12 +5519,17 @@ internal sealed class MtcGameCommandSender(
             "L",
             false,
             [
-                new(new Regex(@"Land on which planet", RegexOptions.IgnoreCase),
-                    (_, _) => FindPlanetNumber(
-                            (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= startedAt),
-                            planetName) is { } number
-                        ? number.ToString(CultureInfo.InvariantCulture)
-                        : null,
+                new(new Regex(@"Land on which planet", RegexOptions.IgnoreCase), (_, _) =>
+                    {
+                        MtcServerPrompt[] listed = (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= startedAt).ToArray();
+                        if (FindPlanetNumber(listed, planetName) is { } number)
+                        {
+                            return number.ToString(CultureInfo.InvariantCulture);
+                        }
+                        TWXProxy.Core.GlobalModules.DebugLog(
+                            $"[Planet] {planetName} is not in the landing list: {string.Join(" / ", listed.Select(line => line.Text.Trim()).Where(text => text.Length > 0).TakeLast(12))}\n");
+                        return null;
+                    },
                     AppendEnter: true)
             ],
             prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
