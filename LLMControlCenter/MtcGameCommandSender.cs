@@ -3160,9 +3160,7 @@ internal sealed class MtcGameCommandSender(
         IReadOnlyList<PlanetDialogStep> steps,
         Func<MtcServerPrompt, bool> isFinished,
         CancellationToken cancellationToken,
-        TimeSpan? timeout = null,
-        // The finishing line counts only if nothing newer asks for input after a moment (a redisplay ahead of the question).
-        bool settleFinish = false)
+        TimeSpan? timeout = null)
     {
         if (Volatile.Read(ref _commandsApproved) == 0)
         {
@@ -3223,11 +3221,14 @@ internal sealed class MtcGameCommandSender(
             }
             if (isFinished(prompt))
             {
-                if (settleFinish)
+                // A "Planet command" line finishes only if nothing newer asks for input after a moment: fighter reports
+                // redisplay it ahead of the dialog's question, which was then left open (2026-12-12, four dialogs).
+                if (PlanetCommandPrompt.IsMatch(prompt.Text))
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(600), cancellationToken).ConfigureAwait(false);
                     if (GetRecentPromptObservations().Any(candidate =>
-                            !candidate.IsPresenceHeartbeat && candidate.Timestamp > prompt.Timestamp && IsAwaitingInput(candidate.Text)))
+                            !candidate.IsPresenceHeartbeat && candidate.Timestamp > prompt.Timestamp && IsAwaitingInput(candidate.Text) &&
+                            !ServerDataLines.MistakenForPrompt(candidate.Text)))
                     {
                         continue;
                     }
@@ -5654,9 +5655,7 @@ internal sealed class MtcGameCommandSender(
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 6)
             ],
             prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
-            cancellationToken,
-            // A leftover Planet command line ended this before "Do you wish to construct one?" arrived (2026-12-12 18:47).
-            settleFinish: true).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
         string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
         TWXProxy.Core.GlobalModules.DebugLog($"[Citadel] {string.Join(" / ", lines.TakeLast(40))}\n");
         return lines;
@@ -6015,8 +6014,7 @@ internal sealed class MtcGameCommandSender(
                     AppendEnter: true)
             ],
             prompt => PlanetCommandPrompt.IsMatch(prompt.Text) && (directionChosen || earlyPlanetPrompts++ > 0),
-            cancellationToken,
-            settleFinish: true).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
         TWXProxy.Core.GlobalModules.DebugLog(
             $"[PlanetProduct] {(take ? "take" : "leave")} {product} x{moved}: " +
             $"{string.Join(" / ", result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).TakeLast(12))}\n");
@@ -6621,8 +6619,7 @@ internal sealed class MtcGameCommandSender(
             ],
             prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
             cancellationToken,
-            TimeSpan.FromSeconds(60),
-            settleFinish: true).ConfigureAwait(false);
+            TimeSpan.FromSeconds(60)).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is InvalidDataException or TimeoutException)
         {
