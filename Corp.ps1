@@ -269,7 +269,8 @@ function Confirm-Brains($CorpConfig, [switch] $CheckOnly) {
             if ($missing.Count -gt 0) { Write-Fail "Ollama models missing: $($missing -join ', '). Pull them: ollama pull <model>"; return $false }
             if ($CorpConfig.OllamaModels.Count -gt 0) { Write-Ok "Models present: $($CorpConfig.OllamaModels -join ', ')." }
         }
-        $llama = Get-Process llama-server -ErrorAction SilentlyContinue
+        # Ollama runs its own llama-server workers from its install folder; only others compete for the GPU.
+        $llama = Get-Process llama-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -notlike "*\Ollama\*" }
         if ($llama) { Write-Warn "$(@($llama).Count) llama-server process(es) are running but this corp uses Ollama: they hold GPU memory Ollama could use." }
         return $true
     }
