@@ -14,7 +14,7 @@ public static class ServerDataLines
         @"\[Owned by\]|" +
         // An alien listing's race name before its ships arrive ("Dominion:"), and a Corporate command line before its
         // "(?=Help)?" (both 2026-12-12).
-        @"^\s*(?:Borg|Breen|Cardassian|Dominion|Ferengi|Hirogen|Kazon|Klingon|Romulan|Romulen|Species 8472|Vidiians?)\s*:\s*$|" +
+        @"^\s*(?:Borg|Breen|Cardassi(?:an)?|Dominion|Ferengi|Hirogen|Kazon|Klingon|Romulan|Romulen|Species 8472|Vidiians?)\s*:\s*$|" +
         @"^\s*Corporate command \[TL=[\d:]+\]\s*$|" +
         @"^\s*(?:(?:Traders|Ships|Fighters|Planets|Ports|Beacon|Mines|Limpets|NavHaz|Federals|Aliens|Warps to Sector\(s\))\s*:" +
         @"|[A-Z][\w']*(?: [A-Z][\w']*)*\s{2,}:" +
