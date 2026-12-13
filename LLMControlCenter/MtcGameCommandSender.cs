@@ -3160,7 +3160,9 @@ internal sealed class MtcGameCommandSender(
         IReadOnlyList<PlanetDialogStep> steps,
         Func<MtcServerPrompt, bool> isFinished,
         CancellationToken cancellationToken,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null,
+        // The finishing line counts only if nothing newer asks for input after a moment (a redisplay ahead of the question).
+        bool settleFinish = false)
     {
         if (Volatile.Read(ref _commandsApproved) == 0)
         {
@@ -3221,6 +3223,16 @@ internal sealed class MtcGameCommandSender(
             }
             if (isFinished(prompt))
             {
+                if (settleFinish)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(600), cancellationToken).ConfigureAwait(false);
+                    if (GetRecentPromptObservations().Any(candidate =>
+                            !candidate.IsPresenceHeartbeat && candidate.Timestamp > prompt.Timestamp && IsAwaitingInput(candidate.Text)))
+                    {
+                        continue;
+                    }
+                }
+
                 // Server lines can reach the event list a moment after the prompt that ends the dialog.
                 await Task.Delay(TimeSpan.FromMilliseconds(400), cancellationToken).ConfigureAwait(false);
                 IReadOnlyList<MtcServerPrompt> lines = (getRecentServerLines?.Invoke() ?? [])
@@ -6001,7 +6013,8 @@ internal sealed class MtcGameCommandSender(
                     AppendEnter: true)
             ],
             prompt => PlanetCommandPrompt.IsMatch(prompt.Text) && (directionChosen || earlyPlanetPrompts++ > 0),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            settleFinish: true).ConfigureAwait(false);
         TWXProxy.Core.GlobalModules.DebugLog(
             $"[PlanetProduct] {(take ? "take" : "leave")} {product} x{moved}: " +
             $"{string.Join(" / ", result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).TakeLast(12))}\n");
@@ -6600,11 +6613,14 @@ internal sealed class MtcGameCommandSender(
                 // trades on 2026-12-07 stopped here with no answer sent.
                 new(new Regex(@"shall we engage", RegexOptions.IgnoreCase), (_, _) => PlanetDialogKeyOnly + "Y", MaxUses: 2),
                 new(new Regex(@"\(Y/N\)|\[Y/N\]|\[N\]\s*\?|\[Y\]\s*\?", RegexOptions.IgnoreCase), (_, _) => "Y", MaxUses: 2),
-                new(new Regex(@"Citadel command", RegexOptions.IgnoreCase), (_, _) => "Q", MaxUses: 3)
+                // Settled first: a redisplayed Citadel line got a Q that aborted the "What sector" question, and each further one
+                // went on to leave the planet and then ask to quit the game (2026-12-12 18:22 and 18:24; Farm 2 stayed away).
+                new(new Regex(@"Citadel command", RegexOptions.IgnoreCase), (_, _) => "Q", MaxUses: 3, SettleFirst: true)
             ],
             prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
             cancellationToken,
-            TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+            TimeSpan.FromSeconds(60),
+            settleFinish: true).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is InvalidDataException or TimeoutException)
         {
