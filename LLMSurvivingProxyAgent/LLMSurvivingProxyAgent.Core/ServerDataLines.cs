@@ -17,7 +17,7 @@ public static class ServerDataLines
         @"^\s*(?:Borg|Breen|Cardassian|Dominion|Ferengi|Hirogen|Kazon|Klingon|Romulan|Romulen|Species 8472|Vidiians?)\s*:\s*$|" +
         @"^\s*Corporate command \[TL=[\d:]+\]\s*$|" +
         @"^\s*(?:(?:Traders|Ships|Fighters|Planets|Ports|Beacon|Mines|Limpets|NavHaz|Federals|Aliens|Warps to Sector\(s\))\s*:" +
-        @"|[A-Z][\w']*\s{2,}:" +
+        @"|[A-Z][\w']*(?: [A-Z][\w']*)*\s{2,}:" +
         @"|Deployed Fighters Report\b" +
         @"|-{3}\s+\(\d+[KMBT]?\))", // citadel-less planet rows: "---   (0)", "---   (9M)"
         RegexOptions.Compiled);

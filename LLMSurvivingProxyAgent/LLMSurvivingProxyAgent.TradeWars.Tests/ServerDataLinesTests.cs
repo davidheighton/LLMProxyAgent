@@ -12,6 +12,7 @@ public sealed class ServerDataLinesTests
     [InlineData("---   (9M)")]
     [InlineData("MC Colonial 02 [Owned by]")]
     [InlineData("Dominion:")]
+    [InlineData("Total Holds    :")]
     [InlineData("Corporate command [TL=00:00:00]")]
     public void DisplayLinesAreNotQuestions(string text) => Assert.True(ServerDataLines.MistakenForPrompt(text));
 
