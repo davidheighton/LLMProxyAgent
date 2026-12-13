@@ -3130,7 +3130,9 @@ internal sealed class MtcGameCommandSender(
         Func<Match, int, string?> Respond,
         bool AppendEnter = false,
         int MaxUses = 1,
-        bool FromServerLine = false);
+        bool FromServerLine = false,
+        // Answered only if nothing newer asks for input after a moment: the line may be a leftover redisplay.
+        bool SettleFirst = false);
 
     private sealed class PlanetDialogResult(IReadOnlyList<MtcServerPrompt> lines, MtcServerPrompt finalPrompt)
     {
@@ -3235,6 +3237,17 @@ internal sealed class MtcGameCommandSender(
                 if (!match.Success || uses[index] >= step.MaxUses)
                 {
                     continue;
+                }
+
+                if (step.SettleFirst)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(600), cancellationToken).ConfigureAwait(false);
+                    if (GetRecentPromptObservations().Any(candidate =>
+                            !candidate.IsPresenceHeartbeat && candidate.Timestamp > prompt.Timestamp && IsAwaitingInput(candidate.Text)))
+                    {
+                        answered = true; // the newer prompt is handled next
+                        break;
+                    }
                 }
 
                 string? response = step.Respond(match, uses[index]);
@@ -5586,7 +5599,9 @@ internal sealed class MtcGameCommandSender(
                 "Q",
                 false,
                 [
-                    new(PlanetCommandPrompt, (_, _) => "Q", MaxUses: 2),
+                    // A second Q for a leftover "Planet command" line lands on the Command prompt and asks to quit the game
+                    // (2026-12-12: 29 such Qs on three members, some followed by a dropped session).
+                    new(PlanetCommandPrompt, (_, _) => "Q", MaxUses: 2, SettleFirst: true),
                     new(new Regex(@"Planetary Attack Command", RegexOptions.IgnoreCase), (_, _) => "Q"),
                     // A planet sub-command's opening question (observed 2026-11-29 12:16 around a reconnect: the lift-off
                     // stopped at "Display planet?" and the farm routine failed).
