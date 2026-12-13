@@ -12,6 +12,7 @@ public sealed class ServerDataLinesTests
     [InlineData("---   (9M)")]
     [InlineData("MC Colonial 02 [Owned by]")]
     [InlineData("Dominion:")]
+    [InlineData("Warps to Sector(s)")]
     [InlineData("Cardassi:")]
     [InlineData("Total Holds    :")]
     [InlineData("Corporate command [TL=00:00:00]")]
