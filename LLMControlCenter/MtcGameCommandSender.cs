@@ -3284,8 +3284,10 @@ internal sealed class MtcGameCommandSender(
                 }
                 TWXProxy.Core.GlobalModules.DebugLog(
                     $"[Planet] {description}: '{Shorten(prompt.Text)}' -> '{response}'{(appendEnter ? " + Enter" : string.Empty)}.\n");
+                // Bounded: the dialog's own deadline is only read between replies, so a send that never returned held the
+                // member for good (05 after "Ship transport" -> Q, 2026-12-12 21:15).
                 MtcRpcActionResult reply = await submitCommand(response, appendEnter)
-                    .WaitAsync(cancellationToken)
+                    .WaitAsync(TimeSpan.FromSeconds(30), cancellationToken)
                     .ConfigureAwait(false);
                 if (!reply.Success)
                 {
