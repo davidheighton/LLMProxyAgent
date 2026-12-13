@@ -3434,7 +3434,7 @@ internal sealed class MtcGameCommandSender(
                         }
                         return "Q";
                     },
-                    MaxUses: 2),
+                    MaxUses: 2, SettleFirst: true),
                 // Inside the area: list its options once with "?", then leave without choosing anything.
                 new(new Regex(@".", RegexOptions.Singleline),
                     (_, use) => !areaOpened ? null : use == 0 ? "?" : "Q",
@@ -3472,7 +3472,7 @@ internal sealed class MtcGameCommandSender(
                         return "S";
                     }
                     return "Q";
-                }, MaxUses: 2),
+                }, MaxUses: 2, SettleFirst: true),
                 // At the Shipyards prompt: open the next option, or leave once every option has been seen.
                 new(new Regex(@"<Shipyards> Your option", RegexOptions.IgnoreCase), (_, _) =>
                     nextOption < optionKeys.Length ? optionKeys[nextOption++].ToString() : "Q", MaxUses: optionKeys.Length + 2),
@@ -3557,7 +3557,7 @@ internal sealed class MtcGameCommandSender(
                 new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "S"),
                 new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase),
                     (_, use) => use == 0 ? "G" : "Q",
-                    MaxUses: 2),
+                    MaxUses: 2, SettleFirst: true),
                 new(new Regex(@"<Galactic Bank>", RegexOptions.IgnoreCase),
                     (_, _) =>
                     {
@@ -3611,7 +3611,7 @@ internal sealed class MtcGameCommandSender(
                 new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "S"),
                 new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase),
                     (_, use) => use == 0 ? "P" : "Q",
-                    MaxUses: 2),
+                    MaxUses: 2, SettleFirst: true),
                 new(new Regex(@"<FedPolice>", RegexOptions.IgnoreCase),
                     (_, use) =>
                     {
@@ -3691,7 +3691,7 @@ internal sealed class MtcGameCommandSender(
                     MaxUses: 2),
                 new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase),
                     (_, use) => use == 0 ? "S" : "Q",
-                    MaxUses: 2),
+                    MaxUses: 2, SettleFirst: true),
                 new(new Regex(@"<Shipyards> Your option", RegexOptions.IgnoreCase),
                     (_, _) =>
                     {
@@ -4482,7 +4482,7 @@ internal sealed class MtcGameCommandSender(
             false,
             [
                 new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => dockChoice),
-                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase), (_, use) => use == 0 ? "S" : "Q", MaxUses: 2),
+                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase), (_, use) => use == 0 ? "S" : "Q", MaxUses: 2, SettleFirst: true),
                 new(new Regex(@"<Shipyards> Your option", RegexOptions.IgnoreCase), (_, use) => use == 0 ? "P" : "Q", MaxUses: 2),
                 LimpetScrubStep(),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 4),
@@ -4573,7 +4573,7 @@ internal sealed class MtcGameCommandSender(
             [
                 // StarDock: land (S), Shipyards (S), then P opens holds/fighters/shields; back out with Q after.
                 new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "S"),
-                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase), (_, use) => use == 0 ? "S" : "Q", MaxUses: 2),
+                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase), (_, use) => use == 0 ? "S" : "Q", MaxUses: 2, SettleFirst: true),
                 new(new Regex(@"<Shipyards> Your option", RegexOptions.IgnoreCase), (_, use) => use == 0 ? "P" : "Q", MaxUses: 2),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 3),
                 // The hardware menu: C is shield points; leave once they are bought.
@@ -4790,7 +4790,7 @@ internal sealed class MtcGameCommandSender(
             false,
             [
                 new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "S", MaxUses: 1),
-                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase), (_, use) => use == 0 ? "S" : "Q", MaxUses: 3),
+                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase), (_, use) => use == 0 ? "S" : "Q", MaxUses: 3, SettleFirst: true),
                 new(new Regex(@"<Shipyards> Your option", RegexOptions.IgnoreCase), (_, use) =>
                 {
                     if (use == 0)
@@ -4848,7 +4848,7 @@ internal sealed class MtcGameCommandSender(
             false,
             [
                 new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "S", MaxUses: 1),
-                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase), (_, use) => use == 0 ? "S" : "Q", MaxUses: 3),
+                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase), (_, use) => use == 0 ? "S" : "Q", MaxUses: 3, SettleFirst: true),
                 new(new Regex(@"<Shipyards> Your option", RegexOptions.IgnoreCase), (_, use) =>
                 {
                     if (use == 0)
@@ -4986,7 +4986,7 @@ internal sealed class MtcGameCommandSender(
                 new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "S"),
                 new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase),
                     (_, use) => use == 0 ? "H" : "Q",
-                    MaxUses: 2),
+                    MaxUses: 2, SettleFirst: true),
                 new(new Regex(@"<Hardware Emporium> So what are you looking for", RegexOptions.IgnoreCase),
                     (_, _) =>
                     {
@@ -5394,7 +5394,7 @@ internal sealed class MtcGameCommandSender(
                 // Port menu at StarDock: land on the StarDock itself.
                 new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "S"),
                 new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase),
-                    (_, _) => emporiumVisited ? "Q" : "H", MaxUses: 2),
+                    (_, _) => emporiumVisited ? "Q" : "H", MaxUses: 2, SettleFirst: true),
                 new(new Regex(@"<Hardware Emporium> So what are you looking for", RegexOptions.IgnoreCase),
                     (_, use) =>
                     {
