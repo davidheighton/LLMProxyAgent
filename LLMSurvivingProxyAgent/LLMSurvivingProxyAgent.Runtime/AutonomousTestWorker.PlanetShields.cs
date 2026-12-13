@@ -17,6 +17,7 @@ public sealed partial class AutonomousTestWorker
 {
     private const string ShieldDepotPlanetName = "Farm 3";
     private DateTimeOffset _nextShieldStockAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextShieldGateReportAt = DateTimeOffset.MinValue;
     private int _shieldDepositsLogged;
 
     /// <summary>Planetary shields the depot held when last read; 0 until read.</summary>
@@ -108,6 +109,14 @@ public sealed partial class AutonomousTestWorker
             _shieldDepotStock, (int)Tunable("planet.shield_depot_target"));
         if (amount <= 0 || (spec?.MaxShields ?? 0) <= 0)
         {
+            // Said now and then: the first build stored nothing and nothing showed why (2026-12-13).
+            if (DateTimeOffset.UtcNow >= _nextShieldGateReportAt)
+            {
+                _nextShieldGateReportAt = DateTimeOffset.UtcNow.AddMinutes(30);
+                DeveloperFeedbackLog.Append(new DeveloperFeedbackEntry(DateTimeOffset.UtcNow, agentId, "diagnostic", "planet-shield-gate",
+                    $"Home and storing no shields: ship {snapshot.Ship?.ShipType} has {shields:N0} of {spec?.MaxShields.ToString("N0") ?? "unknown"}; " +
+                    $"depot {_shieldDepotStock:N0} of {(int)Tunable("planet.shield_depot_target"):N0}.", $"{ShieldDepotPlanetName} in sector {home}"));
+            }
             return null;
         }
         _nextShieldStockAt = DateTimeOffset.UtcNow.AddMinutes(Tunable("planet.shield_refill_minutes"));

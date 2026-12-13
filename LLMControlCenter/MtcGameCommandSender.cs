@@ -6786,6 +6786,7 @@ internal sealed class MtcGameCommandSender(
         DateTimeOffset pauseAnsweredAt = DateTimeOffset.MinValue;
         bool totalSeen = false;
         DateTimeOffset keepAliveAt = startedAt;
+        DateTimeOffset lastRowAt = startedAt;
         // The display pages at [Pause] and runs to 4,000+ sectors: a 60-second limit left the listing half read and the session parked
         // mid-display, and TWGS returned the ship to its menu four minutes later (observed 2026-12-06 on every refresh: 05 at 18:37 -> 18:41,
         // 19:03 -> 19:07, 19:23 -> 19:27). The read pages through to the end, and the session is left at the Command prompt.
@@ -6801,12 +6802,19 @@ internal sealed class MtcGameCommandSender(
                     int.TryParse(row.Groups["sector"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int sector) && sector > 0)
                 {
                     sectors.Add(sector);
+                    lastRowAt = DateTimeOffset.UtcNow;
                 }
                 totalSeen |= DeployedFighterTotal.IsMatch(line.Text);
             }
             if (fresh.Length > 0)
             {
                 readTo = fresh.Max(line => line.Timestamp);
+            }
+            // Rows that stop coming mean the list is over or the session is gone: waiting out the full limit held 05 at the game
+            // menu through four reconnects (2026-12-13 00:35-00:40).
+            if (!totalSeen && DateTimeOffset.UtcNow - lastRowAt > TimeSpan.FromSeconds(90))
+            {
+                break;
             }
             // The grid lists fighters in ~24,000 sectors as one unpaged dump (2026-12-08: 3,000 rows a minute, ~7 minutes), and TWGS drops a
             // session that sends nothing for ~4 minutes (01 at 00:37 and 01:25, 05 at 01:57). A bare space every minute keeps it alive.
