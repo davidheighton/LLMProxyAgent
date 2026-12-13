@@ -9264,8 +9264,9 @@ public sealed partial class AutonomousTestWorker(
                 if (fuel > 0)
                 {
                     _transWarpFuelBoughtAt = DateTimeOffset.UtcNow;
-                    return RecordPlanetStep(currentAgentId, situation, "TransWarp fuel bought", "BuyFuelOre",
+                    RecordPlanetStep(currentAgentId, situation, "TransWarp fuel bought", "BuyFuelOre",
                         $"Bought {fuel} Fuel Ore at sector {origin} to keep the strike reserve and TransWarp to {label} {target}.");
+                    return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
                 }
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -9298,8 +9299,9 @@ public sealed partial class AutonomousTestWorker(
                     if (fuel > 0)
                     {
                         _transWarpFuelBoughtAt = DateTimeOffset.UtcNow;
-                        return RecordPlanetStep(currentAgentId, situation, "TransWarp fuel bought", "BuyFuelOre",
+                        RecordPlanetStep(currentAgentId, situation, "TransWarp fuel bought", "BuyFuelOre",
                             $"Bought {fuel} Fuel Ore at sector {origin} to TransWarp to {label} {target}.");
+                        return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
                     }
                 }
                 if (fuelAboard)
@@ -12045,8 +12047,9 @@ public sealed partial class AutonomousTestWorker(
                 int bought = await planets.BuyFuelOreAsync(currentAgentId, 2 * CaptureFuelReserve, cancellationToken).ConfigureAwait(false);
                 if (bought > 0)
                 {
-                    return RecordPlanetStep(currentAgentId, situation, "Capture fuel bought", "BuyFuelOre",
+                    RecordPlanetStep(currentAgentId, situation, "Capture fuel bought", "BuyFuelOre",
                         $"Bought {bought} Fuel Ore to answer distress calls by TransWarp.");
+                    return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
                 }
             }
             return null;
@@ -13252,10 +13255,15 @@ public sealed partial class AutonomousTestWorker(
             _fuelPortSkippedUntil[sector] = DateTimeOffset.UtcNow.AddHours(1);
             _nextCaptureFuelAt = DateTimeOffset.MinValue;
         }
-        return bought > 0
-            ? RecordPlanetStep(currentAgentId, situation, "Strike fuel bought", "BuyFuelOre",
-                $"Bought {bought} of {wanted} Fuel Ore to answer a strike call by TransWarp.")
-            : null;
+        if (bought <= 0)
+        {
+            return null;
+        }
+        RecordPlanetStep(currentAgentId, situation, "Strike fuel bought", "BuyFuelOre",
+            $"Bought {bought} of {wanted} Fuel Ore to answer a strike call by TransWarp.");
+        // Read the ship again: with the old figure the pilot held for the whole fuel-run cooldown (observed 2026-12-13 01:07:
+        // 05 bought 78 Fuel Ore, then reported "42 aboard" and held for nine minutes).
+        return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Both members warp from the staging sector into the alien's at the posted moment.</summary>
@@ -13850,7 +13858,8 @@ public sealed partial class AutonomousTestWorker(
             int bought = await planets.BuyFuelOreAsync(currentAgentId, load, cancellationToken).ConfigureAwait(false);
             if (bought > 0)
             {
-                return RecordPlanetStep(currentAgentId, situation, "TransWarp fuel bought", "BuyFuelOre", $"Bought {bought} Fuel Ore at sector {sector} ({why}).");
+                RecordPlanetStep(currentAgentId, situation, "TransWarp fuel bought", "BuyFuelOre", $"Bought {bought} Fuel Ore at sector {sector} ({why}).");
+                return await RefreshAfterBankAsync(currentAgentId, sessionState, cancellationToken).ConfigureAwait(false);
             }
         }
         int? home = _team.HomeSector ?? _home?.HomeSector;
