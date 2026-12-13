@@ -5958,13 +5958,22 @@ internal sealed class MtcGameCommandSender(
     {
         ValidateAgentId(agentId);
         int moved = 0;
+        // A fighter report redisplays "Planet command" before the game takes our T. Ending on that left "(L)eave or (T)ake"
+        // open; the Q that followed is ignored there without a reply, and the silence dropped the connection (2026-12-12).
+        bool directionChosen = false;
+        int earlyPlanetPrompts = 0;
         PlanetDialogResult result = await RunPlanetDialogAsync(
             take ? "Taking planet product" : "Leaving planet product",
             "T",
             false,
             [
                 new(new Regex(@"Display planet", RegexOptions.IgnoreCase), (_, _) => "N"),
-                new(new Regex(@"\(L\)eave or \(T\)ake", RegexOptions.IgnoreCase), (_, _) => take ? "T" : "L"),
+                new(new Regex(@"\(L\)eave or \(T\)ake", RegexOptions.IgnoreCase), (_, _) =>
+                {
+                    directionChosen = true;
+                    return take ? "T" : "L";
+                }),
+                new(PlanetCommandPrompt, (_, _) => PlanetDialogSkip, MaxUses: 1),
                 new(new Regex(@"\(1\)\s*Ore", RegexOptions.IgnoreCase),
                     (_, _) => ((int)product).ToString(CultureInfo.InvariantCulture)),
                 new(PlanetProductAmountPrompt,
@@ -5976,7 +5985,7 @@ internal sealed class MtcGameCommandSender(
                     },
                     AppendEnter: true)
             ],
-            prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
+            prompt => PlanetCommandPrompt.IsMatch(prompt.Text) && (directionChosen || earlyPlanetPrompts++ > 0),
             cancellationToken).ConfigureAwait(false);
         TWXProxy.Core.GlobalModules.DebugLog(
             $"[PlanetProduct] {(take ? "take" : "leave")} {product} x{moved}: " +
