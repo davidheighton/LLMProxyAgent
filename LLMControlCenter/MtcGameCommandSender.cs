@@ -3361,6 +3361,10 @@ internal sealed class MtcGameCommandSender(
                 }
                 TWXProxy.Core.GlobalModules.DebugLog(
                     $"[Planet] {description}: unrecognized prompt '{Shorten(prompt.Text)}'; {(backedOut ? "backed out with Q" : "nothing sent")}.\n");
+                // What the game said is the only way to tell why (Farm 2 "Land on which planet" -> 9 -> Command prompt, 2026-12-12).
+                TWXProxy.Core.GlobalModules.DebugLog($"[Planet] {description}: the game's last lines: {string.Join(
+                    " / ", (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= startedAt)
+                        .Select(line => line.Text.Trim()).Where(text => text.Length > 0).TakeLast(14))}\n");
                 throw new InvalidDataException(
                     $"{description} stopped at an unrecognized prompt: '{Shorten(prompt.Text)}'. " +
                     (backedOut ? "Backed out with Q." : "No response was sent."));
