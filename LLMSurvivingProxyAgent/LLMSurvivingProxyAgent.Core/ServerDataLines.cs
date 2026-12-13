@@ -12,6 +12,10 @@ public static class ServerDataLines
     private static readonly Regex DataLine = new(
         // A ship row of a sector display, unterminated: "MC Colonial 02 [Owned by]".
         @"\[Owned by\]|" +
+        // An alien listing's race name before its ships arrive ("Dominion:"), and a Corporate command line before its
+        // "(?=Help)?" (both 2026-12-12).
+        @"^\s*(?:Borg|Breen|Cardassian|Dominion|Ferengi|Hirogen|Kazon|Klingon|Romulan|Romulen|Species 8472|Vidiians?)\s*:\s*$|" +
+        @"^\s*Corporate command \[TL=[\d:]+\]\s*$|" +
         @"^\s*(?:(?:Traders|Ships|Fighters|Planets|Ports|Beacon|Mines|Limpets|NavHaz|Federals|Aliens|Warps to Sector\(s\))\s*:" +
         @"|[A-Z][\w']*\s{2,}:" +
         @"|Deployed Fighters Report\b" +
