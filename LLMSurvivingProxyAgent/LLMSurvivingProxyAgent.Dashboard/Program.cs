@@ -111,7 +111,10 @@ public static class DashboardApplication
         builder.Services.AddSingleton<ProxyGameEventHub>();
         builder.Services.AddSingleton<ProxyGameCommandBroker>();
         builder.Services.AddSingleton<IAutonomousMoveApprovalGate, AutonomousMoveApprovalGate>();
-        builder.Services.AddSingleton<AutonomousTestWorkerStatusStore>();
+        builder.Services.AddSingleton(new AutonomousTestWorkerStatusStore
+        {
+            ActivityLogDirectory = Path.Combine(dataDirectory, "activity")
+        });
         builder.Services.AddSingleton<ILlmInteractionHistoryStore>(
         _ => new SqliteLlmInteractionHistoryStore(BuildConnectionString(trajectoryDatabasePath)));
         builder.Services.AddSingleton<ITrajectoryStore>(_ =>
@@ -306,7 +309,12 @@ public static class DashboardApplication
         builder.Services.AddSingleton<IAgentRuntime>(sp => sp.GetRequiredService<AgentRuntimeQueue>());
         builder.Services.AddHostedService<AgentRuntimeWorker>();
         builder.Services.AddSingleton<GoalProposalService>();
-        builder.Services.AddHttpClient<IStrategicReasoningProvider, OllamaReasoningProvider>();
+        // Strategic reviews run on a larger model with a long prompt and can take well over the default 100 seconds.
+        builder.Services.AddHttpClient<IStrategicReasoningProvider, OllamaReasoningProvider>(
+            client => client.Timeout = TimeSpan.FromMinutes(5));
+        // The CEO strategist (Phase 2) uses the same larger model in the background.
+        builder.Services.AddHttpClient<ICorpStrategyProvider, OllamaCorpStrategyProvider>(
+            client => client.Timeout = TimeSpan.FromMinutes(5));
         if (autonomousTestingEnabled)
         {
         if (!pilotBrain.Endpoint.IsLoopback || !strategicBrain.Endpoint.IsLoopback || !reactiveBrain.Endpoint.IsLoopback)
@@ -335,7 +343,9 @@ public static class DashboardApplication
                 serviceProvider.GetRequiredService<GoalProposalService>(),
                 serviceProvider.GetRequiredService<StrategicReviewService>(),
                 strategicBrain,
-                serviceProvider.GetRequiredService<ILogger<StrategicReviewAutonomousActionObjectiveProvider>>());
+                serviceProvider.GetRequiredService<ILogger<StrategicReviewAutonomousActionObjectiveProvider>>(),
+                timeProvider: null,
+                backgroundReviews: true);
             return new AutonomousTestWorker(
                 autonomousTestAgentId,
                 modelName,
@@ -385,6 +395,8 @@ public static class DashboardApplication
                           ? new EpisodeResultFileWriter(resultPath, serviceProvider.GetRequiredService<ITrajectoryStore>())
                           : null),
                 identityModelName: reactiveModel,
+                corpStrategyProvider: serviceProvider.GetService<ICorpStrategyProvider>(),
+                strategicModelName: strategicModel,
                 playbookGuidanceProvider: serviceProvider.GetRequiredService<IPlaybookGuidanceProvider>(),
                 playbookMemoryId: playbookMemoryId,
                 pilotModelTemplate: pilotBrain,

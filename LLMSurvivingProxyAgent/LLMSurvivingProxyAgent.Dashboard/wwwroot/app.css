@@ -843,3 +843,9 @@ small {
         flex-direction: column;
     }
 }
+
+/* Corp status page */
+.corp-tabs { margin-top: 1.5rem; flex-wrap: wrap; }
+.corp-tabs .nav-link { cursor: pointer; }
+.corp-tab-body { padding: 1rem 0; overflow-x: auto; }
+.corp-reason td { border-top: 0; padding-top: 0; font-size: 0.8rem; color: var(--bs-secondary-color, #6c757d); }

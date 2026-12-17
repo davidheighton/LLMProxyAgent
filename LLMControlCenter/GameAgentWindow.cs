@@ -1086,7 +1086,7 @@ internal sealed class GameAgentWindow : Window
     private static IntegrationChoice FindIntegrationChoice(string provider)
         => BuildIntegrationChoices()
             .FirstOrDefault(choice => string.Equals(choice.Id, provider, StringComparison.OrdinalIgnoreCase))
-           ?? new IntegrationChoice("lmstudio", "LM Studio");
+           ?? new IntegrationChoice("ollama", "Ollama");
 
     private static IReadOnlyList<IntegrationChoice> BuildIntegrationChoices()
         => GameAgentProviders.Choices

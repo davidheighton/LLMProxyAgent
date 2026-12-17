@@ -34,6 +34,26 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                 : null);
     }
 
+    public Task<IReadOnlyDictionary<int, string>> GetClassZeroPortsAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        var ports = new Dictionary<int, string>();
+        if (database is not null)
+        {
+            void Add(int sector, string name)
+            {
+                if (sector > 0 && sector != ushort.MaxValue && sector <= database.SectorCount)
+                {
+                    ports[sector] = name;
+                }
+            }
+            Add(database.DBHeader.Rylos, "Rylos");
+            Add(database.DBHeader.AlphaCentauri, "Alpha Centauri");
+        }
+        return Task.FromResult<IReadOnlyDictionary<int, string>>(ports);
+    }
+
     public Task<int?> GetNextSectorTowardStarDockAsync(
         int currentSector,
         CancellationToken cancellationToken = default)
@@ -63,6 +83,45 @@ internal sealed class MtcFreshAdjacentSectorProvider(
 
         IReadOnlyList<int> path = database.CalculateShortestPath(currentSector, targetSector);
         return Task.FromResult<int?>(path.Count > 1 ? path[1] : null);
+    }
+
+    public Task<IReadOnlyList<int>> GetOwnedFighterSectorsNextToAsync(int sector, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        Core.SectorData? target = sector > 0 && database is not null && sector <= database.SectorCount
+            ? database.GetSector(sector)
+            : null;
+        if (target is null)
+        {
+            return Task.FromResult<IReadOnlyList<int>>([]);
+        }
+        // Sectors that warp into it, and its own warps (lanes are mostly two-way) when the map has no incoming list.
+        IEnumerable<int> around = target.WarpsIn.Select(warp => (int)warp)
+            .Concat(target.Warp.Where(warp => warp > 0).Select(warp => (int)warp))
+            .Distinct()
+            .Where(candidate => candidate > 0 && candidate != sector && candidate <= database!.SectorCount);
+        int[] owned = around
+            .Where(candidate => database!.GetSector(candidate)?.Fighters is { Quantity: > 0 } fighters &&
+                                (string.Equals(fighters.Owner, "yours", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(fighters.Owner, "belong to your Corp", StringComparison.OrdinalIgnoreCase)))
+            .ToArray();
+        return Task.FromResult<IReadOnlyList<int>>(owned);
+    }
+
+    public Task<int?> GetOwnedFighterCountAsync(int sector, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        Core.SpaceObject? fighters = sector > 0 && database is not null && sector <= database.SectorCount
+            ? database.GetSector(sector)?.Fighters
+            : null;
+        int? owned = fighters is { Quantity: > 0 } &&
+                     (string.Equals(fighters.Owner, "yours", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(fighters.Owner, "belong to your Corp", StringComparison.OrdinalIgnoreCase))
+            ? (int)Math.Min(int.MaxValue, fighters.Quantity)
+            : null;
+        return Task.FromResult(owned);
     }
 
     public Task<bool> HasFreshOwnedFighterInSectorAsync(
@@ -113,6 +172,22 @@ internal sealed class MtcFreshAdjacentSectorProvider(
         return Task.FromResult<bool?>(isFederationSpace);
     }
 
+    public Task<int?> GetPortClassAsync(
+        int sector,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        if (database is null || sector < 1 || sector > database.SectorCount)
+        {
+            return Task.FromResult<int?>(null);
+        }
+
+        Core.SectorData? sectorData = database.GetSector(sector);
+        return Task.FromResult<int?>(
+            sectorData?.SectorPort is { Dead: false, ClassIndex: >= 1 and <= 8 } port ? port.ClassIndex : null);
+    }
+
     public Task<int?> GetCurrentRefurbPortClassAsync(
         int sector,
         CancellationToken cancellationToken = default)
@@ -137,7 +212,291 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                 : null);
     }
 
-    public Task<int?> GetNextSectorTowardNearestRefurbPortAsync(
+    public Task<IReadOnlyList<int>> GetRouteAsync(
+        int currentSector,
+        int targetSector,
+        CancellationToken cancellationToken = default) =>
+        GetRouteAvoidingAsync(currentSector, targetSector, new HashSet<int>(), cancellationToken);
+
+    public Task<IReadOnlyList<int>> GetRouteAvoidingAsync(
+        int currentSector,
+        int targetSector,
+        IReadOnlySet<int> avoidSectors,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        if (database is null ||
+            currentSector < 1 ||
+            currentSector > database.SectorCount ||
+            targetSector < 1 ||
+            targetSector > database.SectorCount)
+        {
+            return Task.FromResult<IReadOnlyList<int>>(Array.Empty<int>());
+        }
+
+        if (currentSector == targetSector)
+        {
+            return Task.FromResult<IReadOnlyList<int>>([currentSector]);
+        }
+
+        var avoids = new HashSet<int>(avoidSectors);
+        // Recorded hostile fighters or mines (Ferrengi toll sectors, enemy grids) are routed around too; the travel
+        // routine refused such a hop only after the route was already chosen through it.
+        for (int sector = 1; sector <= database.SectorCount; sector++)
+        {
+            if (IsHostileSector(database, sector))
+            {
+                avoids.Add(sector);
+            }
+        }
+        avoids.Remove(currentSector);
+        avoids.Remove(targetSector);
+        IReadOnlyList<int> path = database.CalculateShortestPath(currentSector, targetSector, avoids);
+        return Task.FromResult<IReadOnlyList<int>>(
+            path.Count > 1 ? path.ToArray() : Array.Empty<int>());
+    }
+
+    public Task<IReadOnlyList<int>> GetRouteThroughHostilesAsync(
+        int currentSector,
+        int targetSector,
+        IReadOnlySet<int> avoidSectors,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        if (database is null ||
+            currentSector < 1 ||
+            currentSector > database.SectorCount ||
+            targetSector < 1 ||
+            targetSector > database.SectorCount ||
+            currentSector == targetSector)
+        {
+            return Task.FromResult<IReadOnlyList<int>>(Array.Empty<int>());
+        }
+
+        var avoids = new HashSet<int>(avoidSectors);
+        avoids.Remove(currentSector);
+        avoids.Remove(targetSector);
+        IReadOnlyList<int> path = database.CalculateShortestPath(currentSector, targetSector, avoids);
+        return Task.FromResult<IReadOnlyList<int>>(
+            path.Count > 1 ? path.ToArray() : Array.Empty<int>());
+    }
+
+    private const int TerraSector = 1;
+    private const int FederationSpaceLastSector = 10;
+    private const int MinimumHomeBubbleSize = 5;
+    private const int MaximumHomeBubbleSize = 150;
+
+    public Task<IReadOnlyList<AutonomousHomeCandidate>> GetHomeCandidatesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        if (database is null)
+        {
+            return Task.FromResult<IReadOnlyList<AutonomousHomeCandidate>>([]);
+        }
+
+        int starDockSector = database.DBHeader.StarDock;
+        var candidates = new List<AutonomousHomeCandidate>();
+        foreach (Core.BubbleInfo bubble in Core.ProxyGameOperations.GetBubbles(database, MaximumHomeBubbleSize))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (bubble.Gapped ||
+                bubble.GateCount != 1 ||
+                bubble.Size < MinimumHomeBubbleSize ||
+                bubble.Sectors.Any(sector =>
+                    sector <= FederationSpaceLastSector ||
+                    sector == starDockSector ||
+                    IsHostileSector(database, sector) ||
+                    database.GetPlanetsInSector(sector).Any(planet => !IsFriendlyOwner(planet.Owner))))
+            {
+                continue;
+            }
+
+            int home = bubble.Deepest;
+            IReadOnlyList<int> fromTerra = database.CalculateShortestPath(TerraSector, home);
+            IReadOnlyList<int> fromDock = starDockSector > 0
+                ? database.CalculateShortestPath(starDockSector, home)
+                : [];
+            if (fromTerra.Count < 2 || fromDock.Count < 2 && starDockSector > 0)
+            {
+                continue;
+            }
+
+            int portsInside = bubble.Sectors.Count(sector =>
+                database.GetSector(sector)?.SectorPort is { Dead: false, ClassIndex: > 0 });
+            // Planet-farm markets (user guidance): SBB ports first (sell planet Organics and Equipment, buy out Fuel
+            // Ore for the planets), then SxB (SSB) and BBB.
+            int sbbPorts = bubble.Sectors.Count(sector =>
+                database.GetSector(sector)?.SectorPort is { Dead: false, ClassIndex: 3 });
+            int goodPorts = bubble.Sectors.Count(sector =>
+                database.GetSector(sector)?.SectorPort is { Dead: false, ClassIndex: 4 or 8 });
+            int terraHops = fromTerra.Count - 1;
+            int dockHops = fromDock.Count > 1 ? fromDock.Count - 1 : 0;
+            // Deeper and larger bubbles are harder to reach for raiders; every hop to Terra is paid twice per
+            // colonist run, the StarDock trip only per Genesis restock.
+            double score =
+                bubble.MaxDepth * 3.0 +
+                Math.Min((int)bubble.Size, 40) * 0.5 +
+                Math.Min(portsInside, 3) * 4.0 +
+                Math.Min(sbbPorts, 2) * 15.0 +
+                Math.Min(goodPorts, 2) * 6.0 -
+                terraHops * 2.0 -
+                dockHops * 1.0;
+            // Farm sites (user, 2026-11-27): every sector behind the single gate can hold planets; the deeper, the
+            // safer. Depth is the hop count from the gate.
+            int[] deepestFirst = bubble.Sectors
+                .Where(sector => sector != bubble.Gate)
+                .Select(sector => (Sector: sector, Hops: database.CalculateShortestPath(bubble.Gate, sector).Count))
+                .Where(entry => entry.Hops >= 2)
+                .OrderByDescending(entry => entry.Hops)
+                .ThenBy(entry => entry.Sector)
+                .Select(entry => (int)entry.Sector)
+                .ToArray();
+            candidates.Add(new AutonomousHomeCandidate(
+                home,
+                bubble.Gate,
+                bubble.Size,
+                bubble.MaxDepth,
+                terraHops,
+                dockHops,
+                portsInside,
+                Math.Round(score, 1))
+            {
+                SectorsDeepestFirst = deepestFirst
+            });
+        }
+
+        return Task.FromResult<IReadOnlyList<AutonomousHomeCandidate>>(
+            candidates.OrderByDescending(candidate => candidate.Score).Take(10).ToArray());
+
+        static bool IsFriendlyOwner(string? owner) =>
+            string.IsNullOrWhiteSpace(owner) ||
+            owner.Contains("yours", StringComparison.OrdinalIgnoreCase) ||
+            owner.Contains("your Corp", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public Task<IReadOnlyList<AutonomousNearbyPort>> GetPortsWithinHopsAsync(
+        int sector,
+        int maxHops,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        if (database is null || sector < 1 || sector > database.SectorCount || maxHops < 0)
+        {
+            return Task.FromResult<IReadOnlyList<AutonomousNearbyPort>>([]);
+        }
+        // Breadth-first over the recorded outgoing warps, so the hops are the warps a ship flies from the sector.
+        var hops = new Dictionary<int, int> { [sector] = 0 };
+        var frontier = new Queue<int>();
+        frontier.Enqueue(sector);
+        var ports = new List<AutonomousNearbyPort>();
+        while (frontier.Count > 0)
+        {
+            int current = frontier.Dequeue();
+            Core.SectorData? data = database.GetSector(current);
+            if (data is null)
+            {
+                continue;
+            }
+            if (data.SectorPort is { Dead: false, ClassIndex: >= 1 and <= 8 } port)
+            {
+                ports.Add(new AutonomousNearbyPort(current, port.ClassIndex, hops[current],
+                    Amount(port, Core.ProductType.FuelOre), Amount(port, Core.ProductType.Organics), Amount(port, Core.ProductType.Equipment)));
+            }
+            if (hops[current] >= maxHops)
+            {
+                continue;
+            }
+            foreach (ushort warp in data.Warp)
+            {
+                if (warp > 0 && warp <= database.SectorCount && hops.TryAdd(warp, hops[current] + 1))
+                {
+                    frontier.Enqueue(warp);
+                }
+            }
+        }
+        return Task.FromResult<IReadOnlyList<AutonomousNearbyPort>>(ports);
+
+        // A zero amount with no percentage is a port report never seen, not an empty port.
+        static int? Amount(Core.Port port, Core.ProductType product) =>
+            port.ProductAmount.TryGetValue(product, out ushort amount) &&
+            (amount > 0 || port.ProductPercent.TryGetValue(product, out byte percent) && percent > 0)
+                ? amount
+                : null;
+    }
+
+    public Task<IReadOnlyList<int>> GetBubbleSectorsDeepestFirstAsync(
+        int sector,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        if (database is null || sector < 1 || sector > database.SectorCount)
+        {
+            return Task.FromResult<IReadOnlyList<int>>([]);
+        }
+        foreach (Core.BubbleInfo bubble in Core.ProxyGameOperations.GetBubbles(database, MaximumHomeBubbleSize))
+        {
+            if (bubble.Gapped || bubble.GateCount != 1 || !bubble.Sectors.Any(member => member == sector))
+            {
+                continue;
+            }
+            int[] deepestFirst = bubble.Sectors
+                .Where(member => member != bubble.Gate)
+                .Select(member => (Sector: (int)member, Hops: database.CalculateShortestPath(bubble.Gate, member).Count))
+                .OrderByDescending(entry => entry.Hops)
+                .ThenBy(entry => entry.Sector)
+                .Select(entry => entry.Sector)
+                .ToArray();
+            return Task.FromResult<IReadOnlyList<int>>(deepestFirst);
+        }
+        return Task.FromResult<IReadOnlyList<int>>([]);
+    }
+
+    public Task<bool> IsSectorHazardousAsync(
+        int sector,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        if (database is null || sector < 1 || sector > database.SectorCount)
+        {
+            return Task.FromResult(false);
+        }
+
+        Core.SectorData? sectorData = database.GetSector(sector);
+        bool hazardous =
+            IsHostile(sectorData?.Fighters) ||
+            IsHostile(sectorData?.MinesArmid);
+        return Task.FromResult(hazardous);
+
+        static bool IsHostile(Core.SpaceObject? spaceObject) =>
+            spaceObject is { Quantity: > 0 } &&
+            !string.Equals(spaceObject.Owner, "yours", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(spaceObject.Owner, "belong to your Corp", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public async Task<int?> GetNextSectorTowardNearestRefurbPortAsync(
+        int currentSector,
+        CancellationToken cancellationToken = default)
+    {
+        int? target = await GetNearestRefurbPortSectorAsync(currentSector, cancellationToken)
+            .ConfigureAwait(false);
+        if (target is not { } refurbSector)
+        {
+            return null;
+        }
+
+        IReadOnlyList<int> route = await GetRouteAsync(currentSector, refurbSector, cancellationToken)
+            .ConfigureAwait(false);
+        return route.Count > 1 ? route[1] : null;
+    }
+
+    public Task<int?> GetNearestRefurbPortSectorAsync(
         int currentSector,
         CancellationToken cancellationToken = default)
     {
@@ -199,13 +558,10 @@ internal sealed class MtcFreshAdjacentSectorProvider(
             }
         }
 
-        if (bestTarget is not { } target || target == currentSector)
-        {
-            return Task.FromResult<int?>(null);
-        }
-
-        IReadOnlyList<int> shortestPath = database.CalculateShortestPath(currentSector, target);
-        return Task.FromResult<int?>(shortestPath.Count > 1 ? shortestPath[1] : null);
+        return Task.FromResult<int?>(
+            bestTarget is { } target && target != currentSector
+                ? target
+                : null);
     }
 
     public Task<AutonomousPortTradeOpportunity?> GetOpportunityAsync(
@@ -563,7 +919,9 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                     preferredProduct,
                     snapshot.SynchronizedCredits,
                     snapshot.HoldsEmpty);
-                if (product is not { } tradeProduct)
+                if (product is not { } tradeProduct ||
+                    !HasTradeStock(seller.SectorPort, tradeProduct, snapshot.HoldsEmpty) ||
+                    !HasTradeStock(buyer.SectorPort, tradeProduct, snapshot.HoldsEmpty))
                 {
                     continue;
                 }
@@ -886,6 +1244,41 @@ internal sealed class MtcFreshAdjacentSectorProvider(
         snapshot.Organics is > 0 ||
         snapshot.Equipment is > 0;
 
+    /// <summary>
+    /// True when the port's last reported quantity of the product (stock for a seller, remaining demand for a buyer)
+    /// is enough for a worthwhile load, or when the port has never reported quantities.
+    /// </summary>
+    internal static bool HasTradeStock(Core.Port port, TradeProduct product, int? emptyHolds)
+    {
+        if (port.Update == default)
+        {
+            return true;
+        }
+
+        Core.ProductType type = product switch
+        {
+            TradeProduct.FuelOre => Core.ProductType.FuelOre,
+            TradeProduct.Organics => Core.ProductType.Organics,
+            _ => Core.ProductType.Equipment
+        };
+        int minimum = Math.Max(MinimumTradeStock, (emptyHolds ?? 0) / 3);
+        return port.ProductAmount.TryGetValue(type, out ushort amount) && amount >= minimum;
+    }
+
+    private const int MinimumTradeStock = 10;
+
+    /// <summary>A sector holding another player's or an alien's fighters or mines (toll, combat, or damage).</summary>
+    private static bool IsHostileSector(Core.ModDatabase database, int sector)
+    {
+        Core.SectorData? data = database.GetSector(sector);
+        return IsHostileObject(data?.Fighters) || IsHostileObject(data?.MinesArmid);
+
+        static bool IsHostileObject(Core.SpaceObject? spaceObject) =>
+            spaceObject is { Quantity: > 0 } &&
+            !string.Equals(spaceObject.Owner, "yours", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(spaceObject.Owner, "belong to your Corp", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static AutonomousPortTradeOpportunity? FindNearestTradePlan(
         Core.ModDatabase database,
         int currentSector,
@@ -937,6 +1330,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
             IReadOnlyList<int> path = database.CalculateShortestPath(currentSector, sellerSector);
             if (path.Count == 0 ||
                 (sellerSector != currentSector && path.Count <= 1) ||
+                path.Skip(1).Any(sector => IsHostileSector(database, sector)) ||
                 (scannerless && !IsScannerlessRouteAllowed(database, path, starDockSector)))
             {
                 continue;
@@ -957,6 +1351,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                 Core.Port buyerPort = ports[buyerSector];
                 IReadOnlyList<int> pairPath = database.CalculateShortestPath(sellerSector, buyerSector);
                 if (pairPath.Count is < 2 or > MaximumPortPairTradeHops + 1 ||
+                    pairPath.Any(sector => IsHostileSector(database, sector)) ||
                     (scannerless &&
                      !IsScannerlessRouteAllowed(database, pairPath, starDockSector)))
                 {
@@ -968,8 +1363,12 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                     preferredProduct,
                     availableCredits,
                     emptyHolds);
-                if (product is not { } tradeProduct)
+                if (product is not { } tradeProduct ||
+                    !HasTradeStock(sellerPort, tradeProduct, emptyHolds) ||
+                    !HasTradeStock(buyerPort, tradeProduct, emptyHolds))
                 {
+                    // A drained seller (or a buyer that has filled its demand) makes the pair worthless even though
+                    // the port classes still match; observed: Fuel Ore stock 67 -> 6 -> 1 -> 0 while the loop went on.
                     continue;
                 }
                 int productPriority =
@@ -981,7 +1380,9 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                         sellerPort.ClassIndex,
                         null,
                         availableCredits,
-                        emptyHolds) is { } returnProduct
+                        emptyHolds) is { } returnProduct &&
+                    HasTradeStock(buyerPort, returnProduct, emptyHolds) &&
+                    HasTradeStock(sellerPort, returnProduct, emptyHolds)
                     ? PortTradeCompatibility.EstimateTripProfit(returnProduct, availableCredits, emptyHolds)
                     : 0;
                 double profitPerHop =
@@ -1211,7 +1612,9 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                 preferredProduct,
                 creditsAfterSale,
                 emptyHoldsAfterSale);
-            if (product is not { } tradeProduct)
+            if (product is not { } tradeProduct ||
+                !HasTradeStock(sellerPort, tradeProduct, emptyHoldsAfterSale) ||
+                !HasTradeStock(ports[partnerSector], tradeProduct, emptyHoldsAfterSale))
             {
                 continue;
             }

@@ -238,7 +238,17 @@ public sealed class StrategicReviewService(
             AgentId = agentId,
             ReactiveActivity = AnalyzeReactiveActivity(recentReactiveEvents, previousReviews, now),
             ReviewReason = reviewReason,
-            IntegratedGameClient = integratedGameClient
+            // Only the scripts the worker can run: the whole catalog (hundreds of unreviewed filenames such as
+            // combat-defense/*.ts) padded every 8b review prompt to ~41 KB.
+            IntegratedGameClient = integratedGameClient is null
+                ? null
+                : integratedGameClient with
+                {
+                    ScriptCatalogEntries = integratedGameClient.ScriptCatalogEntries
+                        .Where(entry => integratedGameClient.ScriptCapabilities.Any(capability =>
+                            string.Equals(capability.Reference, entry.File, StringComparison.OrdinalIgnoreCase)))
+                        .ToArray()
+                }
         };
 
         var assessment = await reasoningProvider.AssessAsync(model, context, cancellationToken);
@@ -315,6 +325,16 @@ public sealed class StrategicReviewService(
             case ObjectiveDecision.ProposeAndSelect:
             {
                 var proposedGoal = assessment.NewObjective!;
+                // A ship that already has a Density or Holo scanner (Holo includes density scanning) never needs another;
+                // the small model keeps proposing the purchase anyway (user 2026-12-07), so refuse it here.
+                if ((snapshot.HoloScannerInstalled is true || snapshot.DensityScannerInstalled is true) &&
+                    proposedGoal.Goal.Contains("scanner", StringComparison.OrdinalIgnoreCase) &&
+                    (proposedGoal.Goal.Contains("purchase", StringComparison.OrdinalIgnoreCase) ||
+                     proposedGoal.Goal.Contains("buy", StringComparison.OrdinalIgnoreCase) ||
+                     proposedGoal.Goal.Contains("acquire", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return "Refused a scanner purchase objective: the ship already has a scanner with density capability.";
+                }
                 var citedNodes = knowledgeNodes
                     .Where(node => proposedGoal.SupportingKnowledgeNodeIds.Contains(node.Id, StringComparer.Ordinal))
                     .ToDictionary(node => node.Id, StringComparer.Ordinal);

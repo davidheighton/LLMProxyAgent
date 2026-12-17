@@ -66,6 +66,7 @@ public sealed record SchedulerSettings(
     string ResultDirectory,
     bool CreateAccounts = true,
     string? PilotModel = null,
+    string? TeamId = null,
     string? MemoryId = null);
 
 /// <summary>Stop conditions and pacing for an unattended rolling run.</summary>
@@ -146,7 +147,11 @@ public sealed class HarnessScheduler(
     private async Task<HarnessEpisode> RunOneAsync(HarnessEpisode episode, CancellationToken cancellationToken)
     {
         string resultPath = Path.Combine(settings.ResultDirectory, $"{episode.EpisodeId}.segment-{episode.Segments + 1}.json");
-        var options = new EpisodeOptions(episode.EpisodeId, settings.Goal, settings.WallClockCap)
+        // A corp member plays for the team, not to finish its own ship: with a team the goal is TeamCorporation, so a
+        // fully upgraded member is not ended at login (observed 2026-12-03/04: members 01 and 05 ended "Completed" within
+        // a minute of every resume, because the batch was created with FullyUpgradedShip).
+        EpisodeGoal goal = string.IsNullOrWhiteSpace(settings.TeamId) ? settings.Goal : EpisodeGoal.TeamCorporation;
+        var options = new EpisodeOptions(episode.EpisodeId, goal, settings.WallClockCap)
         {
             ResultPath = resultPath,
             ExitOnEnd = true,
@@ -159,6 +164,11 @@ public sealed class HarnessScheduler(
             "--agent-id", episode.AgentId,
             "--game-profile", episode.ProfileFileName
         };
+        if (!string.IsNullOrWhiteSpace(settings.TeamId))
+        {
+            arguments.Add("--team-id");
+            arguments.Add(settings.TeamId);
+        }
         if (settings.CreateAccounts)
         {
             arguments.Add("--create-account-if-needed");

@@ -179,7 +179,10 @@ namespace TWXProxy.Core
         private long _pendingLocalInputProbeUtcTicks = 0;
         private int _pendingLocalInputProbeBytes = 0;
         private string _pendingLocalInputProbeSummary = string.Empty;
-        private static readonly TimeSpan LocalInputResponseTimeout = TimeSpan.FromSeconds(15);
+        // The game ignores a key it does not expect without a word (Q at a yes/no question), so silence is not a dead link.
+        // At 15 s live sessions were dropped mid-routine (2026-12-12); the stuck-prompt recovery answers within about 60 s,
+        // and its reply clears the probe. The server answers no telnet query that would tell the two apart.
+        private static readonly TimeSpan LocalInputResponseTimeout = TimeSpan.FromSeconds(90);
         private static readonly TimeSpan ServerStaleWatchdogInterval = TimeSpan.FromSeconds(1);
         private static readonly TimeSpan DeferredLocalOutputQuietDelay = TimeSpan.FromMilliseconds(100);
         public bool AutoReconnect { get => _autoReconnect; set => _autoReconnect = value; }
@@ -1153,8 +1156,8 @@ namespace TWXProxy.Core
                         // Send buffered data outside the lock
                         if (bufferedData != null && _serverStream != null)
                         {
-                            await SendToServerAsync(bufferedData);
                             MarkLocalInputProbe(bufferedData);
+                            await SendToServerAsync(bufferedData);
                         }
                     }
 
@@ -1410,6 +1413,8 @@ namespace TWXProxy.Core
             _pendingLocalInputProbeSummary = string.Empty;
         }
 
+        // Call before the send: a LAN server can reply before the send's continuation runs, and a probe armed after that
+        // reply waits for data a quiet prompt never sends, so a live connection was dropped (332 times on one member).
         private void MarkLocalInputProbe(byte[] data)
         {
             if (!ShouldProbeForServerResponse(data))
@@ -1567,8 +1572,8 @@ namespace TWXProxy.Core
                                         else
                                         {
                                             byte[] forwarded = new byte[] { b };
-                                            await SendToServerAsync(forwarded);
                                             MarkLocalInputProbe(forwarded);
+                                            await SendToServerAsync(forwarded);
                                         }
                                     }
                                     else if (scriptWaitingForInput && keypressMode && echoKeypressInput)

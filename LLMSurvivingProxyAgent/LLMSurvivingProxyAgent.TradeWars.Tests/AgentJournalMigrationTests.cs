@@ -68,7 +68,7 @@ public sealed class AgentJournalMigrationTests
                 var path = databasePath + suffix;
                 if (File.Exists(path))
                 {
-                    File.Delete(path);
+                    TestDirectoryCleanup.DeleteFile(path);
                 }
             }
         }

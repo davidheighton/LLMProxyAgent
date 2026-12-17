@@ -222,6 +222,10 @@ public partial class MainWindow
         _mtcSessionWindowHost = new MtcSessionWindowHost(this, _shellHost);
         _mtcSessionWindowHost.SessionsChanged += RefreshDockedSessionNavigation;
         _mtcSessionWindowHost.SelectionChanged += OnMtcSessionSelectionChanged;
+        if (CorpConsoleHost.IsCorpConsole)
+        {
+            CorpConsoleHost.Attach(_mtcSessionWindowHost, this);
+        }
 
         DockPanel.SetDock(BuildAgentDashboardFooter(), Dock.Bottom);
         dock.Children.Add(_agentDashboardFooter);
@@ -328,6 +332,8 @@ public partial class MainWindow
         AddWorkspaceNavigationHeader(content, "CONTROL PLANE");
         AddWorkspaceNavigationButton(content, "fleet", "Fleet overview",
             () => NavigateDashboardAsync("fleet", "/"));
+        AddWorkspaceNavigationButton(content, "corp", "Corp status",
+            () => NavigateDashboardAsync("corp", "/corp"));
         AddWorkspaceNavigationButton(content, "agents", "Agent registry",
             () => NavigateDashboardAsync("agents", "/agents"));
         AddWorkspaceNavigationButton(content, "knowledge", "Knowledge",
@@ -622,11 +628,14 @@ public partial class MainWindow
             _activeWorkspaceView == WorkspaceView.DockedMtcSession
                 ? _mtcSessionWindowHost?.ActiveAgentId
                 : null;
-        AddAgentDashboardTab(
-            DefaultAgentId,
-            DefaultAgentId,
-            "LOCAL",
-            selectedAgentId is null);
+        if (!CorpConsoleHost.HidesSession(DefaultAgentId))
+        {
+            AddAgentDashboardTab(
+                DefaultAgentId,
+                DefaultAgentId,
+                "LOCAL",
+                selectedAgentId is null);
+        }
 
         IReadOnlyList<MtcDockedSessionInfo> sessions =
             _mtcSessionWindowHost?.GetSessions() ?? [];

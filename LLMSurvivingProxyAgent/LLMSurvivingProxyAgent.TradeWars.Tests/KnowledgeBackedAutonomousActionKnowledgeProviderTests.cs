@@ -96,7 +96,7 @@ public sealed class KnowledgeBackedAutonomousActionKnowledgeProviderTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 }

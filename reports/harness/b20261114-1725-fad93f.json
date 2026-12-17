@@ -1,0 +1,191 @@
+{
+  "batchId": "b20261114-1725-fad93f",
+  "generatedAt": "2026-11-15T00:25:53.3111767+00:00",
+  "baseProfile": "exiledTWGS  - Game E.json",
+  "goal": "NewPlayerProgress",
+  "parallel": 2,
+  "wallClockMinutes": 60,
+  "episodes": 5,
+  "stateCounts": {
+    "Error": 5
+  },
+  "completionRate": 0,
+  "shipLossRate": 0,
+  "medianNetWorthPerTurn": null,
+  "meanReward": 0,
+  "decisionSources": {
+    "Policy": 0,
+    "Pilot": 0,
+    "PilotFallbackToPolicy": 0,
+    "PilotOverriddenByPolicy": 0
+  },
+  "verifiedStepRate": null,
+  "funnel": [
+    {
+      "milestone": "ReachedStarDock",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "DensityScanner",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "FirstProfitableTrade",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "HoloScanner",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "MaxHolds",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "MaxFighters",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "MaxShields",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "FullyUpgraded",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "ShipPurchased",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "PlanetColonized",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "TurnedEvil",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "SsmStarted",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    }
+  ],
+  "rows": [
+    {
+      "episodeId": "b20261114-1725-fad93f-01",
+      "agentId": "learner-fad93f-01",
+      "profileFileName": "exiledTWGS  - Game E - learner-fad93f-01.json",
+      "state": "Error",
+      "segments": 1,
+      "steps": 0,
+      "milestones": 0,
+      "totalReward": 0,
+      "netWorthDelta": null,
+      "turnsUsed": null,
+      "netWorthPerTurn": null,
+      "pilotShare": null,
+      "shipLost": false,
+      "endReason": null
+    },
+    {
+      "episodeId": "b20261114-1725-fad93f-02",
+      "agentId": "learner-fad93f-02",
+      "profileFileName": "exiledTWGS  - Game E - learner-fad93f-02.json",
+      "state": "Error",
+      "segments": 1,
+      "steps": 0,
+      "milestones": 0,
+      "totalReward": 0,
+      "netWorthDelta": null,
+      "turnsUsed": null,
+      "netWorthPerTurn": null,
+      "pilotShare": null,
+      "shipLost": false,
+      "endReason": null
+    },
+    {
+      "episodeId": "b20261114-1725-fad93f-03",
+      "agentId": "learner-fad93f-03",
+      "profileFileName": "exiledTWGS  - Game E - learner-fad93f-03.json",
+      "state": "Error",
+      "segments": 1,
+      "steps": 0,
+      "milestones": 0,
+      "totalReward": 0,
+      "netWorthDelta": null,
+      "turnsUsed": null,
+      "netWorthPerTurn": null,
+      "pilotShare": null,
+      "shipLost": false,
+      "endReason": null
+    },
+    {
+      "episodeId": "b20261114-1725-fad93f-04",
+      "agentId": "learner-fad93f-04",
+      "profileFileName": "exiledTWGS  - Game E - learner-fad93f-04.json",
+      "state": "Error",
+      "segments": 1,
+      "steps": 0,
+      "milestones": 0,
+      "totalReward": 0,
+      "netWorthDelta": null,
+      "turnsUsed": null,
+      "netWorthPerTurn": null,
+      "pilotShare": null,
+      "shipLost": false,
+      "endReason": null
+    },
+    {
+      "episodeId": "b20261114-1725-fad93f-05",
+      "agentId": "learner-fad93f-05",
+      "profileFileName": "exiledTWGS  - Game E - learner-fad93f-05.json",
+      "state": "Error",
+      "segments": 1,
+      "steps": 0,
+      "milestones": 0,
+      "totalReward": 0,
+      "netWorthDelta": null,
+      "turnsUsed": null,
+      "netWorthPerTurn": null,
+      "pilotShare": null,
+      "shipLost": false,
+      "endReason": null
+    }
+  ]
+}

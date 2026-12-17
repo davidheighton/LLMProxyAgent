@@ -176,7 +176,35 @@ internal static class GameConfigService
             string path = GameConfigPathForConfig(config);
             EmbeddedGameConfig persisted = BuildPersistableConfig(config);
             string json = JsonSerializer.Serialize(persisted, JsonOptions);
-            await File.WriteAllTextAsync(path, json);
+            // Write to a side file and swap it in, so a process killed mid-save
+            // never leaves a truncated (empty) profile that blocks the next startup.
+            // Each save gets its own side file (saves run concurrently), and the swap is retried briefly when another
+            // save or a reader holds the target.
+            string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+            await File.WriteAllTextAsync(tempPath, json);
+            try
+            {
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        File.Move(tempPath, path, overwrite: true);
+                        break;
+                    }
+                    catch (Exception moveException) when (
+                        moveException is IOException or UnauthorizedAccessException && attempt < 5)
+                    {
+                        await Task.Delay(50 * (attempt + 1));
+                    }
+                }
+            }
+            finally
+            {
+                if (File.Exists(tempPath))
+                {
+                    File.Delete(tempPath);
+                }
+            }
         }
         catch (Exception ex)
         {

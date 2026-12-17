@@ -300,6 +300,6 @@ public sealed class CorpusBuilderTests
 
         public string Combine(params string[] paths) => Path.Combine([_path, .. paths]);
 
-        public void Dispose() => Directory.Delete(_path, recursive: true);
+        public void Dispose() => TestDirectoryCleanup.Delete(_path);
     }
 }

@@ -3,7 +3,15 @@ namespace LLMSurvivingProxyAgent.Core;
 public enum EpisodeGoal
 {
     None,
-    FullyUpgradedShip
+    FullyUpgradedShip,
+    /// <summary>A new player's first real step up: a different ship, a colonized planet, or evil SSM.</summary>
+    NewPlayerProgress,
+    /// <summary>A new player makes a Genesis planet and lands Terra colonists on it.</summary>
+    NewPlayerColonize,
+    /// <summary>A new player goes evil through Sell-Steal-Move: sell Equipment, steal it back, move on.</summary>
+    NewPlayerSsm,
+    /// <summary>A team member: corporation, coordinated growth; runs until its time cap (no automatic completion).</summary>
+    TeamCorporation
 }
 
 public enum EpisodeMilestone
@@ -15,7 +23,11 @@ public enum EpisodeMilestone
     MaxHolds,
     MaxFighters,
     MaxShields,
-    FullyUpgraded
+    FullyUpgraded,
+    ShipPurchased,
+    PlanetColonized,
+    TurnedEvil,
+    SsmStarted
 }
 
 public enum EpisodeStatus
@@ -118,7 +130,14 @@ public sealed record EpisodeGoalContext(
     int? StarDockSector,
     ShipCapacity? Capacity,
     AutonomousRefurbQuote? RefurbQuote,
-    TrajectoryStep? LatestClosedStep);
+    TrajectoryStep? LatestClosedStep)
+{
+    /// <summary>The ship class first seen this episode; a different class later means a ship was bought.</summary>
+    public string? StartingShipType { get; init; }
+
+    /// <summary>Milestones the worker witnessed directly (colonists landed, a steal), not readable from status.</summary>
+    public IReadOnlyList<EpisodeMilestoneObservation> Reported { get; init; } = [];
+}
 
 public static class EpisodeGoalEvaluator
 {
@@ -201,8 +220,36 @@ public static class EpisodeGoalEvaluator
         {
             Add(EpisodeMilestone.FullyUpgraded, "Holo Scanner plus maximum holds, fighters, and shields verified together.");
         }
+        if (ShipClassOf(context.StartingShipType) is { Length: > 0 } startingType &&
+            ShipClassOf(snapshot.Ship?.ShipType) is { Length: > 0 } shipType &&
+            !shipType.Equals(startingType, StringComparison.OrdinalIgnoreCase))
+        {
+            Add(EpisodeMilestone.ShipPurchased, $"Now flying a {shipType} (started in a {startingType}).");
+        }
+        if (snapshot.Alignment is < 0 and { } alignment)
+        {
+            Add(EpisodeMilestone.TurnedEvil, $"Synchronized alignment is {alignment:N0}.");
+        }
+        foreach (EpisodeMilestoneObservation reported in context.Reported)
+        {
+            Add(reported.Milestone, reported.Evidence);
+        }
 
         return reached;
+    }
+
+    /// <summary>
+    /// The ship class without the status counters the Info display appends ("Martel Matra Merchant Cruiser
+    /// Ported=1 Kills=0" is still a "Martel Matra Merchant Cruiser").
+    /// </summary>
+    public static string? ShipClassOf(string? shipType)
+    {
+        if (string.IsNullOrWhiteSpace(shipType))
+        {
+            return null;
+        }
+        int counters = shipType.IndexOf(" Ported=", StringComparison.OrdinalIgnoreCase);
+        return (counters >= 0 ? shipType[..counters] : shipType).Trim();
     }
 
     private static bool IsMaxed(

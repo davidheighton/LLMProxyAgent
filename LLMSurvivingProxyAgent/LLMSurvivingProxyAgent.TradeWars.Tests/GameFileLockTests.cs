@@ -25,7 +25,7 @@ public sealed class GameFileLockTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 }

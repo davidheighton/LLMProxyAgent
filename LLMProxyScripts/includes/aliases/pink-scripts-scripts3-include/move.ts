@@ -2,8 +2,28 @@
 sys_check
   
 setTextLineTrigger 1 :GetSector "Sector  : "
+# An avoided exit asks "Do you really want to warp there? (Y/N)" and the Enter after the sector does not answer it: the
+# script waited for good (2026-11-29: 03 and 04 stalled every few minutes). Decline, mark the exit and choose again.
+setTextLineTrigger AvoidWarn :AvoidWarn "to be avoided!"
+setTextTrigger AutoPilot :AutoPilot "Engage the Autopilot?"
 pause
+:AvoidWarn
+killTrigger 1
+killTrigger AutoPilot
+setVar $avoidMark[$bestWarp] 1
+send "n"
+waitOn "Command [TL="
+goto :Assess
+:AutoPilot
+killTrigger 1
+killTrigger AvoidWarn
+setVar $avoidMark[$bestWarp] 1
+send "n"
+waitOn "Command [TL="
+goto :Assess
 :GetSector
+killTrigger AvoidWarn
+killTrigger AutoPilot
 getWord CURRENTLINE $curSector 3
 setVar $history[9] $history[8]
 setVar $history[8] $history[7]
@@ -71,7 +91,7 @@ end
 getSector $curSector $curSector
 :Assess
 setVar $i 1
-setVar $bestScore 1000
+setVar $bestScore 1000000
 setVar $bestWarp 0
 setVar $bestAttack 0
 setVar $willHolo 0
@@ -81,6 +101,15 @@ setVar $score 0
 setVar $safe 1
     
 getSector $curSector.warp[$i] $thisSector
+if ($avoidMark[$curSector.warp[$i]] = 1)
+add $score 100000
+end
+# A density this high means fighters or mines in force (2026-11-29 10:30: 15455 read 252,500 - 50,000 Vulcan fighters and
+# 250 mines - and the holo figures never reached the sector record; 04's HoloShip warped in and was lost to the mines).
+# Ports read 100, our planet sectors 1,000-2,000.
+if ($thisSector.density >= 5000)
+add $score 100000
+end
   
 if ($evasion <> 2)
 if ($scannedHolo = 0)
@@ -108,6 +137,36 @@ if ($thisSector.figs.quantity > 20)
 setVar $safe 0
 end
 end
+# Never into another owner's fighters (2026-11-28/29: World Trade took two HoloShips into 18492's 1,990 and 1,179
+# "(The Dominion) [Offensive]" fighters, picked at random against a corp-planet sector that also scored unsafe).
+if ($thisSector.figs.quantity > 20)
+add $score 100000
+end
+end
+# Runs for every holo-scanned sector, recorded fighters or not (2026-11-30 01:10: inside the block above it never ran
+# for a sector whose record showed no fighters, and 03 warped into 956 Breen fighters at density 4,880).
+# Density the holo scan does not explain is unseen fighters or mines (2026-11-29 23:35: the holo showed "Fighters: 461
+# (The Klingons) [Offensive]" in 22489 but the sector record still read no fighters, and 04's HoloShip warped in and was
+# destroyed). A port reads 100, a planet 500, a ship or trader about 40, a fighter 5, a mine about 10.
+setVar $unexplained $thisSector.density
+if ($thisSector.port.exists = 1)
+subtract $unexplained 100
+end
+setVar $x $thisSector.planets
+multiply $x 500
+subtract $unexplained $x
+setVar $x $thisSector.traders
+add $x $thisSector.ships
+multiply $x 40
+subtract $unexplained $x
+setVar $x $thisSector.figs.quantity
+multiply $x 5
+subtract $unexplained $x
+setVar $x $thisSector.armidmines.quantity
+multiply $x 10
+subtract $unexplained $x
+if ($unexplained >= 500)
+add $score 100000
 end
 if ($thisSector.density > 0)
 setVar $density $thisSector.density
@@ -135,10 +194,15 @@ end
 setVar $x 1
 :CheckHistory
 if ($x <= 10)
+# Recent sectors cost more than a merely unusual one (2026-11-29 09:52-10:18: 03 bounced 878 times among four dead ends
+# around 16990 because planets and StarDock next door scored "unsafe" at 500 and revisits at most about 90).
+# Any revisit costs more than an unsafe-looking new sector (500), which a holo scan checks before entry (2026-11-29
+# 17:35-17:48: 03 cycled four dead ends round 16990 452 times; alternating with the hub, the oldest one cost only 200).
 if ($history[$x] = $curSector.warp[$i])
 setVar $m 10
 subtract $m $x
-multiply $m 10
+multiply $m 100
+add $m 500
 add $score $m
 end
 add $x 1
@@ -181,7 +245,14 @@ if ($bestScore > 400) and ($evasion = 1)
 clientMessage "No safe options!"
 halt
 end
-if ($ExtraSend <> "") and ($CurSector > 10) and (PORT.CLASS[$CurSector] < 9)
+# Blocked exits score 100000; the port and dead-end bonuses (-3 each) and the tie-break (+1-5) can take one a few points
+# below that, so the refusal uses a margin no ordinary score reaches.
+if ($bestWarp = 0) or ($bestScore >= 90000)
+clientMessage "Only fighter-held sectors ahead!"
+halt
+end
+# Grid drops only where no fighters stand: "f1" sets the count to one and would pull a mate's or the home sector's fighters aboard.
+if ($ExtraSend <> "") and ($CurSector > 10) and (PORT.CLASS[$CurSector] < 9) and (SECTOR.FIGS.QUANTITY[$CurSector] = 0)
 send $ExtraSend
 end
 if (SECTORS > 5000) or ($bestWarp < 600)

@@ -166,7 +166,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -354,7 +354,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -398,7 +398,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -470,7 +470,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -536,7 +536,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -570,7 +570,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -613,7 +613,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -651,7 +651,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -705,7 +705,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -776,7 +776,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -809,7 +809,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -845,7 +845,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -934,7 +934,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -1004,7 +1004,7 @@ public sealed class KnowledgeMiningTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 

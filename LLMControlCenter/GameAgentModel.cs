@@ -40,7 +40,7 @@ internal interface IGameAgentModel
 
 internal sealed class GameAgentProviderConfig
 {
-    public string Provider { get; init; } = "lmstudio";
+    public string Provider { get; init; } = "ollama";
     public string Model { get; init; } = string.Empty;
     public int Port { get; init; }
     public string ApiKey { get; init; } = string.Empty;

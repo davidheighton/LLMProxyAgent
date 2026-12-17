@@ -38,13 +38,15 @@ internal static class WorldTradeScriptStartPolicy
         if (starDockSector is not > 0)
             return "World Trade is blocked until the StarDock sector is verified.";
 
-        if (context.CurrentSector != starDockSector)
-            return $"World Trade can only start at verified StarDock sector {starDockSector}.";
+        // The agent decides where its earner starts (a corp earner trades wherever it stands, 2026-11-29); only the
+        // FedSpace sectors 1-10 other than StarDock stay closed.
+        if (context.CurrentSector != starDockSector && context.CurrentSector is not > 10)
+            return $"World Trade can only start at verified StarDock sector {starDockSector} or outside sectors 1-10.";
 
         string? scannerType = GameAgentScanPolicy.GetFreshScannerType(context, now);
         if (scannerType is null)
         {
-            return "World Trade is blocked until a fresh synchronized ship status is available at StarDock.";
+            return "World Trade is blocked until a fresh synchronized ship status is available.";
         }
 
         if (!GameScannerType.HasLongRangeScanner(scannerType))

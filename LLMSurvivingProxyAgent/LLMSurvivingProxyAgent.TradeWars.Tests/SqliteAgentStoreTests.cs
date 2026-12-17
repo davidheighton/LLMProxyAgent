@@ -36,7 +36,7 @@ public sealed class SqliteAgentStoreTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 }

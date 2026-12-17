@@ -1,0 +1,159 @@
+{
+  "batchId": "b20261114-2315-af942b",
+  "generatedAt": "2026-11-15T07:34:26.5189862+00:00",
+  "baseProfile": "exiledTWGS  - Game E.json",
+  "goal": "NewPlayerColonize",
+  "parallel": 1,
+  "wallClockMinutes": 75,
+  "episodes": 3,
+  "stateCounts": {
+    "Completed": 3
+  },
+  "completionRate": 1,
+  "shipLossRate": 0,
+  "medianNetWorthPerTurn": 20.54,
+  "meanReward": 43.974,
+  "decisionSources": {
+    "Policy": 591,
+    "Pilot": 19,
+    "PilotFallbackToPolicy": 1,
+    "PilotOverriddenByPolicy": 3
+  },
+  "verifiedStepRate": 0.73,
+  "funnel": [
+    {
+      "milestone": "ReachedStarDock",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 59,
+      "medianMinutes": 5.46
+    },
+    {
+      "milestone": "DensityScanner",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 101,
+      "medianMinutes": 5.67
+    },
+    {
+      "milestone": "FirstProfitableTrade",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 14,
+      "medianMinutes": 1.82
+    },
+    {
+      "milestone": "HoloScanner",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "MaxHolds",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "MaxFighters",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "MaxShields",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "FullyUpgraded",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "ShipPurchased",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "PlanetColonized",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 349,
+      "medianMinutes": 22.25
+    },
+    {
+      "milestone": "TurnedEvil",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "SsmStarted",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    }
+  ],
+  "rows": [
+    {
+      "episodeId": "b20261114-2315-af942b-01",
+      "agentId": "learner-af942b-01",
+      "profileFileName": "exiledTWGS  - Game E - learner-af942b-01.json",
+      "state": "Completed",
+      "segments": 1,
+      "steps": 239,
+      "milestones": 4,
+      "totalReward": 38.176,
+      "netWorthDelta": 13724,
+      "turnsUsed": 668,
+      "netWorthPerTurn": 20.54,
+      "pilotShare": 0.063,
+      "shipLost": false,
+      "endReason": "Colonists landed on the player\u0027s Genesis planet."
+    },
+    {
+      "episodeId": "b20261114-2315-af942b-02",
+      "agentId": "learner-af942b-02",
+      "profileFileName": "exiledTWGS  - Game E - learner-af942b-02.json",
+      "state": "Completed",
+      "segments": 1,
+      "steps": 125,
+      "milestones": 4,
+      "totalReward": 58.961,
+      "netWorthDelta": 29841,
+      "turnsUsed": 349,
+      "netWorthPerTurn": 85.5,
+      "pilotShare": 0.008,
+      "shipLost": false,
+      "endReason": "Colonists landed on the player\u0027s Genesis planet."
+    },
+    {
+      "episodeId": "b20261114-2315-af942b-03",
+      "agentId": "learner-af942b-03",
+      "profileFileName": "exiledTWGS  - Game E - learner-af942b-03.json",
+      "state": "Completed",
+      "segments": 1,
+      "steps": 250,
+      "milestones": 4,
+      "totalReward": 34.784,
+      "netWorthDelta": 3194,
+      "turnsUsed": 218,
+      "netWorthPerTurn": 14.65,
+      "pilotShare": 0.012,
+      "shipLost": false,
+      "endReason": "Colonists landed on the player\u0027s Genesis planet."
+    }
+  ]
+}

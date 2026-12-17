@@ -18,6 +18,8 @@ public partial class MainWindow
     private DateTimeOffset? _lastGameAgentPromptObservedAt;
     private readonly MtcRpcPasswordConfirmationGuard _mtcRpcPasswordConfirmationGuard = new();
     private volatile bool _gameAgentInputRedactionRequired = true;
+    private volatile bool _lastPromptProtected = true;
+    private volatile string _lastPromptText = string.Empty;
     private volatile bool _onlineRefreshCommandPromptObserved;
     private volatile bool _sensitiveTerminalInputInProgress;
     private volatile bool _sensitiveOutputRedactionRequired;
@@ -322,6 +324,11 @@ public partial class MainWindow
                 !normalized.StartsWith("Command [TL=", StringComparison.OrdinalIgnoreCase);
             _onlineRefreshCommandPromptObserved =
                 normalized.StartsWith("Command [TL=", StringComparison.OrdinalIgnoreCase);
+            // Demonstration recording (user, 2026-12-08): in Learn mode the human's answers at game prompts are kept; only
+            // login, password and account-setup prompts stay redacted.
+            _lastPromptProtected = normalized.StartsWith("[redacted", StringComparison.OrdinalIgnoreCase) ||
+                                   System.Text.RegularExpressions.Regex.IsMatch(normalized, @"password|login|BBS name|user name|passphrase|e-?mail", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            _lastPromptText = normalized.Length <= 300 ? normalized : normalized[..300];
         }
 
         string signature = string.Concat(publishAsPrompt ? "prompt|" : "line|", _state.Sector, "|", normalized);
@@ -370,7 +377,8 @@ public partial class MainWindow
 
         _lastGameAgentPromptSurface = null;
         _lastGameAgentPromptObservedAt = null;
-        bool redact = _gameAgentInputRedactionRequired || LooksLikeSensitiveLoginInput(bytes);
+        bool learning = IsLearnModeActive();
+        bool redact = (_gameAgentInputRedactionRequired && !(learning && !_lastPromptProtected)) || LooksLikeSensitiveLoginInput(bytes);
         string text = redact
             ? "[redacted sensitive input]"
             : FormatGameAgentInput(bytes);
@@ -389,6 +397,8 @@ public partial class MainWindow
             {
                 ["bytes"] = bytes.Length.ToString(),
                 ["redacted"] = redact ? "true" : "false",
+                ["human"] = learning ? "true" : "false",
+                ["prompt"] = redact ? string.Empty : _lastPromptText,
             },
         });
     }
@@ -487,6 +497,15 @@ public partial class MainWindow
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.Credits, "credits", status.Credits);
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.Fighters, "fighters", status.Fighters);
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.Shields, "shields", status.Shields);
+        // Game X's Info screen omits "Shield points" entirely at zero shields. The full Info block resets shields to
+        // 0, but without this the snapshot kept the previous value (observed: an Enterprise stripped to 1,030 fighters
+        // still read 2,500 shields, skipped re-arming at StarDock and was destroyed on its next trip).
+        if (!metadata.ContainsKey("shields") &&
+            status.ObservedFields.HasFlag(Core.ShipStatusFields.Fighters) &&
+            status.ObservedFields.HasFlag(Core.ShipStatusFields.TotalHolds))
+        {
+            metadata["shields"] = Convert.ToString(status.Shields, System.Globalization.CultureInfo.InvariantCulture) ?? "0";
+        }
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.HoldsEmpty, "holdsEmpty", status.HoldsEmpty);
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.TotalHolds, "holdsTotal", status.TotalHolds);
         AddObservedStatusValue(metadata, status, Core.ShipStatusFields.FuelOre, "fuelOre", status.FuelOre);
@@ -534,12 +553,23 @@ public partial class MainWindow
             return;
         }
 
+        // Prompt events carry the classified surface ("BBSName", "Password"); the worker's login guards also need the
+        // prompt line itself (the echoed name, the masked password), which the event log already records.
+        IReadOnlyDictionary<string, string>? proxyMetadata = gameEvent.Metadata;
+        if (gameEvent.Kind == GameAgentEventKind.ServerPrompt && !string.IsNullOrEmpty(gameEvent.PlainText))
+        {
+            var withText = proxyMetadata is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(proxyMetadata, StringComparer.Ordinal);
+            withText["promptText"] = gameEvent.PlainText.Length <= 200 ? gameEvent.PlainText : gameEvent.PlainText[..200];
+            proxyMetadata = withText;
+        }
         var proxyEvent = new ProxyGameEvent(
             gameEvent.Timestamp,
             eventKind,
             gameEvent.CurrentSector > 0 ? gameEvent.CurrentSector : null,
             gameEvent.PromptSurface,
-            gameEvent.Metadata);
+            proxyMetadata);
         if (!_dashboardHost.TryPublishGameEvent(DefaultAgentId, proxyEvent))
         {
             Core.GlobalModules.DebugLog(

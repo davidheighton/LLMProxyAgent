@@ -131,14 +131,13 @@ public partial class MainWindow : Window
         DockedMtcSession,
     }
 
-    private WorkspaceView _activeWorkspaceView =
-        IsDockedSessionWindow ? WorkspaceView.AgentTerminal : WorkspaceView.Dashboard;
+    private WorkspaceView _activeWorkspaceView = WorkspaceView.AgentTerminal; // opens on the Live terminal
     private Control? _dashboardPage;
     private Control? _agentTerminalPage;
     private readonly Grid _workspacePageHost = new();
     private readonly Dictionary<string, Button> _workspaceNavigationButtons = new(StringComparer.OrdinalIgnoreCase);
     private readonly StackPanel _dockedSessionNavigation = new() { Spacing = 3 };
-    private string _activeWorkspaceNavigationId = "fleet";
+    private string _activeWorkspaceNavigationId = "agent-live";
     private readonly Border _statusBar = new();
     private readonly Border _agentDashboardFooter = new();
     private readonly StackPanel _agentDashboardFooterTabs = new()

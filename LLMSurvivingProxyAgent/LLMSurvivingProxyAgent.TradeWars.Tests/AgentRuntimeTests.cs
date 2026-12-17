@@ -13,6 +13,9 @@ namespace LLMSurvivingProxyAgent.TradeWars.Tests;
 
 public sealed class AgentRuntimeTests
 {
+    // Generous: these only wait on in-process work, which stalls under a loaded full-suite run.
+    private static readonly TimeSpan LoadTolerantTimeout = TimeSpan.FromSeconds(30);
+
     [Fact]
     public async Task ReactiveLaneCompletesWhileStrategicModelLaneIsWaiting()
     {
@@ -74,7 +77,7 @@ public sealed class AgentRuntimeTests
 
             var snapshot = new GameSnapshot(null, null, null, null, DateTimeOffset.UtcNow);
             var strategicTask = queue.SubmitStrategicReviewAsync("meridian", snapshot);
-            await provider.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await provider.Started.Task.WaitAsync(LoadTolerantTimeout);
 
             var now = DateTimeOffset.UtcNow;
             var reactiveTask = queue.SubmitReactiveEventAsync(new ReactiveEvent(
@@ -90,7 +93,7 @@ public sealed class AgentRuntimeTests
                 null,
                 "operator-simulation",
                 null));
-            var reactiveRecord = await reactiveTask.WaitAsync(TimeSpan.FromSeconds(5));
+            var reactiveRecord = await reactiveTask.WaitAsync(LoadTolerantTimeout);
 
             Assert.Equal(ReactiveMode.Fast, reactiveRecord.Decision.Mode);
             Assert.False(strategicTask.IsCompleted);
@@ -100,7 +103,7 @@ public sealed class AgentRuntimeTests
                          entry.Message.Contains("HostileDetected", StringComparison.Ordinal));
 
             provider.Release();
-            var strategicRecord = await strategicTask.WaitAsync(TimeSpan.FromSeconds(5));
+            var strategicRecord = await strategicTask.WaitAsync(LoadTolerantTimeout);
             Assert.Equal(ObjectiveDecision.Hold, strategicRecord.Assessment.ObjectiveDecision);
             Assert.Equal(0, queue.GetStatus().ReactiveQueueDepth);
             Assert.Equal(0, queue.GetStatus().StrategicQueueDepth);
@@ -116,7 +119,7 @@ public sealed class AgentRuntimeTests
                 worker.Dispose();
             }
             loggerFactory?.Dispose();
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 

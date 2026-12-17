@@ -1,0 +1,38 @@
+{
+  "$comment": "Corps the Corp.ps1 launcher can start. See docs/CORP_LAUNCHER.md for every field.",
+  "defaultCorp": "corp-x",
+  "brains": {
+    "ollama": {
+      "endpoint": "http://127.0.0.1:11434",
+      "executable": "%LOCALAPPDATA%\\Programs\\Ollama\\ollama.exe"
+    },
+    "llamacpp": {
+      "serverPath": "%LOCALAPPDATA%\\LLMSurvivingProxyAgent\\llama.cpp\\llama-server.exe",
+      "pilotModel": "E:\\models\\Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+      "strategicModel": "E:\\models\\Qwen3-8B-Q4_K_M.gguf",
+      "strategicDraftModel": "",
+      "pilotPort": 8081,
+      "strategicPort": 8082,
+      "parallel": 5,
+      "pilotContext": 8192,
+      "strategicContext": 8192,
+      "extraArgs": "-fa on --device CUDA0 --main-gpu 0"
+    }
+  },
+  "corps": [
+    {
+      "name": "corp-x",
+      "description": "Game X five-member corp (CEO 01, members 02-05).",
+      "batch": "b20261115-0117-e109e0",
+      "teamId": "corp-x",
+      "parallel": 5,
+      "brains": "ollama",
+      "ollamaModels": [ "qwen3:1.7b", "qwen3:8b" ],
+      "memoryId": "veteran",
+      "scriptsDirectory": "C:\\Projects\\TWBot\\LLMProxyScripts",
+      "holdMinutes": 3,
+      "holdSeconds": 90,
+      "keepStagedBuilds": 3
+    }
+  ]
+}

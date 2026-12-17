@@ -75,7 +75,7 @@ public sealed class WebSourceInventoryTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 
@@ -138,7 +138,7 @@ public sealed class WebSourceInventoryTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectoryCleanup.Delete(directory);
         }
     }
 

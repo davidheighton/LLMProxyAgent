@@ -60,7 +60,13 @@ end
 # WorldTrade must stay compatible with Density-only scanners. Do not issue holo-scan or saved extra-send commands.
 # The scanner-dependent settings are applied by :DetectScanner when the trade loop starts.
 setVar $Move~ScanHolo 0
-setVar $Move~ExtraSend ""
+# Expand the grid (user, 2026-11-28): one corp toll fighter in each sector moved through that has none yet (the move
+# routine skips FedSpace, StarDock and any sector with fighters).
+setVar $Move~ExtraSend "f1" & #42 & "ct"
+replaceText $Move~ExtraSend #42 "*"
+# worldTrade.ts copies this into $Move~ExtraSend before every move: the move routine drops it only in sectors with no
+# fighters, outside FedSpace and StarDock.
+setVar $WorldTrade~GridSend $Move~ExtraSend
 # Pay toll fighters ("py") instead of attacking them.
 setVar $Move~Attack 3
 setVar $Move~DensityOnlyScanner 0
@@ -88,8 +94,9 @@ else
 end
 
 setVar $PPT~Menu "WorldTrade"
-# Unattended runs keep the ship's fighters: dropping a toll fighter at every traded port drains its defence.
-setVar $PPT~DropFigs 0
+# Expand the grid (user, 2026-11-28): one corp toll fighter under each traded port that has none; a ship worn below
+# 100 fighters asks for a fresh one by swap.
+setVar $PPT~DropFigs 1
 gosub :PPT~Menu
 
 # set PPTCheck prefs

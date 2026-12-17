@@ -1,0 +1,406 @@
+using LLMSurvivingProxyAgent.Core;
+using Microsoft.Extensions.Logging;
+
+namespace LLMSurvivingProxyAgent.Runtime;
+
+/// <summary>
+/// Phase 2 (user, 2026-12-01): the CEO strategist. About every 45 minutes the CEO (or a solo player) hands the larger
+/// model a compact digest of the corp and gets back a priority, three knobs, lessons and a corp message. The call runs in
+/// the background so the CEO's own cycle never waits on it; the answer is clamped, posted on the corp bus (so every
+/// member and every restart applies it) and journaled.
+/// </summary>
+public sealed partial class AutonomousTestWorker
+{
+    private Task<CorpStrategyDirectives>? _strategyTask;
+    private DateTimeOffset _nextStrategyAt = DateTimeOffset.UtcNow + CorpStrategist.FirstCallDelay;
+    private long? _treasuryAtLastStrategy;
+
+    /// <summary>The settings in force: the strategist's last answer, else today's hand-tuned values.</summary>
+    private CorpStrategySettings Strategy => SettingsInForce(
+        _team.Strategy,
+        corpPlay: !string.IsNullOrWhiteSpace(teamId),
+        _corpPostsReplayed,
+        CorpStrategist.Defaults(CorpStrike.SoloHuntBudgetShare, TreasuryRebuildReserve));
+
+    private bool _corpPostsReplayed;
+
+    /// <summary>
+    /// In corp play, until the startup replay of the corp bus has applied the CEO's last strategy, the treasury reserve is
+    /// the maximum: nothing is drawn on a default the strategist may have raised (observed 2026-12-01 16:28: five seconds
+    /// after a restart the Soyuz drew 9,655,010 and left the 2M default, not the strategist's 8M reserve).
+    /// </summary>
+    public static CorpStrategySettings SettingsInForce(CorpStrategySettings? strategy, bool corpPlay, bool replayed, CorpStrategySettings defaults) =>
+        strategy ?? (corpPlay && !replayed ? defaults with { TreasuryReserve = CorpStrategist.MaximumTreasuryReserve } : defaults);
+
+    /// <summary>Bus posts worth the strategist's attention, kept as a short recent-events list.</summary>
+    private static readonly HashSet<string> StrategyEventKinds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "treasury", "strike", "strike-cancel", "strike-softened", "ship-odds", "villain", "distress", "distress-failed",
+        "swap-done", "upgrade", "yard", "colonize-full", "soyuz", "escort-done"
+    };
+
+    private void RecordStrategyEvent(AgentTeamMessage message)
+    {
+        if (!StrategyEventKinds.Contains(message.Kind))
+        {
+            return;
+        }
+        string body = CorpStrategist.Plain(message.Body);
+        _team.RecentEvents.Add($"{message.SentAt:HH:mm} {message.FromAgentId[^2..]} {message.Kind}: {(body.Length <= 160 ? body : body[..160])}");
+        if (_team.RecentEvents.Count > 15)
+        {
+            _team.RecentEvents.RemoveAt(0);
+        }
+    }
+
+    private async Task RunStrategistAsync(string currentAgentId, GameSituationReport situation, CancellationToken cancellationToken)
+    {
+        if (corpStrategyProvider is null || string.IsNullOrWhiteSpace(strategicModelName))
+        {
+            return;
+        }
+        bool solo = string.IsNullOrWhiteSpace(teamId);
+        if (!solo && (!IsCorpCeo(currentAgentId) || !_team.CaughtUp))
+        {
+            return;
+        }
+        if (_strategyTask is { IsCompleted: true } finished)
+        {
+            _strategyTask = null;
+            await ApplyStrategyAsync(currentAgentId, finished, solo, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        if (_strategyTask is not null || DateTimeOffset.UtcNow < _nextStrategyAt)
+        {
+            return;
+        }
+        _nextStrategyAt = DateTimeOffset.UtcNow + CorpStrategist.Interval;
+        CorpStrategyDigest digest = await BuildStrategyDigestAsync(currentAgentId, situation, solo, cancellationToken).ConfigureAwait(false);
+        _treasuryAtLastStrategy = _lastTreasuryBalance;
+        var model = new ModelConfiguration("Ollama", strategicModelName, modelEndpoint);
+        ICorpStrategyProvider provider = corpStrategyProvider;
+        _strategyTask = Task.Run(() => provider.AdviseAsync(model, digest, CancellationToken.None), CancellationToken.None);
+        statusStore?.SetActivity(currentAgentId, "CEO strategist: reviewing the corp in the background", situation);
+    }
+
+    private async Task<CorpStrategyDigest> BuildStrategyDigestAsync(
+        string currentAgentId, GameSituationReport situation, bool solo, CancellationToken cancellationToken)
+    {
+        GameSnapshot? own = situation.Snapshot;
+        if (!solo)
+        {
+            ReportReflexPatterns(currentAgentId);
+        }
+        var statuses = new Dictionary<string, AgentTeamStatus>(StringComparer.OrdinalIgnoreCase);
+        if (!solo && teamStore is not null && !string.IsNullOrWhiteSpace(teamId))
+        {
+            foreach (AgentTeamStatus status in await teamStore.GetRecentTeamMembersAsync(
+                         teamId, currentAgentId, DateTimeOffset.UtcNow - TimeSpan.FromMinutes(30), cancellationToken).ConfigureAwait(false))
+            {
+                statuses[status.AgentId] = status;
+            }
+        }
+        IEnumerable<string> ids = solo
+            ? [currentAgentId]
+            : _team.Roles.Keys.Concat(_team.ShipTypes.Keys).Append(currentAgentId).Distinct(StringComparer.OrdinalIgnoreCase);
+        CorpStrategyMember[] members = ids
+            .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
+            .Select(id =>
+            {
+                bool self = string.Equals(id, currentAgentId, StringComparison.OrdinalIgnoreCase);
+                string? role = solo ? null : _team.Roles.GetValueOrDefault(id);
+                IReadOnlySet<CorpDuty> duties = self ? MyDuties : _team.Duties.GetValueOrDefault(id) ?? CorpDuties.DefaultBundle(role);
+                statuses.TryGetValue(id, out AgentTeamStatus? status);
+                return new CorpStrategyMember(
+                    id,
+                    self ? _team.OwnTraderName : _team.TraderNames.GetValueOrDefault(id),
+                    role,
+                    CorpDuties.Format(duties),
+                    self ? own?.Ship?.ShipType : _team.ShipTypes.GetValueOrDefault(id),
+                    self ? own?.Ship?.Fighters : _team.ShipFighters.TryGetValue(id, out int fighters) ? fighters : null,
+                    self ? own?.SynchronizedCredits : status?.Credits,
+                    self ? own?.Experience : _team.Experience.TryGetValue(id, out long experience) ? experience : null,
+                    self ? own?.CurrentSector : status?.CurrentSector,
+                    status?.ActiveGoal,
+                    self ? string.Join(" ", BuildShipFacts(id, own)) : OtherMemberFacts(id, self ? own?.Ship?.ShipType : _team.ShipTypes.GetValueOrDefault(id)));
+            })
+            .ToArray();
+        CorpStrategyThreat[] threats = _team.Threats
+            .Where(pair => DateTimeOffset.UtcNow - pair.Value.At < TimeSpan.FromHours(1))
+            .OrderByDescending(pair => pair.Value.At)
+            .Take(8)
+            .Select(pair => new CorpStrategyThreat(pair.Key, CorpStrategist.Plain(pair.Value.Text), pair.Value.Fighters, pair.Value.At))
+            .ToArray();
+        return new CorpStrategyDigest(
+            DateTimeOffset.UtcNow,
+            solo,
+            _lastTreasuryBalance,
+            _lastTreasuryBalance is { } now && _treasuryAtLastStrategy is { } before ? now - before : null,
+            _team.HomeSector ?? _home?.HomeSector,
+            members,
+            threats,
+            _team.RecentEvents.ToArray(),
+            _team.Lessons.TakeLast(10).ToArray(),
+            Strategy,
+            CorpDuties.NotYetAvailable.Select(CorpDuties.Name).ToArray(),
+            RecentSignals().Concat(ReflexSignals()).Concat(LedgerSignals()).Concat(ProposalSignals()).ToArray());
+    }
+
+    private readonly Dictionary<string, int> _refusalTally = new(StringComparer.OrdinalIgnoreCase);
+    private DateTimeOffset _refusalTallySince = DateTimeOffset.UtcNow;
+    private int _watchdogStalls;
+
+    private void ResetSignalsIfStale()
+    {
+        if (DateTimeOffset.UtcNow - _refusalTallySince <= TimeSpan.FromHours(1))
+        {
+            return;
+        }
+        _refusalTally.Clear();
+        _watchdogStalls = 0;
+        _refusalTallySince = DateTimeOffset.UtcNow;
+    }
+
+    /// <summary>Counts a TransWarp that did not arrive, by its reason (NoDrive, NotEnoughFuel, Refused, ...).</summary>
+    private void TallyRefusal(string reason)
+    {
+        ResetSignalsIfStale();
+        _refusalTally[reason] = _refusalTally.GetValueOrDefault(reason) + 1;
+    }
+
+    /// <summary>Counts a watchdog stall: a member whose Command cycles did not change for several cycles.</summary>
+    private void TallyStall()
+    {
+        ResetSignalsIfStale();
+        _watchdogStalls++;
+    }
+
+    private readonly Dictionary<TrajectoryDecisionSource, int> _decisionSourceTally = [];
+    private int _decisionsTallied;
+
+    /// <summary>
+    /// Counts each decision by its source (P6, 2026-12-06: how often the pilot is asked against the rules) and logs the mix
+    /// every 200 decisions, so the LLM's share of the work can be measured.
+    /// </summary>
+    private void TallyDecisionSource(string agentId, TrajectoryDecisionSource source)
+    {
+        _decisionSourceTally[source] = _decisionSourceTally.GetValueOrDefault(source) + 1;
+        _decisionsTallied++;
+        if (_decisionsTallied % 200 == 0)
+        {
+            string mix = string.Join(", ", _decisionSourceTally.OrderByDescending(pair => pair.Value)
+                .Select(pair => $"{pair.Key} {pair.Value}"));
+            logger.LogInformation("Decision sources for {AgentId} over {Count} decisions this run: {Mix}", agentId, _decisionsTallied, mix);
+        }
+    }
+
+    /// <summary>The last hour's refusals by reason and stalls, in plain words for the strategist.</summary>
+    private IReadOnlyList<string> RecentSignals()
+    {
+        ResetSignalsIfStale();
+        var lines = _refusalTally
+            .OrderByDescending(pair => pair.Value)
+            .Select(pair => $"TransWarp refused {pair.Value} time(s) in the last hour: {pair.Key}.")
+            .ToList();
+        if (_watchdogStalls > 0)
+        {
+            lines.Add($"Stalled cycles (no change for several Command cycles): {_watchdogStalls} in the last hour.");
+        }
+        return lines;
+    }
+
+    private async Task ApplyStrategyAsync(
+        string currentAgentId, Task<CorpStrategyDirectives> finished, bool solo, CancellationToken cancellationToken)
+    {
+        if (finished.IsFaulted || finished.IsCanceled)
+        {
+            string why = finished.Exception?.GetBaseException().Message ?? "cancelled";
+            logger.LogWarning("The CEO strategist failed for agent {AgentId}: {Reason}", currentAgentId, why);
+            await JournalStrategyAsync(currentAgentId, $"CEO strategist failed: {why}", cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        IEnumerable<string> members = solo ? [currentAgentId] : _team.Roles.Keys.Append(currentAgentId);
+        CorpStrategyDirectives advice = CorpStrategist.Sanitize(finished.Result, Strategy, members);
+        RecordStrategistNote(currentAgentId, finished.Result);
+        // Outfit priority (P4): the drive fit runs ahead of hunting in any case; holding the hunt budget at zero for the
+        // hour keeps the treasury for the fit and lets the members reach StarDock.
+        if (string.Equals(advice.Priority, "outfit", StringComparison.OrdinalIgnoreCase))
+        {
+            advice = advice with { Settings = advice.Settings with { HuntBudgetShare = 0 } };
+        }
+        _team.Strategy = advice.Settings;
+        _team.StrategyPriority = advice.Priority;
+        // Only lessons the corp has not learned already (observed 2026-12-01 09:06: the second answer repeated both of the
+        // first answer's lessons, and both were posted again).
+        string[] newLessons = advice.Lessons
+            .Where(lesson => !_team.Lessons.Contains(lesson, StringComparer.OrdinalIgnoreCase))
+            .ToArray();
+        foreach (string lesson in newLessons)
+        {
+            _team.AddLesson(lesson);
+        }
+        advice = advice with { Lessons = newLessons };
+        if (!solo)
+        {
+            await PostTeamAsync(currentAgentId, "strategy", CorpStrategist.Encode(advice.Settings, advice.Priority, advice.CorpMessage),
+                cancellationToken).ConfigureAwait(false);
+            foreach (string lesson in advice.Lessons)
+            {
+                await PostTeamAsync(currentAgentId, "lesson", lesson, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        // The strategist's role advice can switch earner mode: "earner" for the capture pilot, or "capturer" to end it.
+        foreach (CorpRoleRecommendation recommendation in advice.RoleRecommendations)
+        {
+            bool aboutCapturePilot = string.Equals(recommendation.Member, _team.SoyuzPilot, StringComparison.OrdinalIgnoreCase) ||
+                                     recommendation.Member.Contains("capture", StringComparison.OrdinalIgnoreCase);
+            if (!aboutCapturePilot)
+            {
+                continue;
+            }
+            if (recommendation.Role.Contains("earner", StringComparison.OrdinalIgnoreCase))
+            {
+                await SetEarnerModeAsync(currentAgentId, true, $"strategist advice: {recommendation.Why}", cancellationToken).ConfigureAwait(false);
+            }
+            else if (recommendation.Role.Contains("captur", StringComparison.OrdinalIgnoreCase))
+            {
+                await SetEarnerModeAsync(currentAgentId, false, $"strategist advice: {recommendation.Why}", cancellationToken).ConfigureAwait(false);
+            }
+        }
+        await ApplyRuleAdjustmentsAsync(currentAgentId, advice.RuleAdjustments, solo, cancellationToken).ConfigureAwait(false);
+        await ApplyTunableAdjustmentsAsync(currentAgentId, advice.TunableAdjustments, solo, cancellationToken).ConfigureAwait(false);
+        await ApplyMemberDirectivesAsync(currentAgentId, advice.RoleRecommendations, solo, cancellationToken).ConfigureAwait(false);
+        string recommendations = advice.RoleRecommendations.Count == 0
+            ? string.Empty
+            : " Role advice: " + string.Join("; ", advice.RoleRecommendations.Select(item => $"{item.Member} -> {item.Role} ({item.Why})"));
+        await JournalStrategyAsync(currentAgentId,
+            $"CEO strategy ({advice.Priority}): {advice.Assessment} Hunt budget {advice.Settings.HuntBudgetShare:P1} of the treasury, " +
+            $"colonizing {(advice.Settings.Colonizing ? "on" : "held")}, treasury reserve {advice.Settings.TreasuryReserve:N0}." +
+            (advice.Lessons.Count > 0 ? " Lessons: " + string.Join(" / ", advice.Lessons) : string.Empty) + recommendations,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Validates the strategist's role and duty advice (CorpDirectives) and holds what passes for three hours; the next coordination
+    /// pass (at once) applies it on top of the fleet plan. What is refused is journaled with the reason, so the strategist's
+    /// next digest and the developers can see it.
+    /// </summary>
+    private async Task ApplyMemberDirectivesAsync(
+        string currentAgentId, IReadOnlyList<CorpRoleRecommendation> recommendations, bool solo, CancellationToken cancellationToken)
+    {
+        if (solo || recommendations.Count == 0 || !IsCorpCeo(currentAgentId))
+        {
+            return;
+        }
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var notes = new List<string>();
+        foreach (CorpRoleRecommendation recommendation in recommendations)
+        {
+            (MemberDirective? directive, string? refusal) = CorpDirectives.Validate(
+                recommendation, currentAgentId, _team.SoyuzPilot, _team.ShipTypes.Keys, now);
+            if (directive is null)
+            {
+                // Advice about the capture pilot's earning was acted on above, through earner mode.
+                bool earnerAdvice = string.Equals(recommendation.Member, _team.SoyuzPilot, StringComparison.OrdinalIgnoreCase) &&
+                                    (recommendation.Role.Contains("earner", StringComparison.OrdinalIgnoreCase) ||
+                                     recommendation.Role.Contains("captur", StringComparison.OrdinalIgnoreCase));
+                if (!earnerAdvice)
+                {
+                    notes.Add($"not applied: {recommendation.Member} -> {recommendation.Role} ({refusal})");
+                }
+                continue;
+            }
+            _team.MemberDirectives[directive.Member] = directive;
+            notes.Add($"{directive.Member}: {(directive.Role is null ? "role kept" : "role " + directive.Role)}" +
+                      (directive.Add.Count > 0 ? $", add {string.Join('/', directive.Add)}" : string.Empty) +
+                      (directive.Remove.Count > 0 ? $", remove {string.Join('/', directive.Remove)}" : string.Empty) +
+                      $" for {CorpDirectives.Lasts.TotalHours:0} h ({directive.Why})");
+            _nextCeoCoordinationAt = DateTimeOffset.MinValue;
+        }
+        if (notes.Count > 0)
+        {
+            await JournalStrategyAsync(currentAgentId, "CEO directives: " + string.Join("; ", notes), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Applies the strategist's tunable moves (clamped into each tunable's range, three hours) and shares them on the corp bus
+    /// ("tunables": "id=value;id=value|why") so every member reads the same values.
+    /// </summary>
+    private async Task ApplyTunableAdjustmentsAsync(
+        string currentAgentId, IReadOnlyList<CorpTunableAdjustment> adjustments, bool solo, CancellationToken cancellationToken)
+    {
+        if (adjustments.Count == 0)
+        {
+            return;
+        }
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var applied = new List<string>();
+        foreach (CorpTunableAdjustment item in adjustments)
+        {
+            PolicyChangeResult result = _policy.Set(item.Tunable, item.Value, "strategist", item.Why, now + RuleAdjustmentLasts, now);
+            if (result is PolicyChangeResult.Accepted or PolicyChangeResult.Clamped)
+            {
+                applied.Add($"{item.Tunable}={_policy.Get(item.Tunable, now).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)}");
+            }
+        }
+        if (applied.Count == 0)
+        {
+            return;
+        }
+        string reasons = string.Join(" / ", adjustments.Select(item => item.Why).Where(why => why.Length > 0).Take(3));
+        if (!solo)
+        {
+            await PostTeamAsync(currentAgentId, "tunables", $"{string.Join(';', applied)}|{reasons.Replace('|', '/')}", cancellationToken).ConfigureAwait(false);
+        }
+        await JournalStrategyAsync(currentAgentId, $"CEO tunables for {RuleAdjustmentLasts.TotalHours:0} h: {string.Join(", ", applied)}. {reasons}", cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static readonly TimeSpan RuleAdjustmentLasts = TimeSpan.FromHours(3);
+
+    /// <summary>
+    /// Applies the strategist's rule levels here and shares them on the corp bus ("rule-levels": "rule=level;rule=level|reason"), so
+    /// every member runs the same order. Each lasts three hours unless the strategist renews it; safety rules are refused.
+    /// </summary>
+    private async Task ApplyRuleAdjustmentsAsync(
+        string currentAgentId, IReadOnlyList<CorpRuleAdjustment> adjustments, bool solo, CancellationToken cancellationToken)
+    {
+        if (adjustments.Count == 0)
+        {
+            return;
+        }
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var applied = new List<string>();
+        foreach (CorpRuleAdjustment item in adjustments)
+        {
+            if (Enum.TryParse(item.Level, ignoreCase: true, out RuleLevel level) &&
+                _policy.SetLevel(item.Rule, level, "strategist", item.Why, now + RuleAdjustmentLasts, now) == PolicyChangeResult.Accepted)
+            {
+                applied.Add($"{item.Rule}={level.ToString().ToLowerInvariant()}");
+            }
+        }
+        if (applied.Count == 0)
+        {
+            return;
+        }
+        string reasons = string.Join(" / ", adjustments.Select(item => item.Why).Where(why => why.Length > 0).Take(3));
+        if (!solo)
+        {
+            await PostTeamAsync(currentAgentId, "rule-levels", $"{string.Join(';', applied)}|{reasons.Replace('|', '/')}", cancellationToken).ConfigureAwait(false);
+        }
+        await JournalStrategyAsync(currentAgentId, $"CEO rule levels for {RuleAdjustmentLasts.TotalHours:0} h: {string.Join(", ", applied)}. {reasons}", cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task JournalStrategyAsync(string currentAgentId, string text, CancellationToken cancellationToken)
+    {
+        if (agentStore is null)
+        {
+            return;
+        }
+        await agentStore.AppendJournalEntryAsync(currentAgentId,
+            new AgentJournalEntry(DateTimeOffset.UtcNow, "Strategy", text.Length <= 1_800 ? text : text[..1_800]), cancellationToken)
+            .ConfigureAwait(false);
+    }
+}

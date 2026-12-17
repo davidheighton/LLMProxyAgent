@@ -70,7 +70,7 @@ public sealed class GoalProposalTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -132,7 +132,7 @@ public sealed class GoalProposalTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 
@@ -168,7 +168,7 @@ public sealed class GoalProposalTests
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            TestDirectoryCleanup.Delete(temporaryDirectory);
         }
     }
 

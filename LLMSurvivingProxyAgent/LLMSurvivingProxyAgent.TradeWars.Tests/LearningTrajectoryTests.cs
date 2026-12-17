@@ -10,6 +10,47 @@ public sealed class LearningTrajectoryTests
     private static readonly DateTimeOffset BaseTime = DateTimeOffset.UtcNow.AddMinutes(-10);
 
     [Fact]
+    public void LearnedOutcomesRankActionsByVerifiedRewardAndValueRefurbAtCost()
+    {
+        var steps = new List<TrajectoryStep>();
+        for (int index = 0; index < 4; index++)
+        {
+            DateTimeOffset at = BaseTime.AddMinutes(index);
+            steps.Add(Step(index, "TradeAtCurrentPort",
+                Snapshot(1, credits: 10_000, turns: 100, at: at),
+                Snapshot(1, credits: 15_000, turns: 99, at: at.AddSeconds(5))));
+            steps.Add(Step(10 + index, "BuyFighters",
+                Snapshot(1, credits: 100_000, turns: 100, at: at),
+                Snapshot(1, credits: 100_000 - 231 * 100, turns: 100, at: at.AddSeconds(5)) with
+                {
+                    Ship = new Ship("Meridian One", "Meridian", "Merchant Cruiser", 1, 100, at.AddSeconds(5))
+                }));
+        }
+        steps.Add(Step(30, "MoveToAdjacentSector",
+            Snapshot(1, credits: 10_000, turns: 100, at: BaseTime),
+            Snapshot(2, credits: 10_000, turns: 97, at: BaseTime.AddSeconds(5))));
+        steps.Add(Step(31, "None", null, null));
+
+        IReadOnlyList<LearnedActionOutcome> outcomes =
+            TrajectoryRecorder.SummarizeOutcomes(steps, GameplayRewardWeights.Default);
+
+        Assert.Equal(["TradeAtCurrentPort", "BuyFighters"], outcomes.Select(outcome => outcome.Action));
+        LearnedActionOutcome trade = outcomes[0];
+        Assert.Equal(4, trade.VerifiedSamples);
+        Assert.Equal(5_000, trade.NetWorthPerTurn);
+        Assert.Equal(1, trade.PositiveRate);
+        Assert.Equal(0, outcomes[1].AverageReward, precision: 3);
+    }
+
+    private static TrajectoryStep Step(int index, string action, GameSnapshot? before, GameSnapshot? after) =>
+        new($"step-{index}", "episode", "meridian", index, BaseTime, TrajectoryDecisionSource.Policy, action, 0,
+            "test", null, null, before)
+        {
+            After = after,
+            Reward = new GameplayReward(after is not null, 0, null, null, null, false, false, false, null)
+        };
+
+    [Fact]
     public void RewardCountsVerifiedCreditGainMinusTurnCost()
     {
         GameSnapshot before = Snapshot(551, credits: 5_555, turns: 1_000, at: BaseTime);
@@ -268,7 +309,7 @@ public sealed class LearningTrajectoryTests
         {
             if (File.Exists(_path))
             {
-                File.Delete(_path);
+                TestDirectoryCleanup.DeleteFile(_path);
             }
         }
     }

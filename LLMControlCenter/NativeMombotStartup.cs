@@ -84,6 +84,10 @@ public partial class MainWindow
     {
         await Task.Yield();
 
+        // The corp console plays only the members the harness hands it: no bot starts on its own there.
+        if (CorpConsoleHost.IsCorpConsole)
+            return;
+
         if (_nativeBotAutoStartInFlight || _mombot.Enabled)
             return;
 
