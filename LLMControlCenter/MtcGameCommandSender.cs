@@ -2909,8 +2909,7 @@ internal sealed class MtcGameCommandSender(
         // Warps do not change: once a session, then every few hours, is enough. Port prices do (observed 2026-12-02: the
         // CEO spent 5.5 minutes every half hour on CIM, 2 min 22 s of it re-reading the same warps).
         // The warps survive a restart in the database: the marker file keeps the six hours across restarts (each restart was costing a 10-minute warp dump, 2026-12-09).
-        string warpMarker = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "LLMSurvivingProxyAgent", "feedback", "warp-cim-" + currentAgentId + ".txt");
+        string warpMarker = System.IO.Path.Combine(LLMSurvivingProxyAgent.Runtime.AgentStatePaths.Feedback, "warp-cim-" + currentAgentId + ".txt");
         if (_lastWarpCimAt == DateTimeOffset.MinValue && System.IO.File.Exists(warpMarker))
         {
             _lastWarpCimAt = new DateTimeOffset(System.IO.File.GetLastWriteTimeUtc(warpMarker), TimeSpan.Zero);

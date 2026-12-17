@@ -12,8 +12,7 @@ namespace LLMSurvivingProxyAgent.Runtime;
 public sealed partial class AutonomousTestWorker
 {
     private static string PlanetMenuMarkerPath => System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "LLMSurvivingProxyAgent", "feedback", "planet-menus-captured.flag");
+        AgentStatePaths.Feedback, "planet-menus-captured.flag");
 
     private DateTimeOffset _nextPlanetMenuCaptureAt = DateTimeOffset.MinValue;
 

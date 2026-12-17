@@ -30,9 +30,7 @@ public static class ShipCatalog
     private static readonly object Gate = new();
 
     /// <summary>The catalog file: beside the activity logs, under the local application data folder.</summary>
-    public static string DefaultPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "LLMSurvivingProxyAgent", "catalog", "ship-specs.jsonl");
+    public static string DefaultPath { get; } = Path.Combine(AgentStatePaths.Catalog, "ship-specs.jsonl");
 
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = false };
 

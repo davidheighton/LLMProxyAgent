@@ -56,7 +56,7 @@ public sealed class OllamaCorpStrategyProvider(
         is evidence to act on, not noise.
         Write an assessment (two or three sentences grounded in the digest), a priority (one of economy, defense,
         expansion, capture, colonize, outfit), up to three short lessons that would help future decisions (only new ones, drawn
-        from the evidence), an optional one-line corpMessage the CEO says on the corp channel (plain words, under 150
+        from the evidence, each quoting a figure from the digest or naming a tunable; a lesson without one is dropped), an optional one-line corpMessage the CEO says on the corp channel (plain words, under 150
         characters, no game commands), and optional roleRecommendations (member id, a role, addDuties, removeDuties and why).
         Role directives are applied for three hours, then wear off unless you renew them. Only earner and colonizer can be
         directed (use keep to leave the role and change duties only); the CEO stays ops, the capture pilot follows earner mode,

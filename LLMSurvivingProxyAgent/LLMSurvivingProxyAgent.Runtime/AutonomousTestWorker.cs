@@ -13613,7 +13613,7 @@ public sealed partial class AutonomousTestWorker(
     private static bool UsesRefreshMarkers(string agent) => agent.StartsWith("learner-", StringComparison.OrdinalIgnoreCase);
 
     private static string RefreshMarkerPath(string name) => System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LLMSurvivingProxyAgent", "feedback", name + ".txt");
+        AgentStatePaths.Feedback, name + ".txt");
 
     private static DateTimeOffset? ReadRefreshMarker(string name)
     {

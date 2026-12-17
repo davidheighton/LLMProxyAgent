@@ -193,5 +193,6 @@ resume      [--batch <id>] [--team-id <team>] [--agents 02,03] ...
 | `%LOCALAPPDATA%\LLMSurvivingProxyAgent\corp\` | Harness logs (`harness-<corp>-<time>.log`, `.err.log`) and build logs. |
 | `%LOCALAPPDATA%\LLMSurvivingProxyAgent\activity\activity-<UTC date>.log` | Every agent's activity. The watch, `status` and `logs` read it. Times are UTC. |
 | `%LOCALAPPDATA%\LLMSurvivingProxyAgent\trajectories.db` | Harness batches and episodes, trajectory episodes, LLM calls. |
+| `%LOCALAPPDATA%\LLMSurvivingProxyAgent\games\<team id>\` | What the corp learned about its game: `feedback\` (including developer feedback) and `catalog\` (ship specs). |
 | `%LOCALAPPDATA%\LLMSurvivingProxyAgent\agents.db` | Agents, the corp channel (`agent_team_messages`) and live member status (`agent_team_status`). |
 | `LLMControlCenter\games\<profile> - <agent>\agent\events-<date>.jsonl` | Each member's raw game events. |

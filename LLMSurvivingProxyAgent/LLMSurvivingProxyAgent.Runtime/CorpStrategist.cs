@@ -45,7 +45,7 @@ public static class CorpStrategist
             : current.TreasuryReserve;
         string[] lessons = raw.Lessons
             .Select(Plain)
-            .Where(lesson => lesson.Length >= 10)
+            .Where(lesson => lesson.Length >= 10 && StatesAFact(lesson))
             .Select(lesson => lesson.Length <= MaximumLessonLength ? lesson : lesson[..MaximumLessonLength])
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Take(MaximumLessons)
@@ -107,6 +107,14 @@ public static class CorpStrategist
             : null;
 
     /// <summary>Printable plain text on one line (the game's chat input and the bus both want it).</summary>
+    /// <summary>
+    /// A lesson is kept only when it names a figure or a tunable: Game X collected 460 distinct "lessons" that were rewordings
+    /// of "improve fuel management", with nothing to act on.
+    /// </summary>
+    public static bool StatesAFact(string lesson) =>
+        lesson.Any(char.IsAsciiDigit) ||
+        PolicyRegistry.Tunables.Any(tunable => lesson.Contains(tunable.Id, StringComparison.OrdinalIgnoreCase));
+
     public static string Plain(string? text) =>
         new string((text ?? string.Empty).Select(ch => ch is >= ' ' and <= '~' ? ch : ' ').ToArray()).Trim();
 }

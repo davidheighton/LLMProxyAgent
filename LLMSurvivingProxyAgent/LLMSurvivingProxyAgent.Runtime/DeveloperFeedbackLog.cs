@@ -16,9 +16,8 @@ public static class DeveloperFeedbackLog
         WriteIndented = false
     };
 
-    /// <summary>The folder the feedback file lives in: %LOCALAPPDATA%\LLMSurvivingProxyAgent\feedback.</summary>
-    public static string DefaultFolder =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LLMSurvivingProxyAgent", "feedback");
+    /// <summary>The folder the feedback file lives in (see <see cref="AgentStatePaths"/>).</summary>
+    public static string DefaultFolder => AgentStatePaths.Feedback;
 
     public static string FileName => "developer-feedback.jsonl";
 

@@ -43,8 +43,7 @@ public sealed partial class AutonomousTestWorker
     private static readonly TimeSpan PlanetTradePortRest = TimeSpan.FromHours(24);
 
     private static string PlanetTradeVisitsPath => System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "LLMSurvivingProxyAgent", "feedback", "planet-trade-port-visits.txt");
+        AgentStatePaths.Feedback, "planet-trade-port-visits.txt");
 
     private static Dictionary<int, DateTimeOffset> ReadPlanetTradeVisits()
     {
@@ -119,8 +118,7 @@ public sealed partial class AutonomousTestWorker
     private DateTimeOffset _nextPlanetAwayCheckAt = DateTimeOffset.MinValue;
 
     private static string PlanetAwayPath => System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "LLMSurvivingProxyAgent", "feedback", "planet-trade-away.txt");
+        AgentStatePaths.Feedback, "planet-trade-away.txt");
 
     private static void WritePlanetAway(string planet, int number, int port)
     {
@@ -164,11 +162,48 @@ public sealed partial class AutonomousTestWorker
         }
     }
 
+    // The TransWarp reserve parked on the planet for the buy-and-dump loop: held only in memory, a restart left it on the planet and
+    // the ship without the fuel to jump.
+    private static string PlanetReservePath => System.IO.Path.ChangeExtension(PlanetAwayPath, ".reserve.txt");
+
+    private static void WritePlanetReserve(int parked)
+    {
+        try
+        {
+            if (parked > 0)
+            {
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(PlanetReservePath)!);
+                System.IO.File.WriteAllText(PlanetReservePath, parked.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                System.IO.File.Delete(PlanetReservePath);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static int ReadPlanetReserve()
+    {
+        try
+        {
+            return System.IO.File.Exists(PlanetReservePath) &&
+                   int.TryParse(System.IO.File.ReadAllText(PlanetReservePath).Trim(), out int parked) ? parked : 0;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+
     private static void ClearPlanetAway()
     {
         try
         {
             System.IO.File.Delete(PlanetAltPath);
+            System.IO.File.Delete(PlanetReservePath);
             System.IO.File.Delete(PlanetAwayPath);
             _planetAwayCachedAt = DateTimeOffset.MinValue;
         }
@@ -266,8 +301,7 @@ public sealed partial class AutonomousTestWorker
     }
 
     private static string GridFighterSectorsPath => System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "LLMSurvivingProxyAgent", "feedback", "grid-fighter-sectors.txt");
+        AgentStatePaths.Feedback, "grid-fighter-sectors.txt");
 
     private HashSet<int>? _sharedFighterSectors;
     private DateTimeOffset _sharedFighterSectorsReadAt = DateTimeOffset.MinValue;
@@ -424,6 +458,7 @@ public sealed partial class AutonomousTestWorker
                 _planetTradeStartedAt = DateTimeOffset.UtcNow;
                 _planetTradeAt = away.Port;
                 _planetTradeStage = PlanetTradeStage.PlanetHome;
+                _planetTradeReserveParked = ReadPlanetReserve();
                 _planetTradeNotes.Add($"found {away.Planet} waiting at port {away.Port} after a restart");
                 return AutonomousTestActionResult.StatusRefreshPending;
             }
@@ -889,6 +924,7 @@ public sealed partial class AutonomousTestWorker
                 {
                     _planetTradeReserveParked = await planets.MovePlanetProductAsync(currentAgentId, PlanetProduct.FuelOre, take: false, aboardNow - keepAboard, cancellationToken)
                         .ConfigureAwait(false);
+                    WritePlanetReserve(_planetTradeReserveParked);
                 }
             }
             finally
@@ -990,6 +1026,7 @@ public sealed partial class AutonomousTestWorker
                     {
                         int back = await planets.MovePlanetProductAsync(currentAgentId, PlanetProduct.FuelOre, take: true, reserveParked, cancellationToken)
                             .ConfigureAwait(false);
+                        WritePlanetReserve(0);
                         _planetTradeNotes.Add($"the TransWarp reserve ({back:N0} Fuel Ore) is back aboard");
                     }
                 }
@@ -1291,6 +1328,7 @@ public sealed partial class AutonomousTestWorker
                 try
                 {
                     int back = await planets.MovePlanetProductAsync(currentAgentId, PlanetProduct.FuelOre, take: true, parked, cancellationToken).ConfigureAwait(false);
+                    WritePlanetReserve(0);
                     _planetTradeNotes.Add($"the TransWarp reserve ({back:N0} Fuel Ore) is back aboard");
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)

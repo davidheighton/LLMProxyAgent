@@ -13,8 +13,7 @@ namespace LLMSurvivingProxyAgent.Runtime;
 public sealed partial class AutonomousTestWorker
 {
     private static string EtherProbeMarkerPath => System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "LLMSurvivingProxyAgent", "feedback", "ether-probe-captured.flag");
+        AgentStatePaths.Feedback, "ether-probe-captured.flag");
 
     private async Task<AutonomousTestActionResult?> TryCaptureEtherProbeAsync(
         string agentId,

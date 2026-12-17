@@ -14,7 +14,9 @@ public sealed class StrategicReviewAutonomousActionObjectiveProvider(
     TimeProvider? timeProvider = null,
     bool backgroundReviews = false) : IAutonomousActionObjectiveProvider
 {
-    private static readonly TimeSpan ReviewInterval = TimeSpan.FromMinutes(20);
+    // Game X: of 2,386 scheduled reviews nearly all answered "continue the current objective", at about 107 s each. A requested
+    // reason or a significant change still reviews after the minimum interval.
+    private static readonly TimeSpan ReviewInterval = TimeSpan.FromHours(2);
     private static readonly TimeSpan MinimumReviewInterval = TimeSpan.FromMinutes(15);
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private static readonly LearningObjectiveSeed[] AlphaLearningObjectives =

@@ -18,7 +18,8 @@ public sealed class CorpStrategistTests
             "Treasury fell 9M on refills.",
             "WAR NOW",
             new CorpStrategySettings(0.5, false, 900_000_000),
-            ["Refill warships from home surplus before drawing treasury.", "short", "Refill warships from home surplus before drawing treasury."],
+            ["Refill 2 warships from home surplus before drawing treasury.", "short", "Improve fuel management for TransWarp.",
+             "Refill 2 warships from home surplus before drawing treasury."],
             "All hands: hold the treasury\nreserve | no new hulls.",
             [new CorpRoleRecommendation("learner-02", "defender", "biggest hull"), new CorpRoleRecommendation("stranger", "earner", "x"),
              new CorpRoleRecommendation("learner-03", "pirate", "evil play")]);
@@ -29,7 +30,7 @@ public sealed class CorpStrategistTests
         Assert.Equal(CorpStrategist.MaximumTreasuryReserve, safe.Settings.TreasuryReserve);
         Assert.False(safe.Settings.Colonizing);
         Assert.Equal("economy", safe.Priority); // unknown priority
-        Assert.Single(safe.Lessons); // too short and duplicate dropped
+        Assert.Single(safe.Lessons); // too short, no fact and duplicate dropped
         Assert.DoesNotContain('\n', safe.CorpMessage);
         Assert.Equal("learner-02", Assert.Single(safe.RoleRecommendations).Member); // unknown member and role dropped
     }

@@ -171,8 +171,7 @@ public sealed partial class AutonomousTestWorker
     private static DateTimeOffset ShieldStoreEmptyUntil => ReadShieldStoreEmptyUntil();
 
     private static string ShieldStoreEmptyPath => System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "LLMSurvivingProxyAgent", "feedback", "planet-shield-empty-until.txt");
+        AgentStatePaths.Feedback, "planet-shield-empty-until.txt");
 
     /// <summary>Kept across restarts: the loop restarts the corp every half hour, which forgot an empty depot each time.</summary>
     private static DateTimeOffset ReadShieldStoreEmptyUntil()
@@ -203,6 +202,8 @@ public sealed partial class AutonomousTestWorker
             DateTimeOffset.UtcNow < ShieldStoreEmptyUntil || DateTimeOffset.UtcNow < _nextShieldRefillAt || sessionState.Travel is not null ||
             (_team.HomeSector ?? _home?.HomeSector) is not { } home || currentSector != home ||
             situation.Snapshot is not { Shields: { } shields } snapshot ||
+            // The capture ship cannot land (the Soyuz asked for shields 92 times and never got on the planet).
+            IsCaptureShip(snapshot.Ship?.ShipType) ||
             GameplayRewardCalculator.IsEscapePod(snapshot) || !IsCommandPromptEligible(situation))
         {
             return null;
