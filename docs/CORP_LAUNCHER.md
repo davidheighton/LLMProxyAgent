@@ -153,6 +153,23 @@ What the two corps still share is the machine: one Ollama (twelve members queue 
 turns), and the `memoryId` playbook (give each corp its own id if their lessons must not mix). Neither corp's agents are
 told about the other: another corp's ships are simply other players in the game.
 
+### Rival posture (how a corp treats the other corp)
+
+The other corporation is just another player. The CEO's strategist switches the corp between three postures (`rivalPosture`
+in its answer; the digest shows the one in force), and the choice goes on the corp bus as a `posture` post:
+
+| Posture | Rival ships | Rival planets / home sector |
+| --- | --- | --- |
+| `defensive` (start) | only one that attacked us or our planets, when we have 1.5x its fighters | never |
+| `opportunistic` | also one in our way when we have 3x its fighters | never |
+| `war` | at 1.5x its fighters | at 2x its defenses |
+
+Guardrails (`RivalDoctrine`): a change waits 30 minutes after the last; war is reached only from opportunistic and only with a
+treasury of 50,000,000 or more, and the corp drops back from war at once below that; no posture fights with under 1,000
+fighters. **Status:** the posture, its switching and the engagement rule (`RivalDoctrine.MayEngage`) are built and tested; the
+routine that finds a rival ship in a sector and fires on it (the game's `A` attack menu) is not built yet, because it needs
+the attack menu observed on a live server first.
+
 ### Adding a corp
 
 A corp is a harness batch whose members play under one team id. To create one, run the harness `run` command with

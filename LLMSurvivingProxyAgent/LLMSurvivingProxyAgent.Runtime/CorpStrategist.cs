@@ -66,6 +66,7 @@ public static class CorpStrategist
             Assessment = assessment.Length <= 600 ? assessment : assessment[..600],
             Priority = Priorities.Contains(raw.Priority) ? raw.Priority.ToLowerInvariant() : "economy",
             Settings = new CorpStrategySettings(share, raw.Settings.Colonizing, reserve),
+            RivalPosture = RivalDoctrine.Parse(raw.RivalPosture)?.ToString().ToLowerInvariant(),
             Lessons = lessons,
             CorpMessage = message,
             RoleRecommendations = recommendations,

@@ -64,6 +64,14 @@ public sealed class OllamaCorpStrategyProvider(
         directed (use keep to leave the role and change duties only); the CEO stays ops, the capture pilot follows earner mode,
         and the fleet plan chooses defender and capturer from hulls and experience. Duties you may add or remove: Trader,
         Gridder, Explorer, Colonizer, Builder, Hunter, Killer. Refused directives are journaled with the reason.
+        Other corporations are other players. rivalPosture (digest field rivalPosture is the one in force) sets how the corp treats
+        them, and it is yours to switch: defensive fights back only (a rival ship that attacked us or our planets, when we clearly
+        outnumber it); opportunistic also takes a rival ship in our way when our fighters outnumber its own by three to one,
+        never its planets or home sector; war presses the rival: ships at a modest margin, and its planets and home sector when our
+        fighters double their defenses. Stay defensive while the corp is building up, losing fighters or short of treasury; go
+        opportunistic when the home sectors hold and the fleet has fighters to spare; go to war only from opportunistic, with a
+        treasury of at least 50,000,000 to replace losses, and drop back when losses mount. A change waits 30 minutes after the
+        last one. Leave rivalPosture out to keep the current one.
         Prefer small, evidence-based changes; keep the current setting when the evidence is thin. Return JSON only.
         """;
 
@@ -191,6 +199,7 @@ public sealed class OllamaCorpStrategyProvider(
                 .ToArray())
         {
             DeveloperFeedback = string.IsNullOrWhiteSpace(wire.DeveloperFeedback) ? null : wire.DeveloperFeedback.Trim(),
+            RivalPosture = string.IsNullOrWhiteSpace(wire.RivalPosture) ? null : wire.RivalPosture.Trim(),
             TunableAdjustments = (wire.TunableAdjustments ?? [])
                 .Where(item => item is { Tunable: not null, Value: not null })
                 .Select(item => new CorpTunableAdjustment(item.Tunable!, item.Value!.Value, item.Why ?? string.Empty))
@@ -212,6 +221,7 @@ public sealed class OllamaCorpStrategyProvider(
         string? CorpMessage,
         IReadOnlyList<WireRecommendation>? RoleRecommendations,
         string? DeveloperFeedback,
+        string? RivalPosture,
         IReadOnlyList<WireRuleAdjustment>? RuleAdjustments,
         IReadOnlyList<WireTunableAdjustment>? TunableAdjustments);
 
@@ -234,6 +244,7 @@ public sealed class OllamaCorpStrategyProvider(
             "lessons": { "type": "array", "items": { "type": "string" } },
             "corpMessage": { "type": "string" },
             "developerFeedback": { "type": "string" },
+            "rivalPosture": { "type": "string", "enum": ["defensive", "opportunistic", "war"] },
             "tunableAdjustments": {
               "type": "array",
               "items": {

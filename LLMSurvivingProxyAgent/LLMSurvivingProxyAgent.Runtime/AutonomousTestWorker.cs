@@ -5296,6 +5296,16 @@ public sealed partial class AutonomousTestWorker(
     {
         foreach (AgentTeamMessage message in _pendingRoles)
         {
+            if (message.Kind == "posture")
+            {
+                if (string.Equals(message.FromAgentId, _team.Leader, StringComparison.OrdinalIgnoreCase) &&
+                    RivalDoctrine.Parse(message.Body) is { } posture)
+                {
+                    _team.RivalPosture = posture;
+                    _team.RivalPostureChangedAt = message.SentAt;
+                }
+                continue;
+            }
             if (message.Kind == "strategy")
             {
                 if (string.Equals(message.FromAgentId, _team.Leader, StringComparison.OrdinalIgnoreCase) &&
@@ -8402,6 +8412,7 @@ public sealed partial class AutonomousTestWorker(
         if (!string.IsNullOrWhiteSpace(_team.StrategyPriority))
         {
             CorpStrategySettings knobs = Strategy;
+            lines.Add($"Rival posture: {_team.RivalPosture.ToString().ToLowerInvariant()}.");
             lines.Add($"CEO priority: {_team.StrategyPriority}; hunt budget {knobs.HuntBudgetShare:P1} of the treasury, " +
                       $"colonizing {(knobs.Colonizing ? "on" : "held")}, treasury reserve {knobs.TreasuryReserve:N0}.");
         }
@@ -9778,6 +9789,9 @@ public sealed partial class AutonomousTestWorker(
         /// <summary>The CEO strategist's settings and priority (Phase 2), the lessons it has drawn, and recent notable posts.</summary>
         public CorpStrategySettings? Strategy { get; set; }
         public string? StrategyPriority { get; set; }
+        /// <summary>How the corp treats other corporations (CEO-set), and when it last changed.</summary>
+        public RivalPosture RivalPosture { get; set; } = RivalPosture.Defensive;
+        public DateTimeOffset RivalPostureChangedAt { get; set; } = DateTimeOffset.MinValue;
         public List<string> Lessons { get; } = [];
         public List<string> RecentEvents { get; } = [];
         /// <summary>The corp's recent reflex outcomes, from every member's "reflex" bus posts (monitor, 2026-12-06).</summary>
@@ -10744,6 +10758,7 @@ public sealed partial class AutonomousTestWorker(
                 case "role":
                 case "duties":
                 case "strategy":
+                case "posture":
                     // The leader is elected only after this replay (observed 2026-11-26: a restarted member dropped
                     // every role message, ran with no role and so did everything); hold them until it is known.
                     _pendingRoles.Add(message);

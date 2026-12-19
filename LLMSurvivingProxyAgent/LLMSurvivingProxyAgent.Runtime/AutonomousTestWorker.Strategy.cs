@@ -143,7 +143,8 @@ public sealed partial class AutonomousTestWorker
             _team.Lessons.TakeLast(10).ToArray(),
             Strategy,
             CorpDuties.NotYetAvailable.Select(CorpDuties.Name).ToArray(),
-            RecentSignals().Concat(ReflexSignals()).Concat(LedgerSignals()).Concat(ProposalSignals()).ToArray());
+            RecentSignals().Concat(ReflexSignals()).Concat(LedgerSignals()).Concat(ProposalSignals()).ToArray(),
+            _team.RivalPosture.ToString().ToLowerInvariant());
     }
 
     private readonly Dictionary<string, int> _refusalTally = new(StringComparer.OrdinalIgnoreCase);
@@ -209,6 +210,30 @@ public sealed partial class AutonomousTestWorker
         return lines;
     }
 
+    /// <summary>
+    /// The CEO's rival posture: the strategist's request passes the doctrine's guardrails (dwell time, war only from
+    /// opportunistic and only with the treasury to pay for it), and a change goes on the bus for every member.
+    /// </summary>
+    private async Task ApplyRivalPostureAsync(string currentAgentId, string? requested, bool solo, CancellationToken cancellationToken)
+    {
+        RivalPosture before = _team.RivalPosture;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        RivalPosture chosen = RivalDoctrine.Choose(before, RivalDoctrine.Parse(requested), _team.RivalPostureChangedAt, now, _lastTreasuryBalance);
+        if (chosen == before)
+        {
+            return;
+        }
+        _team.RivalPosture = chosen;
+        _team.RivalPostureChangedAt = now;
+        if (!solo)
+        {
+            await PostTeamAsync(currentAgentId, "posture", chosen.ToString().ToLowerInvariant(), cancellationToken).ConfigureAwait(false);
+        }
+        await JournalStrategyAsync(currentAgentId,
+            $"CEO rival posture: {before.ToString().ToLowerInvariant()} -> {chosen.ToString().ToLowerInvariant()} (treasury {_lastTreasuryBalance:N0}).",
+            cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task ApplyStrategyAsync(
         string currentAgentId, Task<CorpStrategyDirectives> finished, bool solo, CancellationToken cancellationToken)
     {
@@ -230,6 +255,7 @@ public sealed partial class AutonomousTestWorker
         }
         _team.Strategy = advice.Settings;
         _team.StrategyPriority = advice.Priority;
+        await ApplyRivalPostureAsync(currentAgentId, advice.RivalPosture, solo, cancellationToken).ConfigureAwait(false);
         // Only lessons the corp has not learned already (observed 2026-12-01 09:06: the second answer repeated both of the
         // first answer's lessons, and both were posted again).
         string[] newLessons = advice.Lessons
