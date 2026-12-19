@@ -451,6 +451,22 @@ public sealed partial class AutonomousTestWorker(
                         statusStore?.SetActivity(agentId, "Left an abandoned Long Range Scan question");
                         continue;
                     }
+                    // The ship computer's Settings menu left open (the sub-space tuning dialog got cut off): the screen ends on the option
+                    // list ("(A) Message Display Mode" ... "(E) Sector Autoreturn"). corp-a 02 sat in it for hours with 382k and no World Trade,
+                    // 2026-12-19. Q leaves the menu, as the back-out does for the scan question.
+                    if (heartbeatSurface == "unclassified" && DateTimeOffset.UtcNow - stallStart >= TimeSpan.FromSeconds(10) &&
+                        _settingsQuitFor != stallStart && gameScriptRunner is IAutonomousCombatOperations settingsLines &&
+                        settingsLines.ReadRecentServerLines(agentId).TakeLast(6).Any(line =>
+                            line.Text.Contains("Message Display Mode", StringComparison.OrdinalIgnoreCase) ||
+                            line.Text.Contains("Settings command", StringComparison.OrdinalIgnoreCase) ||
+                            line.Text.Contains("Sector Autoreturn", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        _settingsQuitFor = stallStart;
+                        await commandSender.SendAsync(agentId, new GameCommandRequest(GameCommand.BackOutOfStalledMenu), stoppingToken)
+                            .ConfigureAwait(false);
+                        statusStore?.SetActivity(agentId, "Left the ship computer's Settings menu");
+                        continue;
+                    }
                     StalledPromptRecovery recovery;
                     try
                     {
@@ -1721,6 +1737,7 @@ public sealed partial class AutonomousTestWorker(
     private (string Surface, DateTimeOffset Since)? _stall;
     private DateTimeOffset _unclassifiedLoggedFor;
     private DateTimeOffset _scanQuitFor;
+    private DateTimeOffset _settingsQuitFor;
     private DateTimeOffset _lastLivenessKickAt;
 
     /// <summary>A Command prompt three minutes old, and no kick in the last two: send a harmless refresh.</summary>
