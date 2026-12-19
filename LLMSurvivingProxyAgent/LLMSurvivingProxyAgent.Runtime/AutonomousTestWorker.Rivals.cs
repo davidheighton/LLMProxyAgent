@@ -177,6 +177,58 @@ public sealed partial class AutonomousTestWorker
     private readonly Dictionary<int, DateTimeOffset> _siteSharedAt = [];
     private DateTimeOffset _nextWarStepAt;
 
+    // The Planet Scanner (Hardware Emporium F) shows a planet's defenses before landing; a planet assault needs it, and every
+    // planet role gains from it (user, 2026-12-20: colonizers, the CEO and yard roles too). The game has no ship-info field
+    // for it in our snapshot, so a purchase that went through, or an "already installed" answer, is remembered per ship.
+    public const long PlanetScannerBuyMinimumCredits = 150_000;
+    public const long PlanetScannerWarMinimumCredits = 50_000;
+    private string? _planetScannerShip;
+    private DateTimeOffset _planetScannerBlockedUntil;
+
+    private static string ShipKey(GameSnapshot snapshot) => $"{snapshot.Ship?.ShipType}|{snapshot.Ship?.Name}";
+
+    private bool PlanetScannerAboard(GameSnapshot snapshot) =>
+        string.Equals(_planetScannerShip, ShipKey(snapshot), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether a refusal or confirmation from the Hardware Emporium means this ship is settled (has it, or cannot carry it).</summary>
+    public static bool PlanetScannerSettled(IEnumerable<string> lines) =>
+        lines.Any(line => line.Contains("bought", StringComparison.OrdinalIgnoreCase) ||
+                          line.Contains("installed", StringComparison.OrdinalIgnoreCase) ||
+                          line.Contains("already", StringComparison.OrdinalIgnoreCase) ||
+                          line.Contains("don't need", StringComparison.OrdinalIgnoreCase) ||
+                          line.Contains("can't carry", StringComparison.OrdinalIgnoreCase) ||
+                          line.Contains("cannot carry", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>At StarDock: buys the Planet Scanner for a ship that lacks it, once the ship can spare the credits.</summary>
+    private async Task<AutonomousTestActionResult?> TryBuyPlanetScannerAsync(
+        string currentAgentId,
+        GameSituationReport situation,
+        int sector,
+        int dock,
+        GameSnapshot snapshot,
+        long credits,
+        IAutonomousPlanetOperations shipyard,
+        CancellationToken cancellationToken)
+    {
+        bool warShip = _team.RivalPosture != RivalPosture.Defensive && FightRole is not (RoleEarner or RoleColonizer or RoleOps);
+        if (string.IsNullOrWhiteSpace(teamId) || sector != dock || PlanetScannerAboard(snapshot) ||
+            GameplayRewardCalculator.IsEscapePod(snapshot) || DateTimeOffset.UtcNow < _planetScannerBlockedUntil ||
+            // A hull order comes first: the scanner is bought from what is left.
+            (MyShipOrder is not null && !warShip) ||
+            credits < (warShip ? PlanetScannerWarMinimumCredits : PlanetScannerBuyMinimumCredits))
+        {
+            return null;
+        }
+        _planetScannerBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
+        IReadOnlyList<string> reply = await shipyard.BuyEmporiumEquipmentAsync(currentAgentId, 'F', cancellationToken).ConfigureAwait(false);
+        if (PlanetScannerSettled(reply))
+        {
+            _planetScannerShip = ShipKey(snapshot);
+        }
+        return RecordPlanetStep(currentAgentId, situation, "Planet scanner bought", "BuyPlanetScanner",
+            "Asked the Hardware Emporium for a Planet Scanner: " + string.Join(" | ", reply.TakeLast(3)));
+    }
+
     private bool IsOurPlanetName(string name) =>
         name.StartsWith(CorpIdentity.PlanetWord + " ", StringComparison.OrdinalIgnoreCase) ||
         name.StartsWith("Farm", StringComparison.OrdinalIgnoreCase) ||
@@ -275,6 +327,18 @@ public sealed partial class AutonomousTestWorker
         }
         long usable = Math.Max(0, shipFighters - CombatFighterReserve);
         DateTimeOffset now = DateTimeOffset.UtcNow;
+
+        // A planet assault needs the Planet Scanner, which shows a planet's defenses before landing: fetch it from StarDock first.
+        if (!PlanetScannerAboard(snapshot) && usable >= PlanetAssaultMinimumFighters && _rivalSites.Values.Any(site => site.Planets.Count > 0))
+        {
+            if (_lastKnownStarDockSector is { } stardock && sector != stardock)
+            {
+                _nextWarStepAt = now.AddMinutes(2);
+                return await StartPlanetTravelAsync(currentAgentId, sessionState, situation, sector, stardock, "StarDock",
+                    "War: fetching the Planet Scanner that a planet assault needs", cancellationToken).ConfigureAwait(false);
+            }
+            return null;
+        }
 
         // In a site with rival planets and no rival guard left standing: land and fight.
         if (scan.Sector == sector && scan.RivalGuard is null && usable >= PlanetAssaultMinimumFighters)

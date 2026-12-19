@@ -17978,6 +17978,12 @@ public sealed partial class AutonomousTestWorker(
                 "Bought the Holographic scanner at the Hardware Emporium: " + string.Join(" | ", holo.TakeLast(3)));
         }
 
+        if (await TryBuyPlanetScannerAsync(currentAgentId, situation, sector, dock, snapshot, credits, shipyard, cancellationToken)
+                .ConfigureAwait(false) is { } scannerResult)
+        {
+            return scannerResult;
+        }
+
         // Ship ladder (trade-ins): each game's starter ship to a big-hold trader, then to the game's Imperial-class
         // StarShip. A rung is bought once (the snapshot lags the purchase); the next rung starts from the new ship.
         if (_shipUpgrade.Stage == "None" &&

@@ -187,6 +187,14 @@ display lists a rival's planets by name, the prompt a hostile planet shows on la
 Detonator "Z" to destroy a planet (it does not take one over; capturing a planet is not attempted). Watch the `rival-fight`
 journal lines and the `Assaulted the planet ...` entries, whose last server lines show what the game really said.
 
+**Planet Scanner (Hardware Emporium `F`, "Install Planet Scanner (Y/N)?"):** it shows a planet's creator, owner and military
+defenses from the sector, before landing, and the manual lists it for planet invasions. A planet assault needs it: a war ship
+without one travels to StarDock for it first, and the assault answers the scanner's "abort the landing?" question with yes when
+the defenders it shows are too strong. The scanner also helps every planet role (colonizers, the CEO, yard roles), so every
+ship buys it at StarDock once it has 150,000 credits to spare and no hull order waiting (50,000 for a war ship). It is
+remembered per ship, so a restart costs one more visit at which the Emporium says the ship already has it. The snapshot has no
+planet-scanner field yet (`ShipInfoParser` reads `PlanetScanner`; passing it into the snapshot would replace the memory).
+
 ### Adding a corp
 
 A corp is a harness batch whose members play under one team id. To create one, run the harness `run` command with

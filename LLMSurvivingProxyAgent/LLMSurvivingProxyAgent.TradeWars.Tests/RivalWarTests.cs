@@ -65,3 +65,17 @@ public sealed class RivalWarTests
         Assert.Null(AutonomousTestWorker.ChooseWarTarget([strong], 20_000, Now, new HashSet<int>())); // 20,000 is not 2x 15,000
     }
 }
+
+public sealed class PlanetScannerTests
+{
+    [Theory]
+    [InlineData("Planet Scanner installed.", true)]
+    [InlineData("You already have a Planet Scanner.", true)]
+    [InlineData("Sorry, your ship can't carry a Planet Scanner.", true)]
+    [InlineData("You don't have enough credits.", false)]
+    public void TheEmporiumsAnswerSettlesTheShipOnlyWhenItWentThrough(string line, bool settled) =>
+        Assert.Equal(settled, AutonomousTestWorker.PlanetScannerSettled([line]));
+
+    [Fact]
+    public void NothingSaidLeavesTheShipUnsettled() => Assert.False(AutonomousTestWorker.PlanetScannerSettled([]));
+}

@@ -5678,6 +5678,9 @@ internal sealed class MtcGameCommandSender(
             ?? throw new InvalidDataException($"Landed on {planetName}, but its planet display could not be read.");
     }
 
+    private static readonly Regex PlanetDefenseFightersLine =
+        new(@"\bFighters\b\D{0,12}(?<n>[\d,]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     private static readonly Regex PlanetFightOptionPrompt =
         new(@"Option\?\s*\(A,|Choose your action, Captain", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
@@ -5736,6 +5739,28 @@ internal sealed class MtcGameCommandSender(
                         return "A";
                     },
                     MaxUses: 8),
+                // The Planet Scanner shows the planet's defenses and offers to abort the landing: abort when they are too strong.
+                new(new Regex(@"abort", RegexOptions.IgnoreCase),
+                    (_, _) =>
+                    {
+                        int? defenders = (getRecentServerLines?.Invoke() ?? [])
+                            .Where(line => line.Timestamp >= startedAt)
+                            .Select(line => PlanetDefenseFightersLine.Match(line.Text))
+                            .Where(match => match.Success)
+                            .Select(match => ParseCombatNumber(match.Groups["n"].Value))
+                            .LastOrDefault();
+                        if (defenders is { } shown)
+                        {
+                            theirsLast = shown;
+                            if (AssaultWave(order, maxWave, shown) is null)
+                            {
+                                retreated = true;
+                                return "Y";
+                            }
+                        }
+                        return "N";
+                    },
+                    MaxUses: 2),
                 new(new Regex(@"\(Y/N\)|\[Y/N\]", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 4)
             ],
             prompt => PlanetCommandPrompt.IsMatch(prompt.Text) || IsCommandPromptText(prompt),
