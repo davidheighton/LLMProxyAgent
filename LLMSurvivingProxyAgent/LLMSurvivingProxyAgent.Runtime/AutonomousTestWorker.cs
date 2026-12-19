@@ -6560,7 +6560,7 @@ public sealed partial class AutonomousTestWorker(
             }
 
             _alignmentPlanetSequence++;
-            string name = $"Meridian {currentAgentId[^2..]}-{DateTimeOffset.UtcNow:HHmm}-{_alignmentPlanetSequence}";
+            string name = $"{CorpIdentity.PlanetWord} {currentAgentId[^2..]}-{DateTimeOffset.UtcNow:HHmm}-{_alignmentPlanetSequence}";
             char? planetClass = await planets.LaunchGenesisTorpedoAsync(currentAgentId, name, corporate: true, cancellationToken)
                 .ConfigureAwait(false);
             _alignmentGenesisAboard = Math.Max(0, _alignmentGenesisAboard - 1);
@@ -11271,7 +11271,7 @@ public sealed partial class AutonomousTestWorker(
                 _team.CorpAttempts++;
                 _team.CorpPassword ??= Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4));
                 _team.Channel ??= System.Security.Cryptography.RandomNumberGenerator.GetInt32(1000, 60000);
-                IReadOnlyList<string> created = await corp.CreateCorporationAsync(currentAgentId, "Meridian Collective", _team.CorpPassword, cancellationToken)
+                IReadOnlyList<string> created = await corp.CreateCorporationAsync(currentAgentId, CorpIdentity.Name, _team.CorpPassword, cancellationToken)
                     .ConfigureAwait(false);
                 // Only a creation that reached the password question set the password the team is told.
                 _team.CorpVerified = created.Any(line => line.Contains("Password", StringComparison.OrdinalIgnoreCase)) &&
@@ -15524,7 +15524,7 @@ public sealed partial class AutonomousTestWorker(
             }
             _nextSpareStockAt = DateTimeOffset.UtcNow.AddMinutes(30);
             // Ship lists show 15 characters of a name: keep spare names short and unique ("MC Spare 1").
-            _spareName = stranded ?? $"MC Spare {_team.Spares.Count + 1}";
+            _spareName = stranded ?? $"{CorpIdentity.ShipPrefix} Spare {_team.Spares.Count + 1}";
             _spareStockStage = stranded is null ? "Fuel" : "Recover";
         }
         long cost = (_team.ShipSpecs.FirstOrDefault(spec => spec.Name == SpareHullType)?.Cost ?? 71_000) + SpareOutfitBudget;
@@ -16696,7 +16696,7 @@ public sealed partial class AutonomousTestWorker(
             .LastOrDefault();
         string wanted = FleetShipName(shipType, currentAgentId);
         if (current is null ||
-            current.StartsWith("MC ", StringComparison.OrdinalIgnoreCase) ||
+            current.StartsWith(CorpIdentity.ShipPrefix + " ", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(current, wanted, StringComparison.OrdinalIgnoreCase) ||
             _selfRenameTried == shipType + "|" + current)
         {
@@ -17421,8 +17421,9 @@ public sealed partial class AutonomousTestWorker(
         string first = CorpFleetCleanup.HullWord(hull);
         string digits = new((owner ?? string.Empty).Reverse().TakeWhile(char.IsAsciiDigit).Reverse().ToArray());
         string suffix = digits.Length > 0 ? " " + digits : string.Empty;
-        int room = 15 - "MC ".Length - suffix.Length;
-        return "MC " + (first.Length <= room ? first : first[..room]) + suffix;
+        string shipPrefix = CorpIdentity.ShipPrefix + " ";
+        int room = 15 - shipPrefix.Length - suffix.Length;
+        return shipPrefix + (first.Length <= room ? first : first[..room]) + suffix;
     }
 
     /// <summary>Draws the ordered hull's price from the Farm 2 treasury when the member's own credits fall short.</summary>
@@ -18334,7 +18335,7 @@ public sealed partial class AutonomousTestWorker(
 
                     _shipUpgrade.OldShipName = snapshot.Ship?.Name;
                     string purchaseName = _shipUpgrade.TargetShipType == SoyuzShipType
-                        ? "Meridian Interdictor"
+                        ? $"{CorpIdentity.PlanetWord} Interdictor"
                         : FleetShipName(_shipUpgrade.TargetShipType, currentAgentId);
                     IReadOnlyList<string> purchase = _shipUpgrade.TradedIn
                         ? await shipyard.BuyShipWithTradeInAsync(currentAgentId, _shipUpgrade.TargetShipType, purchaseName, cancellationToken)

@@ -125,6 +125,8 @@ function Read-CorpConfig {
         Brains           = Get-Property $entry[0] "brains" "ollama"
         OllamaModels     = @(Get-Property $entry[0] "ollamaModels" @())
         MemoryId         = Get-Property $entry[0] "memoryId" ""
+        CorpName         = Get-Property $entry[0] "corpName" ""
+        ShipPrefix       = Get-Property $entry[0] "shipPrefix" ""
         ScriptsDirectory = Expand (Get-Property $entry[0] "scriptsDirectory" "")
         HoldMinutes      = [int](Get-Property $entry[0] "holdMinutes" 3)
         HoldSeconds      = [int](Get-Property $entry[0] "holdSeconds" 90)
@@ -192,8 +194,17 @@ function Get-MtcProcesses {
 }
 
 # The corp console: one MTC window that hosts every member's session docked in it. The harness hands it each member's launch.
+# Everything a corp starts (its console, the harness and every member) inherits these, so two corps on one machine stay
+# apart: each has its own console folder, and each names its corporation, ships and planets differently in the game.
+function Set-CorpEnvironment($CorpConfig) {
+    $env:LLMCONTROL_TEAM_ID = $CorpConfig.TeamId
+    $env:LLMCONTROL_CORP_NAME = $CorpConfig.CorpName
+    $env:LLMCONTROL_CORP_PREFIX = $CorpConfig.ShipPrefix
+}
+
 function Start-CorpConsole([string] $MtcPath, [string] $TeamId = "") {
-    $readyFile = Join-Path $env:LOCALAPPDATA "LLMSurvivingProxyAgent\console\ready.json"
+    $teamFolder = if ($TeamId) { ($TeamId -replace '[^A-Za-z0-9_-]', '_') } else { "" }
+    $readyFile = Join-Path (Join-Path $env:LOCALAPPDATA "LLMSurvivingProxyAgent\console") (Join-Path $teamFolder "ready.json")
     if (Test-Path $readyFile) {
         try {
             $ready = Get-Content $readyFile -Raw | ConvertFrom-Json
@@ -765,6 +776,7 @@ function Show-Menu($CorpConfig) {
 try {
     if ($Action -eq "list") { Show-Corps; return }
     $corpConfig = Read-CorpConfig
+    Set-CorpEnvironment $corpConfig
     switch ($Action) {
         "menu" { Show-Menu $corpConfig }
         "start" { Start-Corp $corpConfig }

@@ -29,6 +29,8 @@
       "brains": "ollama",
       "ollamaModels": [ "qwen3:1.7b", "qwen3:8b" ],
       "memoryId": "veteran",
+      "corpName": "Meridian Collective",
+      "shipPrefix": "MC",
       "scriptsDirectory": "C:\\Projects\\TWBot\\LLMProxyScripts",
       "holdMinutes": 3,
       "holdSeconds": 90,

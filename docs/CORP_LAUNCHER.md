@@ -135,6 +135,24 @@ Examples:
 | `holdMinutes`, `holdSeconds` | Defaults for the maintenance hold before a stop. |
 | `keepStagedBuilds` | How many staged builds to keep. |
 
+### Running two corps at once
+
+Each corp is independent: its own team id (bus, journal, feedback and state are filtered by team id), its own corp console
+window (the launch hand-off folder is `console\<team id>`), and its own names in the game. Give each `corps.json` entry its
+own `corpName` and `shipPrefix` (the second corp might be `"Halcyon Syndicate"` / `"HS"`): the corporation, its ships
+("HS Nova 02") and its planets are then named differently, so neither corp can tell from names that the other is run by
+the same program. Entries without them keep "Meridian Collective" / "MC". The launcher passes the team id and names to the
+console, the harness and every member through `LLMCONTROL_TEAM_ID`, `LLMCONTROL_CORP_NAME` and `LLMCONTROL_CORP_PREFIX`.
+
+```powershell
+.\Corp.ps1 start -Corp corp-a
+.\Corp.ps1 start -Corp corp-b
+```
+
+What the two corps still share is the machine: one Ollama (twelve members queue for the same models, so expect slower
+turns), and the `memoryId` playbook (give each corp its own id if their lessons must not mix). Neither corp's agents are
+told about the other: another corp's ships are simply other players in the game.
+
 ### Adding a corp
 
 A corp is a harness batch whose members play under one team id. To create one, run the harness `run` command with

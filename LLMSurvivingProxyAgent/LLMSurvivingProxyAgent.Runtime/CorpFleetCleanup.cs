@@ -357,8 +357,8 @@ public static class CorpFleetCleanup
 
     private static bool NeedsRename(FleetShip ship, IReadOnlyDictionary<string, int> listed) =>
         listed.GetValueOrDefault(Listed(ship.Name)) > 1 ||
-        !(ship.Name.StartsWith("MC ", StringComparison.OrdinalIgnoreCase) ||
-          ship.Name.StartsWith("Meridian ", StringComparison.OrdinalIgnoreCase));
+        !(ship.Name.StartsWith(CorpIdentity.ShipPrefix + " ", StringComparison.OrdinalIgnoreCase) ||
+          ship.Name.StartsWith(CorpIdentity.PlanetWord + " ", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// The word that names a hull: the one before its category ("Mammongam Nova StarShip Ported=559" is a "Nova",
@@ -396,18 +396,18 @@ public static class CorpFleetCleanup
         string prefix;
         if (IsTradeShip(ship))
         {
-            stem = "MC Spare";
+            stem = CorpIdentity.ShipPrefix + " Spare";
             prefix = string.Empty;
         }
         else if (IsEnterprise(ship))
         {
-            stem = "MC Lander";
+            stem = CorpIdentity.ShipPrefix + " Lander";
             prefix = string.Empty;
         }
         else
         {
             string word = HullWord(ship.Type);
-            stem = "MC " + (word.Length > 8 ? word[..8] : word);
+            stem = CorpIdentity.ShipPrefix + " " + (word.Length > 8 ? word[..8] : word);
             prefix = "R";
         }
         for (int number = 1; ; number++)

@@ -17,8 +17,17 @@ public sealed record CorpConsoleStatus(string RequestId, bool Started, int? Proc
 /// </summary>
 public static class CorpConsoleQueue
 {
+    /// <summary>
+    /// The hand-off folder. A corp run with a team id (LLMCONTROL_TEAM_ID) has a folder of its own, so two corps each have
+    /// their own console and never take each other's launch requests.
+    /// </summary>
     public static string Root { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LLMSurvivingProxyAgent", "console");
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LLMSurvivingProxyAgent", "console",
+        TeamFolder(Environment.GetEnvironmentVariable("LLMCONTROL_TEAM_ID")));
+
+    private static string TeamFolder(string? teamId) =>
+        string.IsNullOrWhiteSpace(teamId) ? string.Empty
+            : new string(teamId.Trim().Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' ? c : '_').ToArray());
 
     public static string RequestDirectory => Path.Combine(Root, "requests");
     public static string StatusDirectory => Path.Combine(Root, "status");
