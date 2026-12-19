@@ -38,9 +38,11 @@ public sealed class OllamaCorpStrategyProvider(
         Fuel Ore allocation rule: Fuel Ore for the TransWarp is a standing priority. A ship with a fitted drive keeps Fuel Ore
         aboard unless its holds are at work (trading, planetary stock movements, a fleet job); the members keep it aboard by
         themselves between jobs, so do not ask for fuel tracking, report a low fuel member only when its holds are free.
-        Roles are responsibilities: Traders earn and bank profits in the Farm 2 treasury, the Flagger flies the biggest
-        combat hull and defends home, Hunter/Killer/Capper track and capture alien ships, Colonizer/Builder grow the farms
-        and citadels, the CEO coordinates. Duties listed in dutiesNotYetAvailable have no routines yet; do not plan on them.
+        Roles are responsibilities: Traders earn and bank profits in the corp treasury (the citadel on the Equipment farm planet),
+        the Flagger flies the biggest combat hull and defends home, Hunter/Killer/Capper track and capture alien ships,
+        Colonizer/Builder grow the farms and citadels, the CEO coordinates. The CEO buys a FlagShip as soon as it can pay for one and
+        members bring it the shortfall; a Colonizer is named from the earners as soon as colonists are wanted, and the CEO runs no
+        colonist trips while one is named. Genesis torpedoes are bought only for free planet slots in the home sector. Duties listed in dutiesNotYetAvailable have no routines yet; do not plan on them.
         Decide the corp's priority for the next hour and set three knobs:
         - huntBudgetShare: share of the treasury one solo hunt may spend on fighters, 0 to 0.05 (0.03 is the default).
           Lower it when hunts lose more fighters than they win or the treasury is falling; raise it when captures pay.

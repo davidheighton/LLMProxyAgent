@@ -115,7 +115,7 @@ Anything the agents would have to relearn in a third game is below.
 | Mass Upgrade refused to start ("requires a verified Command prompt") | A bare Enter redraws the Command line before the script loads |
 | "Do you wish to construct one?" (citadel offer) held the CEO for 20 minutes; the back-out sent Q, which the question ignores | The watchdog answers N |
 | Armed ships boxed in by the game's own avoid list: "DANGER! You have marked sector N to be avoided! Do you really want to warp there?" held 06 in a dead end for hours | After three declines a ship with 10,000 or more fighters clears the avoid list; dead-end toll fighters up to 10,000 are crossed |
-| A long-range scan prompt ("Select (H)olo Scan or (D)ensity Scan") hung 04 for 20 minutes with only heartbeats | Restart that member alone; the cause is still open |
+| A long-range scan prompt ("Select (H)olo Scan or (D)ensity Scan") hung 04 for 20 minutes with only heartbeats | The abandoned-scan back-out now matches the question line as well as the title; restart that member alone if it still hangs |
 | The corp page showed the previous game | The launcher passes the team id to the console and the console no longer blanks it |
 | A death left 03 with a "wait 1 day" lockout that the server had already dropped | Try a new login before trusting a stored lockout |
 
@@ -146,3 +146,14 @@ What changed in the code:
   outfit reserve posts a `need` for the shortfall at its meeting sector, so earners bring the money to it.
 - **Colonizer early:** as soon as colonists are wanted, the earner whose hull has the most holds (TransWarp first, at least 100)
   becomes the colonizer. The CEO then stops colonist runs; it also stops them while holding 1,000,000 credits or more.
+
+## Cleanup pass (2026-12-18)
+
+- The strategist prompt named the treasury "Farm 2"; Game X's planets are "Meridian ...". It now says the corp treasury (the
+  citadel on the Equipment farm planet) and carries the early-game rules: the CEO's early flagship, the named colonizer, and
+  torpedoes for home slots only.
+- The member and review prompts still open with first-hour scanner steps; `PromptFactAudit` strips them for a veteran, and
+  logs that once per six hours (it was every half hour: 455 entries in two days). A new game's first hour still needs them.
+- Open: 2,103 `prompt-wait` entries in this game. The top waits: the ship-info screen after a scan (275), the citadel build
+  offer (148, now answered N), the TransWarp jump prompt (104 and about 100 more on its sub-prompts), the settings menu (45).
+  The TransWarp jump prompt is the one to look at first in the next game.

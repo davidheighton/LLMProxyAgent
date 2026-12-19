@@ -24,7 +24,7 @@ public sealed record CorpStrategySettings(
     double HuntBudgetShare,
     /// <summary>Whether colonist runs continue (false holds them).</summary>
     bool Colonizing,
-    /// <summary>Credits the Farm 2 treasury keeps for rebuilding lost ships; draws stop above it.</summary>
+    /// <summary>Credits the corp treasury keeps for rebuilding lost ships; draws stop above it.</summary>
     long TreasuryReserve);
 
 /// <summary>

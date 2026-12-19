@@ -441,7 +441,9 @@ public sealed partial class AutonomousTestWorker(
                     if (heartbeatSurface == "unclassified" && DateTimeOffset.UtcNow - stallStart >= TimeSpan.FromSeconds(10) &&
                         _scanQuitFor != stallStart && gameScriptRunner is IAutonomousCombatOperations scanLines &&
                         scanLines.ReadRecentServerLines(agentId).LastOrDefault(line => !string.IsNullOrWhiteSpace(line.Text)) is { } lastScreenLine &&
-                        lastScreenLine.Text.Trim().Equals("Long Range Scan", StringComparison.OrdinalIgnoreCase))
+                        // The title line, or the question itself when it is the last line shown (04 hung on it for 20 minutes, 2026-12-18).
+                        (lastScreenLine.Text.Trim().Equals("Long Range Scan", StringComparison.OrdinalIgnoreCase) ||
+                         lastScreenLine.Text.Contains("Select (H)olo Scan or (D)ensity Scan", StringComparison.OrdinalIgnoreCase)))
                     {
                         _scanQuitFor = stallStart;
                         await commandSender.SendAsync(agentId, new GameCommandRequest(GameCommand.BackOutOfStalledMenu), stoppingToken)
@@ -20012,7 +20014,7 @@ public sealed partial class AutonomousTestWorker(
                         sessionState.WorldTradeModeStarted = false;
                         sessionState.ActiveScriptObjective = null;
                         sessionState.LastWorldTradeAttemptSector = null;
-                        statusStore?.SetActivity(currentAgentId, $"Stopped World Trade to bank {worldTradeCredits:N0} credits in the Farm 2 treasury (no spare ready)", situation);
+                        statusStore?.SetActivity(currentAgentId, $"Stopped World Trade to bank {worldTradeCredits:N0} credits in the corp treasury (no spare ready)", situation);
                         return AutonomousTestActionResult.StatusRefreshPending;
                     }
                 }
