@@ -130,3 +130,19 @@ Anything the agents would have to relearn in a third game is below.
 - Keep the check interval at about 30 minutes: most blockers lasted under an hour and none needed more than a single member restart.
 - Verify numbers after a game reset: planets per sector, citadel costs by planet class, Nova and Nebula hull costs
   (1,326,000 and 1,770,000 here), commission alignment.
+
+## Early-game changes for the next game (2026-12-18, from the corp-y timeline)
+
+What the data showed: the first CEO role plan came about 7 hours in; the CEO flew a starter hull for 38 hours and bought its
+Defiant FlagShip only after the citadel treasury existed (warship budgets were a third of a treasury that did not exist yet);
+the CEO made the colonist runs itself; 68 Genesis torpedoes (about 40,000 each) were launched in the first six hours, 5 of them
+in the home sector.
+
+What changed in the code:
+- **Torpedoes:** the alignment farm buys only as many Genesis torpedoes as the home pocket has free planet slots (3 a sector),
+  and none before a home exists.
+- **CEO flagship early:** the planner names a FlagShip the CEO can pay for from its own credits (the Merced is 235,000 with no
+  experience requirement, the Defiant 2,330,000), without waiting for a treasury. A CEO short of the price plus the 400,000
+  outfit reserve posts a `need` for the shortfall at its meeting sector, so earners bring the money to it.
+- **Colonizer early:** as soon as colonists are wanted, the earner whose hull has the most holds (TransWarp first, at least 100)
+  becomes the colonizer. The CEO then stops colonist runs; it also stops them while holding 1,000,000 credits or more.

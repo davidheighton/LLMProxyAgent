@@ -5615,7 +5615,8 @@ public sealed partial class AutonomousTestWorker(
                 currentAgentId, fleet, _team.ShipSpecs, colonizingNeeded, _team.SoyuzPilot, corpFunds, _team.ParkedHulls.ToArray(),
                 _team.OutOfStock.Where(pair => DateTimeOffset.UtcNow - pair.Value < TimeSpan.FromHours(2)).Select(pair => pair.Key).ToArray(),
                 earnerMode: _team.EarnerMode, driveRefused: _team.DriveRefused.ToArray(),
-                currentDefender: _team.Roles.FirstOrDefault(pair => pair.Value is CorpFleetPlanner.RoleDefender or CorpFleetPlanner.RoleColonizer).Key);
+                currentDefender: _team.Roles.FirstOrDefault(pair => pair.Value is CorpFleetPlanner.RoleDefender or CorpFleetPlanner.RoleColonizer).Key,
+                ceoCredits: _lastOwnCredits);
             roles = plan.ToDictionary(pair => pair.Key, pair => pair.Value.Role, StringComparer.OrdinalIgnoreCase);
             foreach ((string member, FleetAssignment assignment) in plan)
             {
@@ -5808,6 +5809,8 @@ public sealed partial class AutonomousTestWorker(
             !RoleAllows(CorpTask.Colonize) ? $"role {_myRole}" :
             // The CEO only supplements colonizing: with a colonizer assigned it keeps to its other duties.
             _myRole == RoleOps && assignedColonizer is not null ? $"{assignedColonizer} is the colonizer" :
+            // The CEO holds the corp's working cash: colonist runs are for the colonizer (user, 2026-12-18).
+            _myRole == RoleOps && _lastOwnCredits >= CeoColonizeCreditCeiling ? $"the CEO holds {_lastOwnCredits:N0} credits; the colonizer runs colonists" :
             situation.Snapshot is not { } skipSnapshot ? "no snapshot" :
             !CanMassColonise(skipSnapshot) && !CanMassColoniseBySpec(skipSnapshot)
                 ? $"ship cannot (type {skipSnapshot.Ship?.ShipType}, alignment {skipSnapshot.Alignment?.ToString() ?? "unknown"}, holds {skipSnapshot.HoldsTotal?.ToString() ?? "unknown"})" :
@@ -6463,7 +6466,11 @@ public sealed partial class AutonomousTestWorker(
         }
 
         bool atDock = sector == dock;
-        bool wantsToBuy = atDock && _alignmentGenesisAboard == 0 && credits >= AlignmentFarmMinimumCredits;
+        // Torpedoes are bought only for planet sites the home pocket still has room for (user, 2026-12-18: a torpedo outside a
+        // home sector is wasted; 68 were launched over six hours on the last game and 5 landed at home).
+        int freeHomeSlots = homeSites.Where(site => !_planetCrowdedSectors.Contains(site))
+            .Sum(site => Math.Max(0, AlignmentFarmPlanetsPerSector - _alignmentLaunchesBySector.GetValueOrDefault(site)));
+        bool wantsToBuy = atDock && _alignmentGenesisAboard == 0 && credits >= AlignmentFarmMinimumCredits && freeHomeSlots > 0;
         // Our own launches count too: the sector's planet list only refreshes on a display (observed 2026-11-30 01:50-01:51:
         // 04 created five planets in 4513 in 21 seconds against a target of three, one short of the game's limit).
         int planetsHere = _alignmentGenesisAboard > 0 && !atDock
@@ -6499,6 +6506,7 @@ public sealed partial class AutonomousTestWorker(
             // Same line as growth funding (250k), so no member falls in a gap where neither applies (observed: 289k
             // idled an hour without torpedoes or funds).
             credits >= AlignmentFarmMinimumCredits &&
+            freeHomeSlots > 0 &&
             sessionState.Travel is null &&
             DateTimeOffset.UtcNow >= _alignmentTripAt)
         {
@@ -6536,7 +6544,7 @@ public sealed partial class AutonomousTestWorker(
         {
             if (wantsToBuy)
             {
-                int affordable = (int)Math.Clamp((credits - AlignmentFarmReserveCredits) / GenesisTorpedoCost, 1, 10);
+                int affordable = (int)Math.Clamp((credits - AlignmentFarmReserveCredits) / GenesisTorpedoCost, 1, Math.Min(10, freeHomeSlots));
                 int bought = await planets.BuyStarDockHardwareAsync(currentAgentId, StarDockHardware.GenesisTorpedo, affordable, cancellationToken)
                     .ConfigureAwait(false);
                 _alignmentGenesisAboard += bought;
@@ -8628,6 +8636,11 @@ public sealed partial class AutonomousTestWorker(
 
     private bool ColonizeWanted() =>
         !CitadelColonistsMet() &&
+        // The CEO carries the corp's cash: with a colonizer named, or the CEO holding a lot, colonist runs are the colonizer's.
+        !(_myRole == RoleOps &&
+          (_lastOwnCredits >= CeoColonizeCreditCeiling ||
+           _team.Roles.Any(pair => pair.Value == RoleColonizer &&
+                                   !string.Equals(pair.Key, agentId, StringComparison.OrdinalIgnoreCase)))) &&
         (DateTimeOffset.UtcNow >= _colonizeFullUntil || AwayFarmSector is not null) && // "full" is the home farms
         (_planetFarm.ColonizePending ||
          // The colonizer keeps going past the target size, but only while some farm still gains output (observed
@@ -10156,6 +10169,7 @@ public sealed partial class AutonomousTestWorker(
     private int? _lastNeedPostSector;
     private const long CeoCashReserve = 2_000_000;
     private const long CeoCashTopUp = 5_000_000;
+    private const long CeoColonizeCreditCeiling = 1_000_000;
     private const long GrowthAmount = 250_000;
     private const long ArmsAmount = 1_000_000;
     private const long ArmsDonorMinimumCredits = 3_000_000;
@@ -10374,6 +10388,24 @@ public sealed partial class AutonomousTestWorker(
         else
         {
             _team.UpkeepWaitStartedAt = null;
+        }
+
+        // A flagship the CEO has been ordered into but cannot pay for yet: members bring the shortfall (the hull and its outfit)
+        // rather than the CEO waiting on its own trades (user, 2026-12-18: the Merced and Defiant FlagShips are open early).
+        if (_myRole == RoleOps && !GameplayRewardCalculator.IsEscapePod(snapshot) && DateTimeOffset.UtcNow >= _team.NextNeedPostAt &&
+            MyShipOrder is { } flagshipOrder &&
+            OwnShipType(snapshot.Ship?.ShipType) is { Length: > 0 } flownNow &&
+            !flownNow.Contains(flagshipOrder, StringComparison.OrdinalIgnoreCase) &&
+            _team.ShipSpecs.FirstOrDefault(spec => string.Equals(spec.Name, flagshipOrder, StringComparison.OrdinalIgnoreCase)) is { } flagshipSpec &&
+            flagshipSpec.Name.Contains("FlagShip", StringComparison.OrdinalIgnoreCase) &&
+            credits < flagshipSpec.Cost + FleetOrderOutfitReserve)
+        {
+            _team.NextNeedPostAt = DateTimeOffset.UtcNow.AddMinutes(10);
+            long flagshipShortfall = Math.Max(GrowthAmount, flagshipSpec.Cost + FleetOrderOutfitReserve - credits);
+            int flagshipMeet = _home is { HomeSector: > 0 } flagshipHome ? flagshipHome.HomeSector : dock;
+            _lastNeedPostSector = flagshipMeet;
+            await PostTeamAsync(currentAgentId, "need", $"{currentAgentId}|{flagshipMeet}|{flagshipShortfall}", cancellationToken)
+                .ConfigureAwait(false);
         }
 
         // The operations CEO builds the base and earns nothing: it asks for working cash before it runs short, to be
@@ -13736,9 +13768,12 @@ public sealed partial class AutonomousTestWorker(
     private string? _lastOwnShipType;
     private int _lastOwnFighters;
     private int _warpDeclinesInARow;
+    private long _lastOwnCredits;
+
     private bool RememberOwnFighters(GameSnapshot snapshot)
     {
         _lastOwnFighters = snapshot.Ship?.Fighters ?? _lastOwnFighters;
+        _lastOwnCredits = snapshot.SynchronizedCredits ?? _lastOwnCredits;
         return true;
     }
 

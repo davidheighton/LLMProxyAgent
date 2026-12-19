@@ -415,4 +415,60 @@ public sealed class CorpFleetPlannerTests
         CorpFleetPlanner.LearnCommissionHull("Learned Test Hull");
         Assert.True(CorpFleetPlanner.RequiresCommission("learned test hull"));
     }
+
+    private static ShipSpec[] EarlyCatalog()
+    {
+        ShipSpec Hull(string name, long cost, int holds, int fighters, int shields, int turns, bool transWarp) =>
+            new(name, cost, holds, fighters, shields, turns, transWarp, 1.0, 0, 1.0, ShipSpec.CatalogSource, false);
+        // The research counts as complete only past the first catalog page: pad it with hulls nobody can afford.
+        IEnumerable<ShipSpec> filler = Enumerable.Range(1, CorpFleetPlanner.FirstPageHulls)
+            .Select(index => Hull($"Filler Hull {index}", 90_000_000, 10, 100, 100, 9, false));
+        return
+        [
+            ..filler,
+            Hull("Peregrine Courier", 56_000, 125, 5_000, 1_000, 3, false),
+            Hull("Daedalus GunStar", 96_500, 100, 13_000, 4_000, 2, true),
+            Hull("Merced FlagShip", 235_000, 90, 35_000, 1_750, 3, true),
+            Hull("Defiant FlagShip", 2_330_000, 175, 65_000, 4_500, 4, true),
+            Hull("Enterprise StarShip", 329_000, 160, 55_000, 2_500, 4, true) with { ExperienceRequired = 4_096 },
+        ];
+    }
+
+    [Fact]
+    public void TheCeoOrdersTheMercedFlagshipItCanPayForBeforeAnyTreasuryExists()
+    {
+        ShipSpec[] specs = EarlyCatalog();
+        FleetMember[] members =
+        [
+            new("ceo", "Peregrine Courier", 0),
+            new("m2", "Peregrine Courier", 0),
+            new("m3", "Peregrine Courier", 0),
+        ];
+
+        var withCash = CorpFleetPlanner.PlanCorpFleet("ceo", members, specs, false, null, 0, ceoCredits: 600_000);
+        var broke = CorpFleetPlanner.PlanCorpFleet("ceo", members, specs, false, null, 0, ceoCredits: 100_000);
+
+        Assert.Equal("Merced FlagShip", withCash["ceo"].Ship);
+        Assert.Null(broke["ceo"].Ship);
+    }
+
+    [Fact]
+    public void AColonizerIsNamedEarlyFromTheEarnersAndTheCeoKeepsItsCash()
+    {
+        ShipSpec[] specs = EarlyCatalog();
+        FleetMember[] members =
+        [
+            new("ceo", "Peregrine Courier", 0),
+            new("m2", "Peregrine Courier", 0),
+            new("m3", "Daedalus GunStar", 0),
+        ];
+
+        var plan = CorpFleetPlanner.PlanCorpFleet("ceo", members, specs, true, null, 0);
+
+        // Both earners end up in the Daedalus (TransWarp, 100 holds); one of them colonizes.
+        Assert.Equal(CorpFleetPlanner.RoleColonizer, plan["m2"].Role);
+        Assert.Equal(CorpFleetPlanner.RoleEarner, plan["m3"].Role);
+        Assert.Equal(1, plan.Values.Count(assignment => assignment.Role == CorpFleetPlanner.RoleColonizer));
+        Assert.Equal(CorpFleetPlanner.RoleOps, plan["ceo"].Role);
+    }
 }
