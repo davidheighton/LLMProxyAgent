@@ -274,6 +274,15 @@ internal static class Program
         }
 
         args = applicationArgs;
+        // Two corps each have a console of their own: a console is single-instance and owns its local session per team, so a
+        // second corp's console is not refused for sharing the first one's names.
+        if (MTC.CorpConsoleHost.IsCorpConsole &&
+            Environment.GetEnvironmentVariable("LLMCONTROL_TEAM_ID") is { Length: > 0 } consoleTeam &&
+            IsValidIdentity(consoleTeam) && consoleTeam.Length <= 40)
+        {
+            mutexName += ".console." + consoleTeam;
+            agentId = DefaultAgentId + "-" + consoleTeam.ToLowerInvariant();
+        }
         using var instanceMutex = new Mutex(
             initiallyOwned: true,
             name: mutexName,

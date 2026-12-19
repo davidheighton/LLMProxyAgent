@@ -34,7 +34,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("menu", "start", "stop", "restart", "status", "logs", "hold", "callhome", "shutdown", "resume", "brains", "list")]
+    [ValidateSet("menu", "start", "stop", "restart", "status", "logs", "hold", "callhome", "shutdown", "resume", "brains", "list", "create")]
     [string] $Action = "menu",
     [string] $Corp,
     [string[]] $Members,
@@ -119,7 +119,9 @@ function Read-CorpConfig {
         File             = $file
         Name             = $entry[0].name
         Description      = Get-Property $entry[0] "description" ""
-        Batch            = $entry[0].batch
+        Batch            = Get-Property $entry[0] "batch" ""
+        BaseProfile      = Expand (Get-Property $entry[0] "baseProfile" "")
+        MemberCount      = [int](Get-Property $entry[0] "members" 6)
         TeamId           = Get-Property $entry[0] "teamId" $entry[0].name
         Parallel         = [int](Get-Property $entry[0] "parallel" 5)
         Brains           = Get-Property $entry[0] "brains" "ollama"
@@ -494,6 +496,65 @@ function Watch-Logins($CorpConfig, [string[]] $AgentIds, [hashtable] $Offsets) {
 # Actions
 # ---------------------------------------------------------------------------------------------------------------------
 
+# Creates a corp's batch: stages a build, opens the corp's own console window, and runs the harness `run` command so the
+# members log in (and create their characters) docked in that console. The batch id the harness prints is written into
+# corps.json, so `start`, `stop` and `status` work afterwards. The entry needs baseProfile and members, and no batch.
+function New-Corp($CorpConfig) {
+    Write-Host "Creating corp $($CorpConfig.Name): $($CorpConfig.Description)" -ForegroundColor White
+    if ($CorpConfig.Batch) { throw "Corp '$($CorpConfig.Name)' already has batch $($CorpConfig.Batch); use start." }
+    if (-not $CorpConfig.BaseProfile -or -not (Test-Path $CorpConfig.BaseProfile)) { throw "baseProfile is missing or not found: '$($CorpConfig.BaseProfile)'." }
+    if (-not $SkipBrains) {
+        if (-not (Confirm-Brains $CorpConfig)) { throw "The brains are not ready; fix them or pass -SkipBrains." }
+    }
+    $stage = if ($ReuseStaged) { Get-NewestStage $CorpConfig } else { New-StagedBuild $CorpConfig }
+    if (-not $stage) { throw "No staged build to reuse for $($CorpConfig.Name)." }
+    $mtc = Join-Path $stage "MTC.exe"
+    $harness = Join-Path $stage "harness\$HarnessExeName"
+    Confirm-SharedConfig $CorpConfig
+    Start-CorpConsole $mtc $CorpConfig.TeamId
+
+    Write-Step "Harness"
+    $arguments = @("run", "--base-profile", "`"$($CorpConfig.BaseProfile)`"", "--episodes", $CorpConfig.MemberCount,
+        "--parallel", [Math]::Min($CorpConfig.Parallel, $CorpConfig.MemberCount), "--wall-clock-minutes", 600,
+        "--cleanup", "false", "--team-id", $CorpConfig.TeamId, "--console", "true", "--mtc", "`"$mtc`"")
+    if ($CorpConfig.MemoryId) { $arguments += @("--memory-id", $CorpConfig.MemoryId) }
+    $logBase = Join-Path $LauncherLogDir ("harness-{0}-{1:yyyyMMdd-HHmmss}" -f $CorpConfig.Name, (Get-Date))
+    Write-Note "$harness $($arguments -join ' ')"
+    if ($DryRun) { Write-Note "[dry run] would start the harness"; return }
+    New-Item -ItemType Directory -Force -Path $LauncherLogDir | Out-Null
+    $process = Start-Process -FilePath $harness -ArgumentList $arguments -WorkingDirectory $RepoRoot -PassThru `
+        -WindowStyle Hidden -RedirectStandardOutput "$logBase.log" -RedirectStandardError "$logBase.err.log"
+    Write-Ok "Harness started (pid $($process.Id)); log: $logBase.log"
+
+    $batch = $null
+    $deadline = (Get-Date).AddSeconds(90)
+    while ((Get-Date) -lt $deadline -and -not $batch) {
+        Start-Sleep -Seconds 2
+        if (Test-Path "$logBase.log") {
+            $found = Select-String -Path "$logBase.log" -Pattern 'Prepared (b\d{8}-\d{4}-[0-9a-f]+)-\d+:' | Select-Object -First 1
+            if ($found) { $batch = $found.Matches[0].Groups[1].Value }
+        }
+    }
+    if (-not $batch) { throw "The harness did not report a batch id within 90 seconds; see $logBase.log and $logBase.err.log." }
+    Write-Ok "Batch $batch."
+
+    # Record it: a targeted edit keeps the rest of corps.json as written.
+    $text = Get-Content $Config -Raw
+    $pattern = '("name"\s*:\s*"' + [regex]::Escape($CorpConfig.Name) + '"[\s\S]*?"batch"\s*:\s*)"[^"]*"'
+    if ($text -notmatch $pattern) { throw "Could not find the batch line of '$($CorpConfig.Name)' in $Config; set it to $batch by hand." }
+    [System.IO.File]::WriteAllText($Config, [regex]::Replace($text, $pattern, ('${1}"' + $batch + '"'), 1))
+    Write-Ok "Recorded the batch in $Config."
+    if ($NoWait) { return }
+    $updated = Read-CorpConfig
+    $members = @(Get-MemberStatus $updated | ForEach-Object { $_.AgentId })
+    $offsets = @{}
+    foreach ($day in @([datetime]::UtcNow, [datetime]::UtcNow.AddDays(1))) {
+        $path = Get-ActivityLogPath $day
+        $offsets[$path] = if (Test-Path $path) { (Get-Item $path).Length } else { [long]0 }
+    }
+    $null = Watch-Logins $updated $members $offsets
+}
+
 function Start-Corp($CorpConfig) {
     Write-Host "Starting corp $($CorpConfig.Name): $($CorpConfig.Description)" -ForegroundColor White
     Write-Step "Members"
@@ -779,6 +840,7 @@ try {
     Set-CorpEnvironment $corpConfig
     switch ($Action) {
         "menu" { Show-Menu $corpConfig }
+        "create" { New-Corp $corpConfig }
         "start" { Start-Corp $corpConfig }
         "stop" { Stop-Corp $corpConfig }
         "restart" { Stop-Corp $corpConfig; Start-Corp $corpConfig }
