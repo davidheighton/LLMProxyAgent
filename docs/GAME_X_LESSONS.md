@@ -87,3 +87,46 @@ From 2026-12-16 a corp's state files are kept per team id, in `games\<team id>\f
    at its default so the veteran memory carries over.
 3. Add the corp to `corps.json` with the printed batch id and make it `defaultCorp`.
 4. Run the first hour with one eye on `prompt-wait`: a new server's text is where the parsers break.
+
+# Lessons from the second Game X (corp-y, 2026-12-16 to 2026-12-19)
+
+The server was reset on 2026-12-16 and played by six members (CEO 01, earners 02-06, batch `b20261216-2351-e3467b`).
+It ended on 2026-12-19 when a server error removed every character ("You were not found in the player database").
+Anything the agents would have to relearn in a third game is below.
+
+## What worked
+
+- The treasury drove everything once the citadel existed. The Equipment planet (#39) needed 2,000,000 colonists,
+  3,000 Fuel Ore, 2,000 Organics and 2,500 Equipment; the first citadel appeared about 14 hours in. After that every
+  member deposited all cash above 1,000,000, the treasury reached about 695,000,000, and members drew hulls, fighters
+  and shields from it with a 15,000,000 reserve kept.
+- Ships traded in for upgrades while there was no home, fighters left at home as defence, FlagShips parked.
+- Members share planet names on the bus (`farmnames`): Game X planets are called "Meridian 02-0934-1", not "Farm 2",
+  and a draw that lands on a name that does not exist fails.
+- One member can be restarted alone (`Corp.ps1 restart -Members 04 -NoBuild`); the others keep playing.
+
+## What cost time, and the fix
+
+| Finding | Fix |
+| --- | --- |
+| Hulls behind the Federation commission are not only the Enterprise and Imperial: the Nova and Nebula refuse an uncommissioned member too. The CEO ordered them for 03 three times and each order drew treasury money | Nova is listed; a refusal now posts `commission no|<hull>` and every planner treats that hull as commission-only |
+| Citadel supplies never accumulated: colonist runs over-delivered, TransWarp jumps drained the Fuel Ore depot, ferries split across three planets | Colonists capped at the citadel need, the depot is the Fuel Ore planet, ferries go to the citadel planet first |
+| A Mass Colonise stall made the detector and the watchdog both send Y, which opened the NavPoint menu and froze the CEO | The detector re-reads the prompt before answering; Y is never sent at a Command prompt |
+| Mass Upgrade refused to start ("requires a verified Command prompt") | A bare Enter redraws the Command line before the script loads |
+| "Do you wish to construct one?" (citadel offer) held the CEO for 20 minutes; the back-out sent Q, which the question ignores | The watchdog answers N |
+| Armed ships boxed in by the game's own avoid list: "DANGER! You have marked sector N to be avoided! Do you really want to warp there?" held 06 in a dead end for hours | After three declines a ship with 10,000 or more fighters clears the avoid list; dead-end toll fighters up to 10,000 are crossed |
+| A long-range scan prompt ("Select (H)olo Scan or (D)ensity Scan") hung 04 for 20 minutes with only heartbeats | Restart that member alone; the cause is still open |
+| The corp page showed the previous game | The launcher passes the team id to the console and the console no longer blanks it |
+| A death left 03 with a "wait 1 day" lockout that the server had already dropped | Try a new login before trusting a stored lockout |
+
+## What to do differently
+
+- Do not restart the TWGS server while the corp is playing without a backup of its player data. A reset wipes the
+  characters, the treasury and the citadels; agents decline to create new characters, so they stop on login. Probing
+  again only uses logins.
+- Learn refusals once and post them: the CEO plans for six members from a shared picture, and a hull, a price or a
+  commission only one member has discovered costs the others a purchase each.
+- Expect the CEO login to take more than 6 minutes after any restart; the other members take 2-3.
+- Keep the check interval at about 30 minutes: most blockers lasted under an hour and none needed more than a single member restart.
+- Verify numbers after a game reset: planets per sector, citadel costs by planet class, Nova and Nebula hull costs
+  (1,326,000 and 1,770,000 here), commission alignment.

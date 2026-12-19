@@ -1,6 +1,6 @@
 {
   "$comment": "Corps the Corp.ps1 launcher can start. See docs/CORP_LAUNCHER.md for every field.",
-  "defaultCorp": "corp-x",
+  "defaultCorp": "corp-y",
   "brains": {
     "ollama": {
       "endpoint": "http://127.0.0.1:11434",
@@ -20,6 +20,20 @@
     }
   },
   "corps": [
+    {
+      "name": "corp-y",
+      "description": "Six-member corp on the fresh Game X at 192.168.7.68 (CEO 01, members 02-06).",
+      "batch": "b20261216-2351-e3467b",
+      "teamId": "corp-y",
+      "parallel": 6,
+      "brains": "ollama",
+      "ollamaModels": [ "qwen3:1.7b", "qwen3:8b" ],
+      "memoryId": "veteran",
+      "scriptsDirectory": "C:\\Projects\\TWBot\\LLMProxyScripts",
+      "holdMinutes": 3,
+      "holdSeconds": 90,
+      "keepStagedBuilds": 3
+    },
     {
       "name": "corp-x",
       "description": "Game X five-member corp (CEO 01, members 02-05).",

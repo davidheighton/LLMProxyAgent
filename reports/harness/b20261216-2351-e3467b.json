@@ -1,0 +1,208 @@
+{
+  "batchId": "b20261216-2351-e3467b",
+  "generatedAt": "2026-12-19T00:57:47.851109+00:00",
+  "baseProfile": "exiled.org - Game X.json",
+  "goal": "TeamCorporation",
+  "parallel": 6,
+  "wallClockMinutes": 600,
+  "episodes": 6,
+  "stateCounts": {
+    "Error": 6
+  },
+  "completionRate": 0,
+  "shipLossRate": 0,
+  "medianNetWorthPerTurn": null,
+  "meanReward": -22390.175,
+  "decisionSources": {
+    "Policy": 32026,
+    "Pilot": 375,
+    "PilotFallbackToPolicy": 4,
+    "PilotOverriddenByPolicy": 7,
+    "CoachRuleVeto": 0
+  },
+  "verifiedStepRate": 0.739,
+  "funnel": [
+    {
+      "milestone": "ReachedStarDock",
+      "episodesReached": 6,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 20.33
+    },
+    {
+      "milestone": "DensityScanner",
+      "episodesReached": 6,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 35.58
+    },
+    {
+      "milestone": "FirstProfitableTrade",
+      "episodesReached": 5,
+      "reachedRate": 0.833,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 9.32
+    },
+    {
+      "milestone": "HoloScanner",
+      "episodesReached": 6,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 35.58
+    },
+    {
+      "milestone": "MaxHolds",
+      "episodesReached": 6,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 128.98
+    },
+    {
+      "milestone": "MaxFighters",
+      "episodesReached": 5,
+      "reachedRate": 0.833,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 497.03
+    },
+    {
+      "milestone": "MaxShields",
+      "episodesReached": 6,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 137.43
+    },
+    {
+      "milestone": "FullyUpgraded",
+      "episodesReached": 2,
+      "reachedRate": 0.333,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 863.57
+    },
+    {
+      "milestone": "ShipPurchased",
+      "episodesReached": 6,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 85.79
+    },
+    {
+      "milestone": "PlanetColonized",
+      "episodesReached": 1,
+      "reachedRate": 0.167,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 326.98
+    },
+    {
+      "milestone": "TurnedEvil",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "SsmStarted",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    }
+  ],
+  "rows": [
+    {
+      "episodeId": "b20261216-2351-e3467b-01",
+      "agentId": "learner-e3467b-01",
+      "profileFileName": "exiled.org - Game X - learner-e3467b-01.json",
+      "state": "Error",
+      "segments": 49,
+      "steps": 10402,
+      "milestones": 7,
+      "totalReward": 6845.712,
+      "netWorthDelta": 16911166,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0,
+      "shipLost": false,
+      "endReason": "Login blocked: existing character not recognized; declined new-character creation."
+    },
+    {
+      "episodeId": "b20261216-2351-e3467b-02",
+      "agentId": "learner-e3467b-02",
+      "profileFileName": "exiled.org - Game X - learner-e3467b-02.json",
+      "state": "Error",
+      "segments": 47,
+      "steps": 3415,
+      "milestones": 8,
+      "totalReward": -65019.495,
+      "netWorthDelta": 4897415,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.003,
+      "shipLost": false,
+      "endReason": "Login blocked: existing character not recognized; declined new-character creation."
+    },
+    {
+      "episodeId": "b20261216-2351-e3467b-03",
+      "agentId": "learner-e3467b-03",
+      "profileFileName": "exiled.org - Game X - learner-e3467b-03.json",
+      "state": "Error",
+      "segments": 50,
+      "steps": 4181,
+      "milestones": 8,
+      "totalReward": 13545.035,
+      "netWorthDelta": 7825879,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.024,
+      "shipLost": false,
+      "endReason": "Login blocked: existing character not recognized; declined new-character creation."
+    },
+    {
+      "episodeId": "b20261216-2351-e3467b-04",
+      "agentId": "learner-e3467b-04",
+      "profileFileName": "exiled.org - Game X - learner-e3467b-04.json",
+      "state": "Error",
+      "segments": 49,
+      "steps": 4684,
+      "milestones": 9,
+      "totalReward": -28863.878,
+      "netWorthDelta": 8234240,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.023,
+      "shipLost": false,
+      "endReason": "Login blocked: existing character not recognized; declined new-character creation."
+    },
+    {
+      "episodeId": "b20261216-2351-e3467b-05",
+      "agentId": "learner-e3467b-05",
+      "profileFileName": "exiled.org - Game X - learner-e3467b-05.json",
+      "state": "Error",
+      "segments": 47,
+      "steps": 4992,
+      "milestones": 8,
+      "totalReward": -24654.441,
+      "netWorthDelta": 29106537,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.001,
+      "shipLost": false,
+      "endReason": "Login blocked: existing character not recognized; declined new-character creation."
+    },
+    {
+      "episodeId": "b20261216-2351-e3467b-06",
+      "agentId": "learner-e3467b-06",
+      "profileFileName": "exiled.org - Game X - learner-e3467b-06.json",
+      "state": "Error",
+      "segments": 47,
+      "steps": 4738,
+      "milestones": 9,
+      "totalReward": -36193.985,
+      "netWorthDelta": 11840005,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.032,
+      "shipLost": false,
+      "endReason": "Login blocked: existing character not recognized; declined new-character creation."
+    }
+  ]
+}

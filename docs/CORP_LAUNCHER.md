@@ -146,6 +146,9 @@ dotnet run --project LLMSurvivingProxyAgent\LLMSurvivingProxyAgent.Harness -- ru
   --wall-clock-minutes 600 --cleanup false --team-id corp-y
 ```
 
+This first `run` opens each member in a window of its own. Once all members exist, run `.\Corp.ps1 stop` and then
+`.\Corp.ps1 start`, which docks them all in one corp console window.
+
 The batch id is printed at the start and appears in `harness status`.
 
 ## Harness corp commands

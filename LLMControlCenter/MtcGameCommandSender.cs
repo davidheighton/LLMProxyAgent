@@ -358,6 +358,29 @@ internal sealed class MtcGameCommandSender(
                 }
                 return;
             }
+            if (stalled is not null && Regex.IsMatch(stalled.Text, @"^\s*\[Pause\]", RegexOptions.IgnoreCase))
+            {
+                // A pause only accepts "continue".
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Continuing a stalled pause '{stalled.Text.Trim()}'.\n");
+                MtcRpcActionResult resume = await submitCommand(string.Empty, true).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!resume.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the pause continue: {resume.Message}");
+                }
+                return;
+            }
+            if (stalled is not null && stalled.Text.Contains("construct one?", StringComparison.OrdinalIgnoreCase))
+            {
+                // The citadel build offer left open when its answer was lost (2026-12-18 18:37: the CEO sat at it for 20
+                // minutes while every back-out sent a Q the question ignores). N declines it; the next visit asks again.
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Declining stalled citadel build offer '{stalled.Text.Trim()}'.\n");
+                MtcRpcActionResult decline = await submitCommand("N", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!decline.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the citadel offer decline: {decline.Message}");
+                }
+                return;
+            }
             if (stalled is not null && Regex.IsMatch(stalled.Text, @"Enter your choice \[[A-Z]\] \?"))
             {
                 // The port/StarDock menu (<A>ttack, <S>tarDock, <T>rade, <Q>uit) lists Q above its prompt.
@@ -2774,6 +2797,10 @@ internal sealed class MtcGameCommandSender(
         {
             throw new UnauthorizedAccessException("Mass Upgrade is disabled until MTC action approval is enabled.");
         }
+        // The script halts unless the cursor line is the Command prompt, and it was refused as "did not remain active" at
+        // 09:50 and 12:32 on 2026-12-18 (once in five hours it ran): a bare Enter redraws that line first.
+        await submitCommand(string.Empty, false).WaitAsync(cancellationToken).ConfigureAwait(false);
+        await Task.Delay(TimeSpan.FromMilliseconds(600), cancellationToken).ConfigureAwait(false);
         MtcRpcActionResult result = await runWorldTradeScript(IAutonomousGameScriptRunner.MassUpgradeScriptReference)
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -2866,9 +2893,46 @@ internal sealed class MtcGameCommandSender(
     public async Task<bool> IsMassColoniseRunningAsync(string currentAgentId, CancellationToken cancellationToken = default)
     {
         ValidateAgentId(currentAgentId);
-        return isMassColoniseRunning is not null &&
-               await isMassColoniseRunning().WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (isMassColoniseRunning is null ||
+            !await isMassColoniseRunning().WaitAsync(cancellationToken).ConfigureAwait(false))
+        {
+            _coloniseStoppedSince = null;
+            return false;
+        }
+        // The script can end up single-stepping the autopilot and waiting at "Stop in this sector?", which nothing answers
+        // (2026-12-17 17:05: the CEO sat there over 20 minutes). Alien reports redraw the prompt, so time it here.
+        MtcServerPrompt? latest = GetRecentPromptObservations()
+            .Where(prompt => !prompt.IsPresenceHeartbeat)
+            .OrderByDescending(prompt => prompt.Timestamp)
+            .FirstOrDefault();
+        if (latest is null || !latest.Text.Contains("Stop in this sector", StringComparison.OrdinalIgnoreCase))
+        {
+            _coloniseStoppedSince = null;
+            return true;
+        }
+        _coloniseStoppedSince ??= DateTimeOffset.UtcNow;
+        if (DateTimeOffset.UtcNow - _coloniseStoppedSince < TimeSpan.FromSeconds(45) || stopScriptByName is null)
+        {
+            return true;
+        }
+        _coloniseStoppedSince = null;
+        TWXProxy.Core.GlobalModules.DebugLog("[Planet] Mass Colonise is stalled at a sector stop; stopping the script.\n");
+        await stopScriptByName("2-masscolonise--twx30-scripts-pack2.ts").WaitAsync(cancellationToken).ConfigureAwait(false);
+        // Stopping the script lets the watchdog answer the prompt too: a second "Y" lands on the Command prompt and opens
+        // the NavPoint menu (2026-12-18 05:56: the CEO sat in it). Answer only if the prompt is still the newest one.
+        await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
+        MtcServerPrompt? after = GetRecentPromptObservations()
+            .Where(prompt => !prompt.IsPresenceHeartbeat)
+            .OrderByDescending(prompt => prompt.Timestamp)
+            .FirstOrDefault();
+        if (after is not null && after.Text.Contains("Stop in this sector", StringComparison.OrdinalIgnoreCase))
+        {
+            await submitCommand("Y", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        return false;
     }
+
+    private DateTimeOffset? _coloniseStoppedSince;
 
     public async Task<bool> IsWorldTradeModeRunningAsync(
         string currentAgentId,
@@ -3169,7 +3233,9 @@ internal sealed class MtcGameCommandSender(
         // A prompt the game prints twice (a wormhole or radio message mid-dialog) can make a "Q" meant for a sub-menu reach the
         // main Command prompt, which quits the game: "<Quit>" then "Confirmed? (Y/N)?" (observed 2026-11-27: the capture
         // pilot sat at that question after setting an avoided sector). Every dialog declines it first.
-        steps = [StrayQuitGuard, .. steps];
+        // Last, so a dialog's own [Pause] step wins: any other pause is continued. This server pauses after the StarDock
+        // landing art, which left all six members of a new corp parked there (2026-12-17).
+        steps = [StrayQuitGuard, .. steps, new(new Regex(@"^\s*\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 40)];
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
         MtcRpcActionResult first = await submitCommand(initialKeys, initialEnter)
             .WaitAsync(cancellationToken)
@@ -4949,7 +5015,12 @@ internal sealed class MtcGameCommandSender(
             // A radio message reprints the Command prompt as X is sent; that is not the end of the transport (observed
             // 2026-11-29 19:29:02: 03's swap ended before the ship list appeared, no ship was chosen, and the swap was
             // called off with 3.75M aboard). Done once a ship was chosen, or when no transporter opened at all.
-            prompt => IsCommandPromptText(prompt) && (shipChosen || DateTimeOffset.UtcNow - startedAt > TimeSpan.FromSeconds(5)),
+            // With no other ship the game says so and returns to the Command prompt at once (2026-12-17: a new corp's members
+            // failed here on every try and never reached the shipyard to buy their ordered hull).
+            prompt => IsCommandPromptText(prompt) &&
+                      (shipChosen || DateTimeOffset.UtcNow - startedAt > TimeSpan.FromSeconds(5) ||
+                       (getRecentServerLines?.Invoke() ?? []).Any(line => line.Timestamp >= startedAt &&
+                           line.Text.Contains("You do not own any other ships", StringComparison.OrdinalIgnoreCase))),
             cancellationToken).ConfigureAwait(false);
         return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
     }
@@ -6749,7 +6820,10 @@ internal sealed class MtcGameCommandSender(
         if (latestPrompt is null ||
             !TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(latestPrompt.Text, out string surface) ||
             !string.Equals(surface, "WarpConfirmation", StringComparison.OrdinalIgnoreCase) ||
-            !namesSector)
+            !namesSector ||
+            // The question was already answered (the watchdog declines within seconds): a "Y" now lands on the Command
+            // prompt and opens a menu (2026-12-18: 06's NavPoint screens).
+            isAtCommandPrompt())
         {
             return false;
         }

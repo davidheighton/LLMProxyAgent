@@ -15,7 +15,7 @@ namespace LLMSurvivingProxyAgent.Runtime;
 /// </summary>
 public sealed partial class AutonomousTestWorker
 {
-    private const string ShieldDepotPlanetName = "Farm 3";
+    private string ShieldDepotPlanetName => HomeFarm(PlanetProduct.FuelOre, "Farm 3");
     private DateTimeOffset _nextShieldStockAt = DateTimeOffset.MinValue;
     private DateTimeOffset _nextShieldGateReportAt = DateTimeOffset.MinValue;
     private int _shieldDepositsLogged;

@@ -192,7 +192,7 @@ function Get-MtcProcesses {
 }
 
 # The corp console: one MTC window that hosts every member's session docked in it. The harness hands it each member's launch.
-function Start-CorpConsole([string] $MtcPath) {
+function Start-CorpConsole([string] $MtcPath, [string] $TeamId = "") {
     $readyFile = Join-Path $env:LOCALAPPDATA "LLMSurvivingProxyAgent\console\ready.json"
     if (Test-Path $readyFile) {
         try {
@@ -211,6 +211,9 @@ function Start-CorpConsole([string] $MtcPath) {
     }
     Write-Step "Corp console"
     $launchedAt = (Get-Date).ToUniversalTime()
+    # The console hosts the corp status page (/corp), which reads its team from this variable and otherwise shows the
+    # previous game's corp-x (user, 2026-12-18: the page showed the last game's stats).
+    if ($TeamId) { $env:LLMCONTROL_TEAM_ID = $TeamId }
     $null = Start-Process -FilePath $MtcPath -ArgumentList "--corp-console" -WorkingDirectory (Split-Path $MtcPath)
     # The console announces itself in ready.json: take the newest announcement that is still a running process. (The pid
     # Start-Process returns is not always the window's own process, so it is not matched exactly.)
@@ -523,7 +526,7 @@ function Start-Corp($CorpConfig) {
         if ($reset.ExitCode -ne 0) { throw "corp-reset failed." }
     } | Out-Null
 
-    Start-CorpConsole $mtc
+    Start-CorpConsole $mtc $CorpConfig.TeamId
 
     Write-Step "Harness"
     $arguments = @("resume", "--batch", $CorpConfig.Batch, "--team-id", $CorpConfig.TeamId, "--agents", $agentList,

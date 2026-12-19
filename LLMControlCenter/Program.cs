@@ -298,7 +298,9 @@ internal static class Program
         }
 
         Environment.SetEnvironmentVariable("LLMCONTROL_AGENT_ID", agentId);
-        Environment.SetEnvironmentVariable("LLMCONTROL_TEAM_ID", teamId);
+        // The corp console takes no --team-id; the launcher hands it the team in this variable, which must survive
+        // (2026-12-18: it was blanked here and the corp page fell back to the previous game's corp-x).
+        Environment.SetEnvironmentVariable("LLMCONTROL_TEAM_ID", teamId ?? Environment.GetEnvironmentVariable("LLMCONTROL_TEAM_ID"));
         Environment.SetEnvironmentVariable("LLMCONTROL_GAME_PROFILE", gameProfileFileName);
         Environment.SetEnvironmentVariable(
             "LLMCONTROL_CREATE_ACCOUNT_IF_NEEDED",
