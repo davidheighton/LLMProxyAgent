@@ -6496,7 +6496,11 @@ public sealed partial class AutonomousTestWorker(
         // home sector is wasted; 68 were launched over six hours on the last game and 5 landed at home).
         int freeHomeSlots = homeSites.Where(site => !_planetCrowdedSectors.Contains(site))
             .Sum(site => Math.Max(0, AlignmentFarmPlanetsPerSector - _alignmentLaunchesBySector.GetValueOrDefault(site)));
-        bool wantsToBuy = atDock && _alignmentGenesisAboard == 0 && credits >= AlignmentFarmMinimumCredits && freeHomeSlots > 0;
+        // The CEO's ordered hull comes first: 03 reached StarDock to buy its Daedalus nine times, bought torpedoes each time and
+        // left, still in its Peregrine Courier with 3M aboard (2026-12-19).
+        bool hullOrderWaits = situation.Snapshot is { } orderSnapshot && ShipOrderPending(orderSnapshot);
+        bool wantsToBuy = atDock && _alignmentGenesisAboard == 0 && credits >= AlignmentFarmMinimumCredits && freeHomeSlots > 0 &&
+                          !hullOrderWaits;
         // Our own launches count too: the sector's planet list only refreshes on a display (observed 2026-11-30 01:50-01:51:
         // 04 created five planets in 4513 in 21 seconds against a target of three, one short of the game's limit).
         int planetsHere = _alignmentGenesisAboard > 0 && !atDock
@@ -6519,6 +6523,7 @@ public sealed partial class AutonomousTestWorker(
         int nextSite = homeSites.FirstOrDefault(site => !_planetCrowdedSectors.Contains(site) &&
                                                         _alignmentLaunchesBySector.GetValueOrDefault(site) < AlignmentFarmPlanetsPerSector);
         if (!canLaunchHere && _alignmentGenesisAboard > 0 && nextSite > 0 && nextSite != sector &&
+            !(hullOrderWaits && atDock) &&
             sessionState.Travel is null && !sessionState.WorldTradeModeStarted)
         {
             return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, nextSite, "home",
