@@ -213,6 +213,7 @@ public sealed partial class AutonomousTestWorker
         bool warShip = _team.RivalPosture != RivalPosture.Defensive && FightRole is not (RoleEarner or RoleColonizer or RoleOps);
         if (string.IsNullOrWhiteSpace(teamId) || sector != dock || PlanetScannerAboard(snapshot) ||
             GameplayRewardCalculator.IsEscapePod(snapshot) || DateTimeOffset.UtcNow < _planetScannerBlockedUntil ||
+            snapshot.Ship?.Fighters is < OutfitMinimumFighters || snapshot.Shields is < OutfitMinimumShields ||
             // A hull order comes first: the scanner is bought from what is left.
             (MyShipOrder is not null && !warShip) ||
             credits < (warShip ? PlanetScannerWarMinimumCredits : PlanetScannerBuyMinimumCredits))

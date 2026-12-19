@@ -17951,6 +17951,9 @@ public sealed partial class AutonomousTestWorker(
             !(densityOnlyHull && snapshot.DensityScannerInstalled is true) &&
             !GameplayRewardCalculator.IsEscapePod(snapshot) &&
             credits >= (densityOnlyHull ? 10_000 : 60_000) &&
+            // Arm first: the scanner's price left the re-arm that followed (budgeted from the old balance) spending the rest,
+            // and 03 sat at StarDock with 94 credits and nothing to trade with (2026-12-19).
+            !(snapshot.Ship?.Fighters is < OutfitMinimumFighters || snapshot.Shields is < OutfitMinimumShields) &&
             DateTimeOffset.UtcNow >= _holoBlockedUntil)
         {
             _holoBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
