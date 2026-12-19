@@ -20967,7 +20967,14 @@ public sealed partial class AutonomousTestWorker(
                     PilotIdleForDuties(_myRole, MyDuties)
                         ? "Run the corp from the home sector: planet sell-off and trade, fuel stocking, farm surveys, port upgrades and defense."
                         : "The ship is fully outfitted: earn credits with World Trade.",
-                    "The ship needs no holds, fighters or shields; do not travel to StarDock or a Class 0 port to upgrade it.");
+                    "The ship needs no holds, fighters or shields; do not travel to StarDock or a Class 0 port to upgrade it.")
+                {
+                    // Without the script a trading ship at StarDock had no sector to move to and nothing to run: all six members held
+                    // for hours after buying the holo scanner (2026-12-19).
+                    PlannedScripts = PilotIdleForDuties(_myRole, MyDuties)
+                        ? []
+                        : [new AutonomousScriptPlan(AutonomousScriptId.WorldTrade, "Earn credits with the approved World Trade script.")]
+                };
                 availableAdjacentSectors = Array.Empty<int>();
             }
             else if (credits < AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits)
