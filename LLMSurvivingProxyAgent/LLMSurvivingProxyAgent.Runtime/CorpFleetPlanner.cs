@@ -569,6 +569,10 @@ public static class CorpFleetPlanner
                 .Where(pair => pair.spec is { MaxHolds: >= 100 })
                 .OrderByDescending(pair => pair.spec!.TransWarp)
                 .ThenByDescending(pair => pair.spec!.MaxHolds)
+                // Twins in the same hull swapped the role every few minutes as their experience moved (2026-12-19): the member
+                // already colonizing keeps it on a tie.
+                .ThenByDescending(pair => currentDefender is not null &&
+                                          string.Equals(pair.member.Id, currentDefender, StringComparison.OrdinalIgnoreCase))
                 .ThenByDescending(pair => pair.member.Experience)
                 .Select(pair => pair.member)
                 .FirstOrDefault();
