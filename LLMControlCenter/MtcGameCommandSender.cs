@@ -7470,6 +7470,7 @@ internal sealed class MtcGameCommandSender(
         int sector = int.Parse(header.Groups["sector"].Value, CultureInfo.InvariantCulture);
         bool federation = header.Groups["region"].Value.Contains("Federation", StringComparison.OrdinalIgnoreCase);
         var aliens = new List<SectorAlien>();
+        var rivals = new List<SectorRival>();
         string? label = null;
         for (int index = start + 1; index < lines.Length; index++)
         {
@@ -7499,6 +7500,20 @@ internal sealed class MtcGameCommandSender(
             {
                 label = null;
             }
+            if (string.Equals(label, "Traders", StringComparison.OrdinalIgnoreCase))
+            {
+                string traderText = pilot.Groups["pilot"].Value.Trim();
+                int? corpTag = Regex.Match(traderText, @"\[(?<n>\d+)\]\s*$") is { Success: true } tag
+                    ? ParseCombatNumber(tag.Groups["n"].Value)
+                    : null;
+                string traderName = Regex.Replace(traderText, @"\s*\[\d+\]\s*$", string.Empty);
+                string? traderShip = index + 1 < lines.Length &&
+                    AlienShipTypeLine.Match(lines[index + 1].Text) is { Success: true } traderShipMatch
+                        ? traderShipMatch.Groups["type"].Value.Trim()
+                        : null;
+                rivals.Add(new SectorRival(traderName, corpTag, ParseCombatNumber(pilot.Groups["fighters"].Value) ?? 0, traderShip));
+                continue;
+            }
             if (label is null || NonAlienSectorLabels.Contains(label))
             {
                 continue;
@@ -7525,6 +7540,7 @@ internal sealed class MtcGameCommandSender(
         return new SectorAlienScan(sector, federation, lines[start].Timestamp, aliens)
         {
             Warps = warps,
+            Rivals = rivals,
             WeaponsWarningAt = warningAt
         };
     }

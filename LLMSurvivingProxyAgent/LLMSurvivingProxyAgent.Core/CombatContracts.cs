@@ -30,11 +30,20 @@ public sealed record CombatRoundResult(
 /// "in Jalanda (Bajoran Freighter)"). Players are listed under "Traders" and are never reported here.</summary>
 public sealed record SectorAlien(string Race, string Rank, string Name, int Fighters, string? ShipType);
 
+/// <summary>
+/// A player's ship listed under "Traders" in the sector display ("Traders : Captain Zed [4], w/ 3,000 ftrs," then
+/// "in Starbird (Merchant Cruiser)"). <paramref name="CorpNumber"/> is the "[n]" corporation tag, null for a player in none.
+/// </summary>
+public sealed record SectorRival(string Name, int? CorpNumber, int Fighters, string? ShipType);
+
 /// <summary>The latest sector display's aliens.</summary>
 public sealed record SectorAlienScan(int? Sector, bool FederationSpace, DateTimeOffset SeenAt, IReadOnlyList<SectorAlien> Aliens)
 {
     /// <summary>The sector's warps from the same display.</summary>
     public IReadOnlyList<int> Warps { get; init; } = [];
+
+    /// <summary>The players' ships ("Traders") in the same display, ours and our corp's included.</summary>
+    public IReadOnlyList<SectorRival> Rivals { get; init; } = [];
 
     /// <summary>When an alien last announced "powering up weapons systems" in the recent text, if it did.</summary>
     public DateTimeOffset? WeaponsWarningAt { get; init; }

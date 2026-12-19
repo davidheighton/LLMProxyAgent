@@ -166,9 +166,15 @@ in its answer; the digest shows the one in force), and the choice goes on the co
 
 Guardrails (`RivalDoctrine`): a change waits 30 minutes after the last; war is reached only from opportunistic and only with a
 treasury of 50,000,000 or more, and the corp drops back from war at once below that; no posture fights with under 1,000
-fighters. **Status:** the posture, its switching and the engagement rule (`RivalDoctrine.MayEngage`) are built and tested; the
-routine that finds a rival ship in a sector and fires on it (the game's `A` attack menu) is not built yet, because it needs
-the attack menu observed on a live server first.
+fighters. **Status:** ships are built end to end. `ReadSectorAliens` now also reads the sector display's "Traders" lines (name, `[corp]` tag,
+fighters, hull) as `Rivals`. At a Command prompt, outside FedSpace, a combat-role ship (not an earner or colonizer) asks
+`RivalDoctrine.MayEngage` about each rival that is not itself, not carrying our corp tag and not a corp mate; it must also pass the
+usual loss-per-kill odds check. A rival counts as provoking when the server text named it firing on us in the last ten minutes. The
+fight reuses the alien attack loop (`A`, answer `Y` to the target's "Attack <name>'s <ship>?" prompt only, kill-sized waves, no
+capture), retries the same rival no sooner than ten minutes later, and is journaled and posted as `rival-fight`. **Not built:**
+attacks on a rival's planets and fighter-held sectors (`war`'s fixed-defense rule exists in `MayEngage` but nothing calls it); the
+attack menu text was taken from the alien fights and the script archive (`combat-defense/attack.ts`) and has not met a live
+player's ship yet, so watch the first `rival-fight` journal lines.
 
 ### Adding a corp
 

@@ -2109,7 +2109,8 @@ public sealed partial class AutonomousTestWorker(
         TimeSpan promptAge,
         CancellationToken cancellationToken,
         CombatEncounterState? knownEncounter = null,
-        string? targetName = null)
+        string? targetName = null,
+        bool rival = false)
     {
         if (gameScriptRunner is not IAutonomousCombatOperations combat)
         {
@@ -2154,7 +2155,8 @@ public sealed partial class AutonomousTestWorker(
         {
             int send;
             // Capture-sized waves are the capture pilot's job; the defender (and any other role) fights to destroy.
-            bool captureWaves = targetName is not null && _myRole is null or RoleCapturer or RoleHunter;
+            // A rival player's ship cannot be captured: its waves are sized to kill.
+            bool captureWaves = !rival && targetName is not null && _myRole is null or RoleCapturer or RoleHunter;
             if (theirs > 0 && captureWaves && oddsCalculated)
             {
                 // Mombot's auto-capture: (fighters + shield points) x their defensive / our offensive odds, at 95% so the
@@ -3015,6 +3017,12 @@ public sealed partial class AutonomousTestWorker(
             GameplayRewardCalculator.IsEscapePod(snapshot))
         {
             return null;
+        }
+
+        if (await TryEngageRivalAsync(currentAgentId, sessionState, situation, sector, combat, snapshot, cancellationToken)
+                .ConfigureAwait(false) is { } rivalResult)
+        {
+            return rivalResult;
         }
 
         // Trust the ship's own Info screen over the remembered state ("Interdictor ON : Yes|No").
