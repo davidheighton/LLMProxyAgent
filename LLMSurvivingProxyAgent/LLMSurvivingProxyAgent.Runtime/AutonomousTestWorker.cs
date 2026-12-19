@@ -20971,11 +20971,23 @@ public sealed partial class AutonomousTestWorker(
                 {
                     // Without the script a trading ship at StarDock had no sector to move to and nothing to run: all six members held
                     // for hours after buying the holo scanner (2026-12-19).
-                    PlannedScripts = PilotIdleForDuties(_myRole, MyDuties)
+                    PlannedScripts = PilotIdleForDuties(_myRole, MyDuties) || credits < AutonomousTradePolicy.MinimumWorldTradeStartCredits
                         ? []
                         : [new AutonomousScriptPlan(AutonomousScriptId.WorldTrade, "Earn credits with the approved World Trade script.")]
                 };
-                availableAdjacentSectors = Array.Empty<int>();
+                // World Trade will not start under 1,500 credits, so a ship spent down to its last coins has to trade by hand: it
+                // keeps its adjacent sectors and walks to a port (all six members sat at StarDock with 85-152 credits, 2026-12-19).
+                if (credits >= AutonomousTradePolicy.MinimumWorldTradeStartCredits || PilotIdleForDuties(_myRole, MyDuties))
+                {
+                    availableAdjacentSectors = Array.Empty<int>();
+                }
+                else
+                {
+                    activeObjective = new AutonomousActionObjective(
+                        $"Rebuild trading capital by hand: only {credits:N0} credits are left, too few for World Trade.",
+                        "Walk to the nearest port, buy the cargo it sells cheapest, sell it at the next port that buys it, and repeat with tradeAtCurrentPort " +
+                        "until the ship holds 1,500 credits; then World Trade starts at StarDock.");
+                }
             }
             else if (credits < AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits)
             {
