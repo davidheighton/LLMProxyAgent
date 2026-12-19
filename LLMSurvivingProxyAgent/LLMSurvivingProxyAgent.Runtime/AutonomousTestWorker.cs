@@ -4760,8 +4760,7 @@ public sealed partial class AutonomousTestWorker(
         (!GameplayRewardCalculator.IsEscapePod(snapshot) || snapshot.SynchronizedCredits is >= PodOrderMinimumCredits) &&
         (GameplayRewardCalculator.IsEscapePod(snapshot) || OrderCanProgress(
             snapshot.SynchronizedCredits ?? 0,
-            (_team.ShipSpecs.FirstOrDefault(spec => string.Equals(spec.Name, ordered, StringComparison.OrdinalIgnoreCase))?.Cost ?? 0) +
-            FleetOrderOutfitReserve,
+            OrderNeedFor((_team.ShipSpecs.FirstOrDefault(spec => string.Equals(spec.Name, ordered, StringComparison.OrdinalIgnoreCase))?.Cost ?? 0), false),
             _bankBalance,
             (_team.BaseHomeSector ?? _home?.HomeSector) is not null));
 
@@ -17449,6 +17448,17 @@ public sealed partial class AutonomousTestWorker(
     }
 
     private const long FleetOrderOutfitReserve = 400_000; // fighters, shields and holds for the new hull
+
+    /// <summary>
+    /// What a member needs aboard to buy and outfit an ordered hull. The 400,000 outfit reserve suits a flagship; a 96,500 Daedalus
+    /// needs about its own price again, so a member with 413,000 no longer waits for a treasury draw it cannot walk home to
+    /// make (corp-a 02, 2026-12-19: no route home from StarDock for three hours).
+    /// </summary>
+    public static long OrderNeedFor(long hullCost, bool escapePod)
+    {
+        long reserve = Math.Min(FleetOrderOutfitReserve, Math.Max(100_000, hullCost));
+        return hullCost + (escapePod ? reserve / 2 : reserve);
+    }
     private DateTimeOffset _nextFleetFundsAt;
     private DateTimeOffset _nextFleetOrderTradeStopAt;
 
@@ -18255,7 +18265,7 @@ public sealed partial class AutonomousTestWorker(
                         long orderCost = _team.ShipSpecs.FirstOrDefault(spec =>
                             string.Equals(spec.Name, orderedHull, StringComparison.OrdinalIgnoreCase))?.Cost ?? 0;
                         // A pod rebuilds with a smaller outfit reserve; upkeep gifts arm it afterwards (2026-11-30: 534k of 551k).
-                        long orderNeed = orderCost + (GameplayRewardCalculator.IsEscapePod(snapshot) ? FleetOrderOutfitReserve / 2 : FleetOrderOutfitReserve);
+                        long orderNeed = OrderNeedFor(orderCost, GameplayRewardCalculator.IsEscapePod(snapshot));
                         if (credits < orderNeed)
                         {
                             // The member's own savings first, then the Farm 2 treasury (user, 2026-11-29: "use their banked
