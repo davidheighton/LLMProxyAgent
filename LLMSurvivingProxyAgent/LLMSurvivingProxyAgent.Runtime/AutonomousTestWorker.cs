@@ -5596,6 +5596,12 @@ public sealed partial class AutonomousTestWorker(
             return;
         }
         _nextCeoCoordinationAt = DateTimeOffset.UtcNow.AddMinutes(5);
+        // _lastOwnCredits was only refreshed while a ship order was pending, so a CEO with no order planned its flagship with 0
+        // credits and kept "operations center at home" at 6.3M (corp-a 01, 2026-12-19). Read the live snapshot here.
+        if (statusStore?.GetStatus(currentAgentId).Situation?.Snapshot is { } ownSnapshot)
+        {
+            RememberOwnFighters(ownSnapshot);
+        }
         if (_lastTreasuryBalance is { } huntTreasury)
         {
             long budget = CorpStrike.SoloHuntBudget(huntTreasury, Strategy.HuntBudgetShare);
