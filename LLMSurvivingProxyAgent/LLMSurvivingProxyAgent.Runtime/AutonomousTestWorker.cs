@@ -1006,11 +1006,9 @@ public sealed partial class AutonomousTestWorker(
                         stoppingToken).ConfigureAwait(false);
                     // An armed ship boxed in by the game's avoid list (06 at the dead end 1745, hours) has it cleared after a few
                     // declines; the question is already declined, so the computer menu is safe to open.
-                    if (_lastOwnFighters >= 10_000 && ++_warpDeclinesInARow > 2 && gameScriptRunner is IAutonomousCombatOperations armedClear)
+                    if (NoteWarpDeclineBoxesInShip() && gameScriptRunner is IAutonomousCombatOperations armedClear)
                     {
-                        _warpDeclinesInARow = 0;
-                        await armedClear.ClearAvoidedSectorsAsync(agentId, stoppingToken).ConfigureAwait(false);
-                        statusStore?.SetActivity(agentId, $"Armed ship ({_lastOwnFighters:N0} fighters) boxed in by avoided warps: cleared the game's avoid list");
+                        await ClearAvoidsForBoxedInShipAsync(agentId, armedClear, stoppingToken).ConfigureAwait(false);
                     }
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -1776,12 +1774,10 @@ public sealed partial class AutonomousTestWorker(
                 cancellationToken).ConfigureAwait(false);
             // A heavily armed ship the game's own avoid list has boxed in (06 held at the dead end 1745 for hours, 2026-12-18)
             // has the list cleared after a few declines; the question is declined first, so the menu is safe to open.
-            if (_lastOwnFighters >= 10_000 && ++_warpDeclinesInARow > 2 && allowGameActions &&
+            if (allowGameActions && NoteWarpDeclineBoxesInShip() &&
                 gameScriptRunner is IAutonomousCombatOperations armedWatchdog)
             {
-                _warpDeclinesInARow = 0;
-                await armedWatchdog.ClearAvoidedSectorsAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
-                statusStore?.SetActivity(currentAgentId, $"Armed ship ({_lastOwnFighters:N0} fighters) boxed in by avoided warps: cleared the game's avoid list");
+                await ClearAvoidsForBoxedInShipAsync(currentAgentId, armedWatchdog, cancellationToken).ConfigureAwait(false);
             }
             return StalledPromptRecovery.Recovered;
         }
@@ -3106,8 +3102,11 @@ public sealed partial class AutonomousTestWorker(
             statusStore?.SetActivity(currentAgentId, "Stopped World Trade: alien territory next door is not on the avoid list yet", situation);
             return AutonomousTestActionResult.StatusRefreshPending;
         }
-        int[] pendingAvoids = _team.AvoidSectors.Where(avoid => avoid > 0 && !_computerAvoidedSectors.ContainsKey(avoid))
-            .Order().Take(AvoidReAddBatch).ToArray();
+        // An armed ship the avoid list boxed in stays free of it for a while: re-adding the same sectors would box it in again.
+        int[] pendingAvoids = DateTimeOffset.UtcNow < _armedAvoidRelaxUntil && _lastOwnFighters >= 10_000
+            ? []
+            : _team.AvoidSectors.Where(avoid => avoid > 0 && !_computerAvoidedSectors.ContainsKey(avoid))
+                .Order().Take(AvoidReAddBatch).ToArray();
         if (pendingAvoids.Length > 0 &&
             DateTimeOffset.UtcNow >= _nextComputerAvoidAt &&
             // A trip, tow, swap or escort under way plans its own routes around these; add them once it is over.
@@ -5619,6 +5618,7 @@ public sealed partial class AutonomousTestWorker(
                 earnerMode: _team.EarnerMode, driveRefused: _team.DriveRefused.ToArray(),
                 currentDefender: _team.Roles.FirstOrDefault(pair => pair.Value is CorpFleetPlanner.RoleDefender or CorpFleetPlanner.RoleColonizer).Key,
                 ceoCredits: _lastOwnCredits);
+            plan = LatchCeoFlagship(currentAgentId, plan, _team.ShipTypes.GetValueOrDefault(currentAgentId));
             roles = plan.ToDictionary(pair => pair.Key, pair => pair.Value.Role, StringComparer.OrdinalIgnoreCase);
             foreach ((string member, FleetAssignment assignment) in plan)
             {
@@ -13771,6 +13771,74 @@ public sealed partial class AutonomousTestWorker(
     private int _lastOwnFighters;
     private int _warpDeclinesInARow;
     private long _lastOwnCredits;
+    private DateTimeOffset _armedAvoidRelaxUntil;
+    private (string Name, DateTimeOffset Until)? _ceoFlagshipLatch;
+
+    /// <summary>
+    /// The CEO's flagship order is held for two hours once named: the plan prices it against the CEO's own credits, which fall
+    /// while it buys planet supplies, and an order that came and went each cycle would also withdraw its funding request.
+    /// </summary>
+    private IReadOnlyDictionary<string, FleetAssignment> LatchCeoFlagship(
+        string ceoId, IReadOnlyDictionary<string, FleetAssignment> plan, string? flownType)
+    {
+        if (!plan.TryGetValue(ceoId, out FleetAssignment? ceoPlan))
+        {
+            return plan;
+        }
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (ceoPlan.Ship is { } named && named.Contains("FlagShip", StringComparison.OrdinalIgnoreCase))
+        {
+            _ceoFlagshipLatch = flownType is not null && flownType.Contains(named, StringComparison.OrdinalIgnoreCase) ? null : (named, now.AddHours(2));
+            return plan;
+        }
+        if (ceoPlan.Ship is null && _ceoFlagshipLatch is { } latch && now < latch.Until &&
+            !(flownType?.Contains(latch.Name, StringComparison.OrdinalIgnoreCase) ?? false))
+        {
+            var held = new Dictionary<string, FleetAssignment>(plan, StringComparer.OrdinalIgnoreCase)
+            {
+                [ceoId] = ceoPlan with { Ship = latch.Name, Reason = ceoPlan.Reason + $" (the {latch.Name} order is held until the CEO can pay)" }
+            };
+            return held;
+        }
+        return plan;
+    }
+    private DateTimeOffset _lastWarpDeclineAt;
+
+    /// <summary>Counts a declined warp question; true when an armed ship has now been turned back three times within 15 minutes.</summary>
+    private bool NoteWarpDeclineBoxesInShip()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (now - _lastWarpDeclineAt > TimeSpan.FromMinutes(15))
+        {
+            _warpDeclinesInARow = 0;
+        }
+        _lastWarpDeclineAt = now;
+        return _lastOwnFighters >= 10_000 && ++_warpDeclinesInARow > 2;
+    }
+
+    /// <summary>
+    /// Clears the game's avoid list for an armed ship boxed in by "Do you really want to warp there?" questions, and keeps the
+    /// worker from putting the same sectors back for 45 minutes. The warp question was declined first, so the Computer menu is
+    /// safe to open; a failure only means the next few declines try again.
+    /// </summary>
+    private async Task ClearAvoidsForBoxedInShipAsync(string currentAgentId, IAutonomousCombatOperations combat, CancellationToken cancellationToken)
+    {
+        _warpDeclinesInARow = 0;
+        try
+        {
+            await combat.ClearAvoidedSectorsAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            _computerAvoidedSectors.Clear();
+            _serverAvoidedSectors.Clear();
+            _loginAvoidsSeen.Clear();
+            _computerAvoidsClearedAt = DateTimeOffset.UtcNow;
+            _armedAvoidRelaxUntil = DateTimeOffset.UtcNow.AddMinutes(45);
+            statusStore?.SetActivity(currentAgentId, $"Armed ship ({_lastOwnFighters:N0} fighters) boxed in by avoided warps: cleared the game's avoid list");
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Could not clear the avoid list for the boxed-in agent {AgentId}.", currentAgentId);
+        }
+    }
 
     private bool RememberOwnFighters(GameSnapshot snapshot)
     {

@@ -142,9 +142,14 @@ A corp is a harness batch whose members play under one team id. To create one, r
 
 ```powershell
 dotnet run --project LLMSurvivingProxyAgent\LLMSurvivingProxyAgent.Harness -- run `
-  --base-profile "LLMControlCenter\games\exiledTWGS  - Game X.json" --episodes 5 --parallel 5 `
-  --wall-clock-minutes 600 --cleanup false --team-id corp-y
+  --base-profile "LLMControlCenter\games\<game profile>.json" --episodes 6 --parallel 6 `
+  --wall-clock-minutes 600 --cleanup false --team-id <new team id>
 ```
+
+Use a team id no earlier game used (`corp-x` and `corp-y` are taken): state files, the bus and the journal are kept per team id.
+Before the first run, check that the server answers on the new host and port, and that the game letter in the base profile
+matches. Do not restart the game server while the corp plays without a backup of its player data: a reset removes every
+character, and the agents stop on login ("Login blocked: existing character not recognized") rather than create new ones.
 
 This first `run` opens each member in a window of its own. Once all members exist, run `.\Corp.ps1 stop` and then
 `.\Corp.ps1 start`, which docks them all in one corp console window.

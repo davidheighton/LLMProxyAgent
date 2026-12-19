@@ -87,6 +87,10 @@ From 2026-12-16 a corp's state files are kept per team id, in `games\<team id>\f
    at its default so the veteran memory carries over.
 3. Add the corp to `corps.json` with the printed batch id and make it `defaultCorp`.
 4. Run the first hour with one eye on `prompt-wait`: a new server's text is where the parsers break.
+5. Use a new team id (not `corp-x` or `corp-y`), six members, and check the server and game letter first. The second game's
+   state is archived under `archive\game-y-2026-12\corp-y`.
+6. In the first hours check the three early-game rules from the last section: the CEO's flagship order and the funding
+   request it posts, the colonizer role, and Genesis torpedoes landing only in home sectors.
 
 # Lessons from the second Game X (corp-y, 2026-12-16 to 2026-12-19)
 

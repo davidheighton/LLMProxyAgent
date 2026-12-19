@@ -22,7 +22,7 @@
   "corps": [
     {
       "name": "corp-y",
-      "description": "Six-member corp on the fresh Game X at 192.168.7.68 (CEO 01, members 02-06).",
+      "description": "Six-member corp on the second Game X at 192.168.7.68 (CEO 01, members 02-06). Ended 2026-12-19 when a server error removed the characters.",
       "batch": "b20261216-2351-e3467b",
       "teamId": "corp-y",
       "parallel": 6,

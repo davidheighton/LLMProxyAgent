@@ -1463,7 +1463,8 @@ public sealed class AutonomousTestWorkerTests
         await worker.StartAsync(CancellationToken.None);
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            // The loop returns as soon as the profile is written; the limit only has to outlast a loaded test run.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             JsonDocument? profile = null;
             while (profile is null)
             {
