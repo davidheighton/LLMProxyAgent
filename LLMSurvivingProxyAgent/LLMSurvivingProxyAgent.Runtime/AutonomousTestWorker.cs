@@ -22225,6 +22225,9 @@ public sealed partial class AutonomousTestWorker(
             // Only a member allowed to World Trade makes this trip (observed 2026-11-30 16:37-16:56: the colonizer Galaxy and
             // the CEO flew to StarDock for it, then sat there ~50 cycles each with "World Trade deferred: corp role is ...").
             CanWorldTradeNow() &&
+            // World Trade will not start under 1,500 credits: a ship that is broke trades by hand and must not be pulled back to
+            // StarDock every time it steps out (corp-a 03 ping-ponged 6423 <-> 6493, 2026-12-19).
+            situation.Snapshot?.SynchronizedCredits is >= AutonomousTradePolicy.MinimumWorldTradeStartCredits &&
             (IsRefurbBudgetIdle(sessionState) || IsNearlyMaxedForRefurb(situation.Snapshot)) &&
             !sessionState.WorldTradeModeStarted &&
             gameScriptRunner is not null &&
