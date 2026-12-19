@@ -10943,6 +10943,14 @@ public sealed partial class AutonomousTestWorker(
                         }
                     }
                     break;
+                case "rival-site":
+                    // Another member saw a rival's planets or guard fighters: keep the newer sighting of each sector.
+                    if (DecodeSite(message.Body, message.SentAt) is { } rivalSite &&
+                        (!_rivalSites.TryGetValue(rivalSite.Sector, out RivalSite? earlierSighting) || earlierSighting.SeenAt <= rivalSite.SeenAt))
+                    {
+                        _rivalSites[rivalSite.Sector] = rivalSite;
+                    }
+                    break;
                 case "hunt-budget":
                     if (long.TryParse(message.Body, NumberStyles.None, CultureInfo.InvariantCulture, out long huntBudget))
                     {

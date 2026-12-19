@@ -1382,6 +1382,41 @@ internal sealed class MtcGameCommandSender(
     /// pays a toll when one is offered (cheap, no combat), otherwise retreats to the previous sector. Never attacks.
     /// A Y/N confirmation after the choice is accepted; the method returns at the next Command prompt.
     /// </summary>
+    private sealed record SectorAssaultOrder(int Sector, int MaxWave, double MinRatio, DateTimeOffset Until);
+
+    private SectorAssaultOrder? _sectorAssault;
+
+    /// <summary>Orders the next rival-fighter encounter fought rather than paid or fled (see IAutonomousCombatOperations).</summary>
+    public void ArmSectorAssault(string agentId, int sector, int maxWave, double minRatio, TimeSpan validFor)
+    {
+        ValidateAgentId(agentId);
+        _sectorAssault = new SectorAssaultOrder(sector, Math.Max(1, maxWave), Math.Max(1.0, minRatio), DateTimeOffset.UtcNow + validFor);
+    }
+
+    /// <summary>The next wave of an assault, or null when our fighters no longer stand at the order's ratio over theirs.</summary>
+    private static int? AssaultWave(SectorAssaultOrder order, long ours, long theirs)
+    {
+        if (theirs <= 0 || ours < theirs * order.MinRatio || ours - 1000 < 1)
+        {
+            return null;
+        }
+        long wave = Math.Min(Math.Min(order.MaxWave, ours - 1000), theirs + theirs / 2 + 100);
+        return (int)Math.Max(1, Math.Min(wave, int.MaxValue));
+    }
+
+    private (long Ours, long Theirs)? LatestFighterOdds(DateTimeOffset since)
+    {
+        foreach (MtcServerPrompt line in (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= since).Reverse())
+        {
+            if (CombatOddsLine.Match(line.Text) is { Success: true } odds &&
+                ParseCombatNumber(odds.Groups["ours"].Value) is { } ours && ParseCombatNumber(odds.Groups["theirs"].Value) is { } theirs)
+            {
+                return (ours, theirs);
+            }
+        }
+        return null;
+    }
+
     private async Task ResolveFighterEncounterAsync(CancellationToken cancellationToken)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -1433,8 +1468,19 @@ internal sealed class MtcGameCommandSender(
                       ours >= guards * 3L + 2000 &&
                       (latestPrompt.Text.Contains("A,", StringComparison.OrdinalIgnoreCase) ||
                        !latestPrompt.Text.Contains('(', StringComparison.Ordinal));
+        // An armed assault on a rival's guard fighters: fight while our fighters stay ahead by the order's ratio.
+        SectorAssaultOrder? assault = _sectorAssault is { } armed && DateTimeOffset.UtcNow < armed.Until ? armed : null;
+        int assaultRoundsLeft = 0;
+        int assaultWave = 0;
+        if (!attack && assault is not null && LatestFighterOdds(tollWindowStart) is { } firstOdds &&
+            AssaultWave(assault, firstOdds.Ours, firstOdds.Theirs) is { } firstWave)
+        {
+            attack = true;
+            assaultWave = firstWave;
+            assaultRoundsLeft = 6;
+        }
         string choice = attack ? "A" : tollOffered ? "P" : "R";
-        int attackWave = attack ? Math.Min(ourFighters!.Value - 1000, alienGuards!.Value * 3 + 50) : 0;
+        int attackWave = assaultWave > 0 ? assaultWave : attack ? Math.Min(ourFighters!.Value - 1000, alienGuards!.Value * 3 + 50) : 0;
         string seenPrompt = latestPrompt.Text.Length <= 60 ? latestPrompt.Text : latestPrompt.Text[..60];
         TWXProxy.Core.GlobalModules.DebugLog(
             $"[FighterEncounter] toll={tollOffered} alienGuards={alienGuards?.ToString() ?? "none"} ours={ourFighters?.ToString() ?? "?"} choice={choice} prompt='{seenPrompt}'.\n");
@@ -1483,6 +1529,24 @@ internal sealed class MtcGameCommandSender(
                     throw new InvalidOperationException($"MTC rejected the attack wave: {sent.Message}");
                 }
                 continue;
+            }
+            // The rival's guards survived the wave: keep fighting while the odds hold, otherwise fall through to pay or retreat.
+            if (attack && assaultRoundsLeft > 0 && attackWave == 0 && assault is not null &&
+                TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(prompt.Text, out string assaultSurface) &&
+                string.Equals(assaultSurface, "FighterEncounter", StringComparison.OrdinalIgnoreCase))
+            {
+                assaultRoundsLeft--;
+                if (LatestFighterOdds(submittedAt) is { } nowOdds && AssaultWave(assault, nowOdds.Ours, nowOdds.Theirs) is { } nextWave)
+                {
+                    attackWave = nextWave;
+                    MtcRpcActionResult again = await submitCommand("A", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+                    if (!again.Success)
+                    {
+                        throw new InvalidOperationException($"MTC rejected the assault attack: {again.Message}");
+                    }
+                    continue;
+                }
+                assaultRoundsLeft = 0;
             }
             // Guards survived the wave: the option list comes back; pay or retreat this time.
             if (attack && attackWave == 0 &&
@@ -5614,6 +5678,82 @@ internal sealed class MtcGameCommandSender(
             ?? throw new InvalidDataException($"Landed on {planetName}, but its planet display could not be read.");
     }
 
+    private static readonly Regex PlanetFightOptionPrompt =
+        new(@"Option\?\s*\(A,|Choose your action, Captain", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Lands on a rival's planet by name and fights its defenders (the macro guide's "l, planet, a, wave" burst, answered
+    /// prompt by prompt): a wave at the combat-wave prompt, A at the option list while our fighters stay at least
+    /// <paramref name="minRatio"/> times theirs, R (retreat) when they do not, N to any other question. Written from the script
+    /// archive and the alien fights; the prompts a hostile planet really shows are to be confirmed in play.
+    /// </summary>
+    public async Task<PlanetAssaultResult> AssaultPlanetAsync(
+        string agentId, string planetName, int maxWave, double minRatio, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor("Assaulting a planet");
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        int sent = 0;
+        int? oursLeft = null;
+        int? theirsLast = null;
+        bool retreated = false;
+        var order = new SectorAssaultOrder(0, Math.Max(1, maxWave), Math.Max(1.0, minRatio), DateTimeOffset.MaxValue);
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            $"Assault on {planetName}",
+            "L",
+            false,
+            [
+                new(new Regex(@"Land on which planet", RegexOptions.IgnoreCase), (_, _) =>
+                    {
+                        MtcServerPrompt[] listed = (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= startedAt).ToArray();
+                        return FindPlanetNumber(listed, planetName) is { } number ? number.ToString(CultureInfo.InvariantCulture) : null;
+                    },
+                    AppendEnter: true),
+                new(CombatWavePrompt, (match, _) =>
+                    {
+                        int shownMax = ParseCombatNumber(match.Groups["max"].Value) ?? maxWave;
+                        if (LatestFighterOdds(startedAt) is { } odds)
+                        {
+                            (oursLeft, theirsLast) = ((int)Math.Min(odds.Ours, int.MaxValue), (int)Math.Min(odds.Theirs, int.MaxValue));
+                        }
+                        int wave = AssaultWave(order, oursLeft ?? shownMax, theirsLast ?? 0) ?? Math.Min(shownMax, maxWave);
+                        wave = Math.Clamp(wave, 1, shownMax);
+                        sent += wave;
+                        return wave.ToString(CultureInfo.InvariantCulture);
+                    },
+                    AppendEnter: true, MaxUses: 8),
+                new(PlanetFightOptionPrompt, (_, _) =>
+                    {
+                        if (LatestFighterOdds(startedAt) is { } odds)
+                        {
+                            (oursLeft, theirsLast) = ((int)Math.Min(odds.Ours, int.MaxValue), (int)Math.Min(odds.Theirs, int.MaxValue));
+                            if (AssaultWave(order, odds.Ours, odds.Theirs) is null)
+                            {
+                                retreated = true;
+                                return "R";
+                            }
+                        }
+                        return "A";
+                    },
+                    MaxUses: 8),
+                new(new Regex(@"\(Y/N\)|\[Y/N\]", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 4)
+            ],
+            prompt => PlanetCommandPrompt.IsMatch(prompt.Text) || IsCommandPromptText(prompt),
+            cancellationToken).ConfigureAwait(false);
+
+        bool landed = PlanetCommandPrompt.IsMatch(result.FinalPrompt.Text);
+        if (landed)
+        {
+            await RunPlanetDialogAsync(
+                "Leaving the assaulted planet", "Q", false,
+                [new(new Regex(@"\(Y/N\)", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 2)],
+                IsCommandPromptText, cancellationToken).ConfigureAwait(false);
+        }
+        return new PlanetAssaultResult(
+            landed, retreated, sent, oursLeft, theirsLast,
+            result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).TakeLast(30).ToArray());
+    }
+
     internal static PlanetReport? ParsePlanetReport(IReadOnlyList<MtcServerPrompt> lines)
     {
         int headerIndex = -1;
@@ -6437,6 +6577,8 @@ internal sealed class MtcGameCommandSender(
 
     private static readonly Regex SectorAlienGuardLine =
         new(@"^\s*Fighters\s*:\s*(?<n>[\d,]+)\s*\((?:the Ferrengi|[^)]*\baliens?\b)[^)]*\)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex RivalFightersLine =
+        new(@"^\s*Fighters\s*:\s*(?<n>[\d,]+)\s*\((?<who>[^)]*)\)\s*(?:\[(?<mode>[^\]]+)\])?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex CombatOddsLine =
         new(@"Your fighters:\s*(?<ours>[\d,]+)\s*vs\.\s*theirs:\s*(?<theirs>[\d,]+)", RegexOptions.Compiled);
     private static readonly Regex AlienShipLine =
@@ -7537,8 +7679,44 @@ internal sealed class MtcGameCommandSender(
                     .Select(match => int.Parse(match.Value, CultureInfo.InvariantCulture))
                     .ToArray()
                 : [];
+        SectorRivalGuard? rivalGuard = null;
+        var planetNames = new List<string>();
+        bool inPlanetList = false;
+        foreach (MtcServerPrompt displayLine in lines.Skip(start + 1))
+        {
+            string shown = displayLine.Text;
+            if (shown.TrimStart().StartsWith("Warps to Sector", StringComparison.OrdinalIgnoreCase) ||
+                shown.TrimStart().StartsWith("Command [", StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+            if (RivalFightersLine.Match(shown) is { Success: true } guard &&
+                !guard.Groups["who"].Value.Contains("your", StringComparison.OrdinalIgnoreCase) &&
+                !guard.Groups["who"].Value.Contains("Ferrengi", StringComparison.OrdinalIgnoreCase) &&
+                !Regex.IsMatch(guard.Groups["who"].Value, @"\baliens?\b", RegexOptions.IgnoreCase))
+            {
+                rivalGuard = new SectorRivalGuard(
+                    ParseCombatNumber(guard.Groups["n"].Value) ?? 0,
+                    Regex.Replace(guard.Groups["who"].Value, @"^\s*belong(?:s)? to\s+", string.Empty, RegexOptions.IgnoreCase).Trim(),
+                    guard.Groups["mode"].Success ? guard.Groups["mode"].Value.Trim() : null);
+            }
+            if (shown.TrimStart().StartsWith("Planets", StringComparison.OrdinalIgnoreCase))
+            {
+                inPlanetList = true;
+            }
+            else if (!shown.StartsWith(' '))
+            {
+                inPlanetList = false;
+            }
+            if (inPlanetList && SectorPlanetEntry.Match(shown) is { Success: true } planetEntry)
+            {
+                planetNames.Add(planetEntry.Groups["name"].Value.Trim());
+            }
+        }
         return new SectorAlienScan(sector, federation, lines[start].Timestamp, aliens)
         {
+            RivalGuard = rivalGuard,
+            PlanetNames = planetNames,
             Warps = warps,
             Rivals = rivals,
             WeaponsWarningAt = warningAt

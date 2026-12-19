@@ -36,6 +36,16 @@ public sealed record SectorAlien(string Race, string Rank, string Name, int Figh
 /// </summary>
 public sealed record SectorRival(string Name, int? CorpNumber, int Fighters, string? ShipType);
 
+/// <summary>
+/// Fighters another player left in the sector ("Fighters : 12,500 (belong to Zed) [Defensive]"); <paramref name="Owner"/> is the
+/// text inside the parentheses after "belong to". Aliens' and our own corp's fighters are not reported here.
+/// </summary>
+public sealed record SectorRivalGuard(int Fighters, string Owner, string? Mode);
+
+/// <summary>What an assault on a rival's planet did: whether the ship landed, retreated, and the fighter counts it saw.</summary>
+public sealed record PlanetAssaultResult(
+    bool Landed, bool Retreated, int FightersSent, int? OurFightersLeft, int? TheirFightersLast, IReadOnlyList<string> Lines);
+
 /// <summary>The latest sector display's aliens.</summary>
 public sealed record SectorAlienScan(int? Sector, bool FederationSpace, DateTimeOffset SeenAt, IReadOnlyList<SectorAlien> Aliens)
 {
@@ -44,6 +54,12 @@ public sealed record SectorAlienScan(int? Sector, bool FederationSpace, DateTime
 
     /// <summary>The players' ships ("Traders") in the same display, ours and our corp's included.</summary>
     public IReadOnlyList<SectorRival> Rivals { get; init; } = [];
+
+    /// <summary>Another player's fighters holding the sector, when the display shows them.</summary>
+    public SectorRivalGuard? RivalGuard { get; init; }
+
+    /// <summary>The planets listed in the display ("Planets : (M) Name"), whoever owns them.</summary>
+    public IReadOnlyList<string> PlanetNames { get; init; } = [];
 
     /// <summary>When an alien last announced "powering up weapons systems" in the recent text, if it did.</summary>
     public DateTimeOffset? WeaponsWarningAt { get; init; }
@@ -101,6 +117,22 @@ public interface IAutonomousCombatOperations
     /// </summary>
     Task<IReadOnlyList<int>> ReadDeployedFighterSectorsAsync(string agentId, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<int>>([]);
+
+    /// <summary>
+    /// Orders the next fighter encounter (another player's fighters guarding a sector) to be fought instead of paid or fled:
+    /// waves up to <paramref name="maxWave"/> while our fighters stay at least <paramref name="minRatio"/> times theirs. The
+    /// order lapses after <paramref name="validFor"/>.
+    /// </summary>
+    void ArmSectorAssault(string agentId, int sector, int maxWave, double minRatio, TimeSpan validFor) { }
+
+    /// <summary>
+    /// From a Command prompt in a sector holding a rival's planet: lands on it by name and fights its defenders with waves up to
+    /// <paramref name="maxWave"/>, retreating when our fighters fall under <paramref name="minRatio"/> times theirs; leaves the
+    /// planet again if the landing succeeds.
+    /// </summary>
+    Task<PlanetAssaultResult> AssaultPlanetAsync(
+        string agentId, string planetName, int maxWave, double minRatio, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This game session cannot assault a planet.");
 
     /// <summary>
     /// At "Do you really want to warp there? (Y/N)" after "You have marked sector N to be avoided!": answers yes, only when
