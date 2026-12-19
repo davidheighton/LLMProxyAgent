@@ -9060,8 +9060,28 @@ public sealed partial class AutonomousTestWorker(
                     .First();
                 string name = _planetFarm.Roles[target];
                 landedOn = name;
-                PlanetReport report = await planets.LandOnPlanetAsync(currentAgentId, name, cancellationToken)
-                    .ConfigureAwait(false);
+                PlanetReport report;
+                try
+                {
+                    report = await planets.LandOnPlanetAsync(currentAgentId, name, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception missing) when (missing is InvalidDataException && missing.Message.Contains("Land on which planet", StringComparison.OrdinalIgnoreCase))
+                {
+                    // The farm planet is not in this sector's landing list (corp-a 03, 2026-12-19: it carried 60 colonist groups home and
+                    // tried "Meridian 03-1416-12" every 15 minutes for two hours, because the planet stands elsewhere). Three misses and the
+                    // role is dropped, so the colonists go to the next farm instead of sitting aboard.
+                    landedOn = null;
+                    int misses = _planetLandMisses.GetValueOrDefault(name) + 1;
+                    _planetLandMisses[name] = misses;
+                    if (misses >= 3)
+                    {
+                        _planetLandMisses.Remove(name);
+                        _planetFarm.Roles.Remove(target);
+                        _planetFarm.RoleColonists.Remove(target);
+                        await SavePlanetFarmAsync(currentAgentId, "PlanetFarm", $"'{name}' is not in sector {sector}'s landing list after three tries; it no longer counts as the {target} farm.", cancellationToken).ConfigureAwait(false);
+                    }
+                    throw;
+                }
                 if (report.Row(target) is { } nowRow)
                 {
                     bool peaked = _planetFarm.RoleLastOutput.TryGetValue(target, out var last) &&
@@ -9324,6 +9344,7 @@ public sealed partial class AutonomousTestWorker(
         }
     }
 
+    private readonly Dictionary<string, int> _planetLandMisses = new(StringComparer.OrdinalIgnoreCase);
     private bool _homeBeaconDeployed;
     private int? _farmBeaconSector;
     private DateTimeOffset _nextFarmFuelLoadAt;
