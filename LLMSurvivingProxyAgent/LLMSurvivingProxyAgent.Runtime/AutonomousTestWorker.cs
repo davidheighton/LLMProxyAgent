@@ -5851,8 +5851,6 @@ public sealed partial class AutonomousTestWorker(
             !RoleAllows(CorpTask.Colonize) ? $"role {_myRole}" :
             // The CEO only supplements colonizing: with a colonizer assigned it keeps to its other duties.
             _myRole == RoleOps && assignedColonizer is not null ? $"{assignedColonizer} is the colonizer" :
-            // The CEO holds the corp's working cash: colonist runs are for the colonizer (user, 2026-12-18).
-            _myRole == RoleOps && _lastOwnCredits >= CeoColonizeCreditCeiling ? $"the CEO holds {_lastOwnCredits:N0} credits; the colonizer runs colonists" :
             situation.Snapshot is not { } skipSnapshot ? "no snapshot" :
             !CanMassColonise(skipSnapshot) && !CanMassColoniseBySpec(skipSnapshot)
                 ? $"ship cannot (type {skipSnapshot.Ship?.ShipType}, alignment {skipSnapshot.Alignment?.ToString() ?? "unknown"}, holds {skipSnapshot.HoldsTotal?.ToString() ?? "unknown"})" :
@@ -8732,11 +8730,11 @@ public sealed partial class AutonomousTestWorker(
 
     private bool ColonizeWanted() =>
         !CitadelColonistsMet() &&
-        // The CEO carries the corp's cash: with a colonizer named, or the CEO holding a lot, colonist runs are the colonizer's.
+        // The CEO flies the flagship and takes the colonist runs itself (user, 2026-12-20: both corps sat on 50M+ with no colonizer and no
+        // citadel, which needs 2,000,000 colonists); only a colonizer the CEO has named keeps the runs from it.
         !(_myRole == RoleOps &&
-          (_lastOwnCredits >= CeoColonizeCreditCeiling ||
-           _team.Roles.Any(pair => pair.Value == RoleColonizer &&
-                                   !string.Equals(pair.Key, agentId, StringComparison.OrdinalIgnoreCase)))) &&
+          _team.Roles.Any(pair => pair.Value == RoleColonizer &&
+                                  !string.Equals(pair.Key, agentId, StringComparison.OrdinalIgnoreCase))) &&
         (DateTimeOffset.UtcNow >= _colonizeFullUntil || AwayFarmSector is not null) && // "full" is the home farms
         (_planetFarm.ColonizePending ||
          // The colonizer keeps going past the target size, but only while some farm still gains output (observed
