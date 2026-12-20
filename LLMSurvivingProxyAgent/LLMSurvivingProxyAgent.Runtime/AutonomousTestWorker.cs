@@ -9359,6 +9359,7 @@ public sealed partial class AutonomousTestWorker(
 
     private readonly Dictionary<string, int> _planetLandMisses = new(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset _planetGateLoggedAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _homeFallbackJumpAt = DateTimeOffset.MinValue;
     private bool _homeBeaconDeployed;
     private int? _farmBeaconSector;
     private DateTimeOffset _nextFarmFuelLoadAt;
@@ -9594,6 +9595,21 @@ public sealed partial class AutonomousTestWorker(
                             if (target == _farmBeaconSector)
                             {
                                 _farmBeaconSector = null; // the beacon is gone: leave another on the next visit
+                            }
+                            // No beam at the target: jump to the home beacon instead, where the walk to StarDock is known (corp-a 02, 2026-12-20:
+                            // 37 fighters, 29M credits, "no known route remains" from six different sectors for three hours).
+                            if (_home is { HomeSector: var fallbackHome } && target != fallbackHome && origin != fallbackHome && DateTimeOffset.UtcNow >= _homeFallbackJumpAt)
+                            {
+                                TransWarpOutcome homeOutcome = await warp.TransWarpAsync(currentAgentId, fallbackHome, cancellationToken).ConfigureAwait(false);
+                                if (homeOutcome == TransWarpOutcome.Arrived)
+                                {
+                                    sessionState.PendingTradePartnerSector = null;
+                                    sessionState.PlannedTradeSellerSector = null;
+                                    return RecordPlanetStep(currentAgentId, situation, "TransWarped home", "TransWarp",
+                                        $"TransWarped from {origin} to home sector {fallbackHome}: no locator beam at {label} {target}, and the walk from here is unknown ({reason})");
+                                }
+                                // The corp's own fighter holds home's beam for every member: only a refusal pauses the fallback.
+                                _homeFallbackJumpAt = DateTimeOffset.UtcNow.AddMinutes(30);
                             }
                             break;
                     }
