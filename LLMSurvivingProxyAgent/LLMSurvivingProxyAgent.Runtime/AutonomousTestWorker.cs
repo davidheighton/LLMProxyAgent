@@ -9060,28 +9060,8 @@ public sealed partial class AutonomousTestWorker(
                     .First();
                 string name = _planetFarm.Roles[target];
                 landedOn = name;
-                PlanetReport report;
-                try
-                {
-                    report = await planets.LandOnPlanetAsync(currentAgentId, name, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception missing) when (missing is InvalidDataException && missing.Message.Contains("Land on which planet", StringComparison.OrdinalIgnoreCase))
-                {
-                    // The farm planet is not in this sector's landing list (corp-a 03, 2026-12-19: it carried 60 colonist groups home and
-                    // tried "Meridian 03-1416-12" every 15 minutes for two hours, because the planet stands elsewhere). Three misses and the
-                    // role is dropped, so the colonists go to the next farm instead of sitting aboard.
-                    landedOn = null;
-                    int misses = _planetLandMisses.GetValueOrDefault(name) + 1;
-                    _planetLandMisses[name] = misses;
-                    if (misses >= 3)
-                    {
-                        _planetLandMisses.Remove(name);
-                        _planetFarm.Roles.Remove(target);
-                        _planetFarm.RoleColonists.Remove(target);
-                        await SavePlanetFarmAsync(currentAgentId, "PlanetFarm", $"'{name}' is not in sector {sector}'s landing list after three tries; it no longer counts as the {target} farm.", cancellationToken).ConfigureAwait(false);
-                    }
-                    throw;
-                }
+                PlanetReport report = await planets.LandOnPlanetAsync(currentAgentId, name, cancellationToken)
+                    .ConfigureAwait(false);
                 if (report.Row(target) is { } nowRow)
                 {
                     bool peaked = _planetFarm.RoleLastOutput.TryGetValue(target, out var last) &&
@@ -9330,6 +9310,27 @@ public sealed partial class AutonomousTestWorker(
                 }
             }
 
+            // A planet the landing list never shows (corp-a 03, 2026-12-20: "Meridian 03-1424-13" stands in another sector while the home list
+            // held #35, #42 and #80) is tried every 15 minutes for hours. Three misses and the bot forgets it, wherever it was kept.
+            if (exception is InvalidDataException &&
+                System.Text.RegularExpressions.Regex.Match(exception.Message, @"^Landing on (?<name>.+?) stopped at an unrecognized prompt: 'Land on which planet") is { Success: true } missed)
+            {
+                string lostName = missed.Groups["name"].Value;
+                int misses = _planetLandMisses.GetValueOrDefault(lostName) + 1;
+                _planetLandMisses[lostName] = misses;
+                if (misses >= 3)
+                {
+                    _planetLandMisses.Remove(lostName);
+                    foreach (PlanetProduct role in _planetFarm.Roles.Where(entry => string.Equals(entry.Value, lostName, StringComparison.OrdinalIgnoreCase)).Select(entry => entry.Key).ToArray())
+                    {
+                        _planetFarm.Roles.Remove(role);
+                        _planetFarm.RoleColonists.Remove(role);
+                    }
+                    _planetFarm.DefensePlanets.Remove(lostName);
+                    _planetFarm.Spares.Remove(lostName);
+                    logger.LogWarning("Agent {AgentId} dropped '{Planet}' from its planet records: not in the landing list three times.", currentAgentId, lostName);
+                }
+            }
             _planetFarm.Failures++;
             if (_planetFarm.Failures >= 2)
             {
