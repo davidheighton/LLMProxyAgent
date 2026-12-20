@@ -10317,8 +10317,8 @@ public sealed partial class AutonomousTestWorker(
     }
 
     private int? _lastNeedPostSector;
-    private const long CeoCashReserve = 20_000_000;
-    private const long CeoCashTopUp = 50_000_000;
+    private const long CeoCashReserve = 10_000_000;
+    private const long CeoCashTopUp = 15_000_000;
     private const long CeoColonizeCreditCeiling = 1_000_000;
     private const long GrowthAmount = 250_000;
     private const long ArmsAmount = 1_000_000;
