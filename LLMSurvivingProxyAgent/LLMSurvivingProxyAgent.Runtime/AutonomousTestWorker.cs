@@ -7275,45 +7275,74 @@ public sealed partial class AutonomousTestWorker(
         _lastTreasuryDepositAt = DateTimeOffset.UtcNow;
         long deposit = credits - TreasuryDepositLine(_myRole, SpareSwapUsable(snapshot.Ship?.ShipType)).Keep;
         int shipFighters = snapshot.Ship?.Fighters ?? 0;
-        string detail;
+        string detail = string.Empty;
         bool landed = false;
-        try
+        // The planet the CEO named may be gone from the home list (corp-b 02, 2026-12-20: "Halcyon 03-1328-2" was not listed at home for
+        // hours, every deposit failed, and the earner died carrying 136,000,000 credits). A landing miss lists the planets that are there:
+        // the others are tried in turn, and the one that takes the deposit becomes the treasury.
+        Queue<string> treasuryCandidates = new([TreasuryPlanetName]);
+        HashSet<string> triedPlanets = new(StringComparer.OrdinalIgnoreCase);
+        while (treasuryCandidates.Count > 0 && triedPlanets.Count < 4)
         {
-            await planets.LandOnPlanetAsync(currentAgentId, TreasuryPlanetName, cancellationToken).ConfigureAwait(false);
-            landed = true;
-            int left = await planets.LeavePlanetFightersAsync(currentAgentId, TreasuryPlanetDefence,
-                Math.Max(0, shipFighters - TreasuryShipKeepsFighters), cancellationToken).ConfigureAwait(false);
-            if (left < 0)
+            string treasuryPlanet = treasuryCandidates.Dequeue();
+            if (!triedPlanets.Add(treasuryPlanet))
             {
-                // User rule: the treasury must be well defended; no deposit into an undefended citadel.
-                await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
-                landed = false;
-                _nextTreasuryDepositAt = DateTimeOffset.UtcNow.AddMinutes(45);
-                detail = $"Did not deposit: {TreasuryPlanetName} could not be brought to {TreasuryPlanetDefence:N0} fighters.";
+                continue;
             }
-            else
+            try
             {
+                await planets.LandOnPlanetAsync(currentAgentId, treasuryPlanet, cancellationToken).ConfigureAwait(false);
+                landed = true;
+                int left = await planets.LeavePlanetFightersAsync(currentAgentId, TreasuryPlanetDefence,
+                    Math.Max(0, shipFighters - TreasuryShipKeepsFighters), cancellationToken).ConfigureAwait(false);
+                if (left < 0)
+                {
+                    // User rule: the treasury must be well defended; no deposit into an undefended citadel.
+                    await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                    landed = false;
+                    _nextTreasuryDepositAt = DateTimeOffset.UtcNow.AddMinutes(45);
+                    detail = $"Did not deposit: {treasuryPlanet} could not be brought to {TreasuryPlanetDefence:N0} fighters.";
+                    break;
+                }
                 IReadOnlyList<string> reply = await planets.DepositCitadelTreasuryAsync(currentAgentId, deposit, cancellationToken)
                     .ConfigureAwait(false);
                 await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
                 landed = false;
-                detail = $"Left {left:N0} fighters on {TreasuryPlanetName} and deposited {deposit:N0} credits: " +
+                detail = $"Left {left:N0} fighters on {treasuryPlanet} and deposited {deposit:N0} credits: " +
                     string.Join(" | ", reply.TakeLast(6));
-            }
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            logger.LogWarning(exception, "Citadel treasury deposit failed for agent {AgentId}.", currentAgentId);
-            detail = $"Treasury deposit failed: {exception.Message}";
-            if (landed)
-            {
-                try
+                if (!string.Equals(treasuryPlanet, TreasuryPlanetName, StringComparison.OrdinalIgnoreCase))
                 {
-                    await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                    _sharedFarmNames[PlanetProduct.Equipment] = treasuryPlanet;
                 }
-                catch (Exception leaveException) when (leaveException is not OperationCanceledException)
+                break;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Citadel treasury deposit failed for agent {AgentId}.", currentAgentId);
+                detail = $"Treasury deposit failed: {exception.Message}";
+                if (landed)
                 {
-                    logger.LogWarning(leaveException, "Could not leave the planet after the treasury visit for agent {AgentId}.", currentAgentId);
+                    try
+                    {
+                        await planets.LeavePlanetAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception leaveException) when (leaveException is not OperationCanceledException)
+                    {
+                        logger.LogWarning(leaveException, "Could not leave the planet after the treasury visit for agent {AgentId}.", currentAgentId);
+                    }
+                    landed = false;
+                }
+                int listedAt = exception.Message.IndexOf("Planets listed:", StringComparison.Ordinal);
+                if (exception is InvalidDataException && listedAt >= 0)
+                {
+                    foreach (string listed in exception.Message[listedAt..].Split(" / "))
+                    {
+                        System.Text.RegularExpressions.Match row = System.Text.RegularExpressions.Regex.Match(listed.Trim(), @"^<\s*\d+>\s*(?<name>.+)$");
+                        if (row.Success && !triedPlanets.Contains(row.Groups["name"].Value.Trim()))
+                        {
+                            treasuryCandidates.Enqueue(row.Groups["name"].Value.Trim());
+                        }
+                    }
                 }
             }
         }
