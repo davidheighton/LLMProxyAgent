@@ -5654,7 +5654,11 @@ internal sealed class MtcGameCommandSender(
         ValidateAgentId(agentId);
         EnsureAtCommandPromptFor("Landing on a planet");
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
-        PlanetDialogResult result = await RunPlanetDialogAsync(
+        string landingListSeen = string.Empty;
+        PlanetDialogResult result;
+        try
+        {
+        result = await RunPlanetDialogAsync(
             $"Landing on {planetName}",
             "L",
             false,
@@ -5666,6 +5670,9 @@ internal sealed class MtcGameCommandSender(
                         {
                             return number.ToString(CultureInfo.InvariantCulture);
                         }
+                        // What the list did show goes into the failure, so a planet the bot cannot find can be told from a list it cannot read.
+                        landingListSeen = $"{listed.Length} lines since the landing began: " + string.Join(" / ", listed.Select(line => line.Text.Trim())
+                            .Where(text => text.StartsWith('<')).Select(text => text.Length > 40 ? text[..40] : text).Take(40));
                         TWXProxy.Core.GlobalModules.DebugLog(
                             $"[Planet] {planetName} is not in the landing list: {string.Join(" / ", listed.Select(line => line.Text.Trim()).Where(text => text.Length > 0).TakeLast(12))}\n");
                         return null;
@@ -5674,6 +5681,11 @@ internal sealed class MtcGameCommandSender(
             ],
             prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
             cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidDataException failed) when (landingListSeen.Length > 0)
+        {
+            throw new InvalidDataException($"{failed.Message} Planets listed: {landingListSeen}", failed);
+        }
         return ParsePlanetReport(result.Lines)
             ?? throw new InvalidDataException($"Landed on {planetName}, but its planet display could not be read.");
     }
