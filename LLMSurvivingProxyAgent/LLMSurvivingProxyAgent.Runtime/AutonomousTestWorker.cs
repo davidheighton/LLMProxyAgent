@@ -7214,6 +7214,7 @@ public sealed partial class AutonomousTestWorker(
     private DateTimeOffset _nextTreasuryDepositAt;
     private DateTimeOffset _lastTreasuryDepositAt;
     private static readonly TimeSpan MinimumDepositSpacing = TimeSpan.FromMinutes(10);
+    private DateTimeOffset _noCitadelUntil;
 
     private async Task<AutonomousTestActionResult?> TryBankInCitadelAsync(
         string currentAgentId,
@@ -7234,6 +7235,9 @@ public sealed partial class AutonomousTestWorker(
             !TreasuryDepositDue(credits, TreasuryDepositLine(_myRole, SpareSwapUsable(snapshot.Ship?.ShipType)).Above,
                 DateTimeOffset.UtcNow >= _nextTreasuryDepositAt) ||
             !CorpHasFarms ||
+            // Every home planet lacked a citadel at the last visit: the whole corp shuttled home and back to find that out again and again
+            // (user, 2026-12-20: "all of the agents in corp b are stuck at trying to enter a citadel that isn't there").
+            DateTimeOffset.UtcNow < _noCitadelUntil ||
             // Never twice in ten minutes: the ship snapshot can still show the credits just deposited (observed 2026-12-01
             // 10:59-11:00: an early deposit repeated every seven seconds on the stale 6.05M until 03 was down to 141k).
             DateTimeOffset.UtcNow - _lastTreasuryDepositAt < MinimumDepositSpacing ||
@@ -7362,6 +7366,11 @@ public sealed partial class AutonomousTestWorker(
                     }
                 }
             }
+        }
+        if (!landed && detail.Contains("has no citadel", StringComparison.Ordinal))
+        {
+            _noCitadelUntil = DateTimeOffset.UtcNow.AddHours(3);
+            _nextTreasuryDepositAt = _noCitadelUntil;
         }
         if (agentStore is not null)
         {
