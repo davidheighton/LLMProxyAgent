@@ -8918,6 +8918,18 @@ public sealed partial class AutonomousTestWorker(
             DateTimeOffset.UtcNow < _planetFarm.BlockedUntil ||
             situation.Snapshot is not { SynchronizedCredits: { } credits, Turns: >= MinimumExplorationTurns } snapshot)
         {
+            // Planet work that is pending but gated says which gate holds it, once in ten minutes (corp-a 03, 2026-12-20: "nothing to do"
+            // for an hour with two farm roles missing and nothing in the log to show why).
+            if (IsPlanetWorkPending() && DateTimeOffset.UtcNow >= _planetGateLoggedAt)
+            {
+                _planetGateLoggedAt = DateTimeOffset.UtcNow.AddMinutes(10);
+                logger.LogInformation(
+                    "Agent {AgentId}: planet work waits: actions {Actions}, movement {Movement}, travel {Travel}, world trade {WorldTrade}, blocked until {Blocked:HH:mm:ss}, turns {Turns}.",
+                    currentAgentId, allowGameActions, movementEnabled, sessionState.Travel is not null, sessionState.WorldTradeModeStarted,
+                    _planetFarm.BlockedUntil, situation.Snapshot?.Turns);
+                statusStore?.SetActivity(currentAgentId,
+                    $"Planet work waits: movement {movementEnabled}, travel {sessionState.Travel is not null}, world trade {sessionState.WorldTradeModeStarted}, blocked until {_planetFarm.BlockedUntil:HH:mm:ss}, turns {situation.Snapshot?.Turns}", situation);
+            }
             return null;
         }
 
@@ -9346,6 +9358,7 @@ public sealed partial class AutonomousTestWorker(
     }
 
     private readonly Dictionary<string, int> _planetLandMisses = new(StringComparer.OrdinalIgnoreCase);
+    private DateTimeOffset _planetGateLoggedAt = DateTimeOffset.MinValue;
     private bool _homeBeaconDeployed;
     private int? _farmBeaconSector;
     private DateTimeOffset _nextFarmFuelLoadAt;
