@@ -7324,6 +7324,11 @@ public sealed partial class AutonomousTestWorker(
             {
                 logger.LogWarning(exception, "Citadel treasury deposit failed for agent {AgentId}.", currentAgentId);
                 detail = $"Treasury deposit failed: {exception.Message}";
+                if (exception is InvalidOperationException or TimeoutException)
+                {
+                    // A prompt that was not ready or a slow server is no reason to wait two hours with the cash aboard.
+                    _nextTreasuryDepositAt = DateTimeOffset.UtcNow.AddMinutes(3);
+                }
                 if (landed)
                 {
                     try

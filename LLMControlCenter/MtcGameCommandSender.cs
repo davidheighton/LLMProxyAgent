@@ -3525,7 +3525,7 @@ internal sealed class MtcGameCommandSender(
     // landing right after arriving failed at once with 135,000,000 credits aboard): wait for it before giving up.
     private async Task EnsureAtCommandPromptForAsync(string description, CancellationToken cancellationToken)
     {
-        for (int waited = 0; waited < 40 && !isAtCommandPrompt(); waited++)
+        for (int waited = 0; waited < 180 && !isAtCommandPrompt(); waited++)
         {
             await Task.Delay(500, cancellationToken).ConfigureAwait(false);
         }
