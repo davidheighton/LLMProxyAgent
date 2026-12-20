@@ -20237,7 +20237,17 @@ public sealed partial class AutonomousTestWorker(
                             DateTimeOffset.UtcNow >= _nextTreasuryDepositAt))
                     {
                         _nextWorldTradeNeedPeekAt = DateTimeOffset.UtcNow.AddMinutes(15);
-                        await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                        try
+                        {
+                            await gameScriptRunner.StopWorldTradeModeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            // The script only stops at a Command prompt, which it passes briefly: retry in seconds, as the mate-funding stop
+                            // does (corp-b 03, 2026-12-20: the stop failed at 10:12 and 10:27, a 15-minute wait each, with 133,000,000 aboard).
+                            _nextWorldTradeNeedPeekAt = DateTimeOffset.UtcNow.AddSeconds(3);
+                            return AutonomousTestActionResult.StatusRefreshPending;
+                        }
                         sessionState.WorldTradeModeStarted = false;
                         sessionState.ActiveScriptObjective = null;
                         sessionState.LastWorldTradeAttemptSector = null;
