@@ -7293,8 +7293,12 @@ public sealed partial class AutonomousTestWorker(
             {
                 await planets.LandOnPlanetAsync(currentAgentId, treasuryPlanet, cancellationToken).ConfigureAwait(false);
                 landed = true;
-                int left = await planets.LeavePlanetFightersAsync(currentAgentId, TreasuryPlanetDefence,
-                    Math.Max(0, shipFighters - TreasuryShipKeepsFighters), cancellationToken).ConfigureAwait(false);
+                // A very large carry is safer on a thinly held planet than in the hold (corp-b 02 lost 136,000,000 in a ship; 03 then
+                // held 137,000,000 for hours because its planet could not reach 10,000 fighters): give up to half the ship's fighters
+                // and accept 1,000 on the planet.
+                bool hugeCarry = deposit >= 20_000_000;
+                int left = await planets.LeavePlanetFightersAsync(currentAgentId, hugeCarry ? 1_000 : TreasuryPlanetDefence,
+                    hugeCarry ? shipFighters / 2 : Math.Max(0, shipFighters - TreasuryShipKeepsFighters), cancellationToken).ConfigureAwait(false);
                 if (left < 0)
                 {
                     // User rule: the treasury must be well defended; no deposit into an undefended citadel.
