@@ -3519,7 +3519,7 @@ internal sealed class MtcGameCommandSender(
         new(@"(?:Corporate|Computer|Planet|Citadel)\s+command", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex PlanetCommandPrompt =
-        new(@"Planet command \(\?=help\) \[[A-Z]\]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"Planet command \(\?=help\)(?: \[[A-Z]\])?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     // The prompt is often not verified for a few seconds after a jump or a sector display on this server (corp-b, 2026-12-20: every treasury
     // landing right after arriving failed at once with 135,000,000 credits aboard): wait for it before giving up.
