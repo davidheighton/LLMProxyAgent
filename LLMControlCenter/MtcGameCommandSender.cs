@@ -3521,6 +3521,17 @@ internal sealed class MtcGameCommandSender(
     private static readonly Regex PlanetCommandPrompt =
         new(@"Planet command \(\?=help\) \[[A-Z]\]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    // The prompt is often not verified for a few seconds after a jump or a sector display on this server (corp-b, 2026-12-20: every treasury
+    // landing right after arriving failed at once with 135,000,000 credits aboard): wait for it before giving up.
+    private async Task EnsureAtCommandPromptForAsync(string description, CancellationToken cancellationToken)
+    {
+        for (int waited = 0; waited < 40 && !isAtCommandPrompt(); waited++)
+        {
+            await Task.Delay(500, cancellationToken).ConfigureAwait(false);
+        }
+        EnsureAtCommandPromptFor(description);
+    }
+
     private void EnsureAtCommandPromptFor(string description)
     {
         if (!isAtCommandPrompt())
@@ -5652,7 +5663,7 @@ internal sealed class MtcGameCommandSender(
         CancellationToken cancellationToken = default)
     {
         ValidateAgentId(agentId);
-        EnsureAtCommandPromptFor("Landing on a planet");
+        await EnsureAtCommandPromptForAsync("Landing on a planet", cancellationToken).ConfigureAwait(false);
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
         string landingListSeen = string.Empty;
         PlanetDialogResult result;
