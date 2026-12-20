@@ -3237,7 +3237,7 @@ internal sealed class MtcGameCommandSender(
     // other, so an unexpected server question is reported instead of guessed at.
     // ---------------------------------------------------------------------------------------------------------------
 
-    private static readonly TimeSpan PlanetDialogTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan PlanetDialogTimeout = TimeSpan.FromSeconds(90);
 
     /// <summary>A step response meaning "seen; send nothing and keep waiting".</summary>
     private const string PlanetDialogSkip = "\u0000skip";
