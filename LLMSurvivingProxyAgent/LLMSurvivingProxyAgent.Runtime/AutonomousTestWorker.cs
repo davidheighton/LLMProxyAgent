@@ -7341,6 +7341,16 @@ public sealed partial class AutonomousTestWorker(
                     }
                     landed = false;
                 }
+                if (exception.Message.Contains("has no citadel", StringComparison.Ordinal))
+                {
+                    foreach (string inSector in planets.GetPlanetsInCurrentSector(currentAgentId, sector))
+                    {
+                        if (!triedPlanets.Contains(inSector.Trim()))
+                        {
+                            treasuryCandidates.Enqueue(inSector.Trim());
+                        }
+                    }
+                }
                 int listedAt = exception.Message.IndexOf("Planets listed:", StringComparison.Ordinal);
                 if (exception is InvalidDataException && listedAt >= 0)
                 {

@@ -6425,6 +6425,7 @@ internal sealed class MtcGameCommandSender(
         ValidateAgentId(agentId);
         bool treasuryAsked = false;
         bool amountSent = false;
+        bool noCitadel = false;
         PlanetDialogResult result = await RunPlanetDialogAsync(
             toTreasury ? "Citadel treasury deposit" : "Citadel treasury withdrawal",
             "C",
@@ -6439,6 +6440,13 @@ internal sealed class MtcGameCommandSender(
                     treasuryAsked = true;
                     return "T";
                 }, MaxUses: 4, SettleFirst: true),
+                // A planet without a citadel offers to build one (corp-b 03, 2026-12-20: the unanswered question held the connection for 280 s
+                // until the server dropped it, with 137,000,000 aboard): decline and report it.
+                new(new Regex(@"construct one\?|(?:construct|build)[^\r\n]*citadel[^\r\n]*\?", RegexOptions.IgnoreCase), (_, _) =>
+                {
+                    noCitadel = true;
+                    return "N";
+                }, MaxUses: 1),
                 new(new Regex(@"\(T\)[^\r\n]*\(F\)|\bto or from\b|\(F\)rom|\(T/F\)", RegexOptions.IgnoreCase), (_, _) => toTreasury ? "T" : "F"),
                 new(new Regex(@"How many credits|credits do you want|How much", RegexOptions.IgnoreCase), (_, _) =>
                 {
@@ -6458,6 +6466,10 @@ internal sealed class MtcGameCommandSender(
             cancellationToken).ConfigureAwait(false);
         string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
         TWXProxy.Core.GlobalModules.DebugLog($"[Treasury] {(toTreasury ? "deposit" : "withdraw")} {amount} sent={amountSent}: {string.Join(" / ", lines.TakeLast(20))}\n");
+        if (noCitadel)
+        {
+            throw new InvalidDataException("This planet has no citadel.");
+        }
         if (!amountSent)
         {
             throw new InvalidOperationException("The citadel never asked for a treasury amount: " + string.Join(" | ", lines.TakeLast(8)));
