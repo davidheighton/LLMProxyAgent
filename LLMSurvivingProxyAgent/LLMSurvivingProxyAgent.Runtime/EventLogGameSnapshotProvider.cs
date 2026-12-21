@@ -382,6 +382,8 @@ public class EventLogGameSnapshotProvider :
         return report;
     }
 
+    private const long MaxEventWindowBytes = 16L * 1024 * 1024;
+
     private static async Task<EventLogFileSnapshot> ReadCompleteEventLinesAsync(
         string eventFile,
         CancellationToken cancellationToken)
@@ -407,9 +409,32 @@ public class EventLogGameSnapshotProvider :
                     $"Game event log '{eventFile}' is too large to read safely.");
             }
 
+            // A connection hours old under a fighter-report flood (corp-b, 2026-12-21: 150+ MB since the login) made every
+            // capture parse it all: the members pinned half a core, fell an hour behind their own events and looked hung.
+            // Past MaxEventWindowBytes only the connection line and the newest bytes are read.
+            string? connectionLine = null;
+            if (fileLength - startOffset > MaxEventWindowBytes)
+            {
+                stream.Seek(startOffset, SeekOrigin.Begin);
+                byte[] head = new byte[(int)Math.Min(64 * 1024, fileLength - startOffset)];
+                int headRead = await stream.ReadAtLeastAsync(head, head.Length, throwOnEndOfStream: false, cancellationToken);
+                int headEnd = Array.FindIndex(head, 0, headRead, static value => value is (byte)'\n' or (byte)'\r');
+                if (headEnd > 0)
+                {
+                    connectionLine = System.Text.Encoding.UTF8.GetString(head, 0, headEnd);
+                    startOffset = fileLength - MaxEventWindowBytes;
+                }
+            }
             stream.Seek(startOffset, SeekOrigin.Begin);
             byte[] contents = new byte[(int)(fileLength - startOffset)];
             await stream.ReadExactlyAsync(contents, cancellationToken);
+            if (connectionLine is not null)
+            {
+                // The window starts mid-line: drop the partial first line.
+                int firstLineEnd = Array.FindIndex(contents, static value => value is (byte)'\n');
+                contents = firstLineEnd >= 0 ? contents[(firstLineEnd + 1)..] : [];
+                startOffset = fileLength - contents.LongLength;
+            }
             bool complete = contents.Length == 0 ||
                 contents[^1] is (byte)'\n' or (byte)'\r';
             if (!complete && attempt < 2)
@@ -429,6 +454,10 @@ public class EventLogGameSnapshotProvider :
             using var contentStream = new MemoryStream(contents, writable: false);
             using var reader = new StreamReader(contentStream);
             var lines = new List<string>();
+            if (connectionLine is not null)
+            {
+                lines.Add(connectionLine);
+            }
             while (await reader.ReadLineAsync(cancellationToken) is { } line)
             {
                 lines.Add(line);
