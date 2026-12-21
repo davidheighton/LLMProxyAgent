@@ -3282,6 +3282,20 @@ internal sealed class MtcGameCommandSender(
     private static readonly Regex CoursePathLine =
         new(@"^\s*\(?\d+\)?(?:\s*>\s*\(?\d+\)?)+$", RegexOptions.Compiled);
 
+    /// <summary>
+    /// The same prompt printed again after a broadcast (a corp fighter report reprints "&lt;StarDock&gt; Where to?" or
+    /// "Planet command" every half second when rival ships stream past the corp's toll fighters), or a fragment of it.
+    /// Counting those as newer questions left StarDock and planet dialogs waiting until their deadline, every time
+    /// (corp-b, 2026-12-21: the Federal Commission application and every planet landing under the flood).
+    /// </summary>
+    private static bool IsSamePromptReprinted(MtcServerPrompt candidate, MtcServerPrompt prompt)
+    {
+        string newer = candidate.Text.Trim();
+        string older = prompt.Text.Trim();
+        return newer.Length > 0 && (newer.Equals(older, StringComparison.OrdinalIgnoreCase) ||
+                                    older.StartsWith(newer, StringComparison.OrdinalIgnoreCase));
+    }
+
     private async Task<PlanetDialogResult> RunPlanetDialogAsync(
         string description,
         string initialKeys,
@@ -3359,7 +3373,7 @@ internal sealed class MtcGameCommandSender(
                     await Task.Delay(TimeSpan.FromMilliseconds(600), cancellationToken).ConfigureAwait(false);
                     if (GetRecentPromptObservations().Any(candidate =>
                             !candidate.IsPresenceHeartbeat && candidate.Timestamp > prompt.Timestamp && IsAwaitingInput(candidate.Text) &&
-                            !ServerDataLines.MistakenForPrompt(candidate.Text)))
+                            !ServerDataLines.MistakenForPrompt(candidate.Text) && !IsSamePromptReprinted(candidate, prompt)))
                     {
                         continue;
                     }
@@ -3387,7 +3401,8 @@ internal sealed class MtcGameCommandSender(
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(600), cancellationToken).ConfigureAwait(false);
                     if (GetRecentPromptObservations().Any(candidate =>
-                            !candidate.IsPresenceHeartbeat && candidate.Timestamp > prompt.Timestamp && IsAwaitingInput(candidate.Text)))
+                            !candidate.IsPresenceHeartbeat && candidate.Timestamp > prompt.Timestamp && IsAwaitingInput(candidate.Text) &&
+                            !IsSamePromptReprinted(candidate, prompt)))
                     {
                         answered = true; // the newer prompt is handled next
                         break;
