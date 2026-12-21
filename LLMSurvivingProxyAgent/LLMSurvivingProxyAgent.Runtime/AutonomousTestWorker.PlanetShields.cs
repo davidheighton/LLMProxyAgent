@@ -157,7 +157,25 @@ public sealed partial class AutonomousTestWorker
         {
             if (landed)
             {
-                await planets.LeavePlanetAsync(agentId, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await planets.LeavePlanetAsync(agentId, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or InvalidDataException)
+                {
+                    failure += (failure.Length > 0 ? " " : string.Empty) + $"Leaving: {exception.Message}";
+                }
+                // Corp-b members were left at "Planet command (?=help) [D]" after storing shields and sat there 10-30 minutes
+                // (2026-12-20 22:52, 23:18; 2026-12-21 08:31): the back-out lifts off from a planet prompt and sends nothing at Command.
+                try
+                {
+                    await commandSender.SendAsync(agentId, new GameCommandRequest(GameCommand.BackOutOfStalledMenu), cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or TimeoutException)
+                {
+                    logger.LogWarning(exception, "Agent {AgentId}: could not lift off after storing shields.", agentId);
+                }
             }
         }
         RememberShieldDepotStock(lines);
