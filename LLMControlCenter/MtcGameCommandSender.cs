@@ -3501,6 +3501,19 @@ internal sealed class MtcGameCommandSender(
                 }
                 continue;
             }
+            if (!answered && Regex.IsMatch(prompt.Text, @"engage the TransWarp drive\s*\?", RegexOptions.IgnoreCase) && autopilotDeclines < 3)
+            {
+                // A TransWarp offer from a move still settling when this dialog began: decline it and carry on (corp-a's CEO
+                // lost ten fuel-depot steps to it, 2026-12-20/21).
+                autopilotDeclines++;
+                TWXProxy.Core.GlobalModules.DebugLog($"[Planet] {description}: declining a stray TransWarp prompt.\n");
+                MtcRpcActionResult declinedWarp = await submitCommand("N", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!declinedWarp.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the TransWarp decline: {declinedWarp.Message}");
+                }
+                continue;
+            }
             if (!answered && dataLineSkips < 200 && LLMSurvivingProxyAgent.Core.ServerDataLines.MistakenForPrompt(prompt.Text))
             {
                 // A display line caught unterminated, or a fighter report mid-dialog: its full text still reaches the

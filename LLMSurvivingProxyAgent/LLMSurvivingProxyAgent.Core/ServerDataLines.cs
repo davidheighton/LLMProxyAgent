@@ -17,6 +17,8 @@ public static class ServerDataLines
         // "(?=Help)?" (both 2026-12-12).
         @"^\s*(?:Borg|Breen|Cardassi(?:an)?|Dominion|Ferengi|Hirogen|Kazon|Klingon|Romulan|Romulen|Species 8472|Vidiians?)\s*:\s*$|" +
         @"^\s*Corporate command \[TL=[\d:]+\]\s*$|" +
+        // A planet scan's owner line before the owner's name arrives (a Farm 4 landing, corp-b 2026-12-21, 12 times).
+        @"^\s*Owned by:\s*$|" +
         @"^\s*(?:(?:Traders|Ships|Fighters|Planets|Ports|Beacon|Mines|Limpets|NavHaz|Federals|Aliens|Warps to Sector\(s\))\s*:" +
         @"|[A-Z][\w']*(?: [A-Z][\w']*)*\s{2,}:" +
         @"|Deployed Fighters Report\b" +
