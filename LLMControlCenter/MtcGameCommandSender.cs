@@ -493,7 +493,8 @@ internal sealed class MtcGameCommandSender(
                 return;
             }
             if (stalled is not null && Regex.IsMatch(stalled.Text,
-                    @"Which Trader \?|Who do you want to send a message to|Sub-space radio|Federation comm-link|\[<ENTER> for multiple lines\]",
+                    // "What is the destination sector?" left open after a script stopped (corp-b's CEO, 2026-12-21: 20+ minutes).
+                    @"Which Trader \?|Who do you want to send a message to|Sub-space radio|Federation comm-link|\[<ENTER> for multiple lines\]|What is the destination sector\?",
                     RegexOptions.IgnoreCase))
             {
                 // A message dialog opened by stray keys (observed 2026-11-29 09:06: "Which Trader ? (Full or Partial Name) - dV"
