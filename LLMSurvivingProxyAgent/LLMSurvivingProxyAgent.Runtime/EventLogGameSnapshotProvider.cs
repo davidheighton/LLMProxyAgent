@@ -382,7 +382,7 @@ public class EventLogGameSnapshotProvider :
         return report;
     }
 
-    private const long MaxEventWindowBytes = 16L * 1024 * 1024;
+    private const long MaxEventWindowBytes = 4L * 1024 * 1024;
 
     private static async Task<EventLogFileSnapshot> ReadCompleteEventLinesAsync(
         string eventFile,
@@ -411,7 +411,7 @@ public class EventLogGameSnapshotProvider :
 
             // A connection hours old under a fighter-report flood (corp-b, 2026-12-21: 150+ MB since the login) made every
             // capture parse it all: the members pinned half a core, fell an hour behind their own events and looked hung.
-            // Past MaxEventWindowBytes only the connection line and the newest bytes are read.
+            // Past MaxEventWindowBytes only the connection line and the newest bytes are read (4 MB: 16 MB still left corp-b 02 half a core busy and 30 minutes behind).
             string? connectionLine = null;
             if (fileLength - startOffset > MaxEventWindowBytes)
             {

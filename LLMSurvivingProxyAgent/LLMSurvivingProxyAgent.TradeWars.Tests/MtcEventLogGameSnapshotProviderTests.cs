@@ -335,10 +335,10 @@ public sealed class EventLogGameSnapshotProviderTests
         try
         {
             var observedAt = DateTimeOffset.UtcNow;
-            // Over 16 MB of fighter-report filler after the login, then the current prompt.
+            // Over 4 MB of fighter-report filler after the login, then the current prompt.
             string filler = PromptEvent("Deployed Fighters Report Sector 1909: a ship entered sector.", observedAt.AddMinutes(-30));
             var events = new List<string> { ConnectionEvent(3, observedAt.AddHours(-2)) };
-            events.AddRange(Enumerable.Repeat(filler, (int)(17L * 1024 * 1024 / filler.Length) + 1));
+            events.AddRange(Enumerable.Repeat(filler, (int)(5L * 1024 * 1024 / filler.Length) + 1));
             events.Add(HeartbeatEvent(observedAt.AddSeconds(-1)));
             events.Add(PromptEvent("Command [TL=20]", observedAt));
             WriteEvents(directory, [.. events]);
