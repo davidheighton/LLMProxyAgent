@@ -518,6 +518,18 @@ internal sealed class MtcGameCommandSender(
                 }
                 return;
             }
+            if (stalled is not null && Regex.IsMatch(stalled.Text, @"\(Y/N\)\s*\[N\]\s*\??\s*$", RegexOptions.IgnoreCase))
+            {
+                // Any yes/no question whose default is No: N is the default, so it starts nothing ("Do you wish to clear some
+                // avoids? (Y/N) [N]" held corp-b's CEO for 20+ minutes, 2026-12-21).
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Answering stalled question '{stalled.Text.Trim()}' with its default N.\n");
+                MtcRpcActionResult declineDefault = await submitCommand("N", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!declineDefault.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the default-No answer: {declineDefault.Message}");
+                }
+                return;
+            }
             if (stalled is not null && stalled.Text.Contains("Still interested", StringComparison.OrdinalIgnoreCase))
             {
                 // A ship sale offer nobody answered: decline it; a pod sale is tried again from the start.
