@@ -1663,7 +1663,7 @@ public sealed class AutonomousTestWorkerTests
             await WaitForActivityAsync(statusStore, "Quit the TWGS menu after a mangled login name; reconnecting cleanly");
             await Task.Delay(200);
 
-            Assert.Equal(["Meridian8\r", "Q"], loginInputSender.Inputs);
+            Assert.Equal(["Meridian8\r", "QX"], loginInputSender.Inputs);
         }
         finally
         {

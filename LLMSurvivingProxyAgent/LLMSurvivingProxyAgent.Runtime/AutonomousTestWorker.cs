@@ -741,7 +741,9 @@ public sealed partial class AutonomousTestWorker(
                     corruptedLoginQuitAt = DateTimeOffset.UtcNow;
                     try
                     {
-                        await loginInputSender.SendLoginInputAsync(agentId, "Q"u8.ToArray(), stoppingToken).ConfigureAwait(false);
+                        // Q for menus that quit with it, then X: exiled.org's game menu lists "X - Exit" and ignored the Q
+                        // (corp-b's CEO sat at "Enter your choice:" 18+ minutes, 2026-12-21 22:51).
+                        await loginInputSender.SendLoginInputAsync(agentId, "QX"u8.ToArray(), stoppingToken).ConfigureAwait(false);
                         statusStore?.SetActivity(agentId, "Quit the TWGS menu after a mangled login name; reconnecting cleanly");
                     }
                     catch (Exception exception) when (exception is not OperationCanceledException)
