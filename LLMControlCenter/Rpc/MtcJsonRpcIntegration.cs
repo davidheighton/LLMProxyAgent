@@ -352,7 +352,9 @@ public partial class MainWindow
                         scriptReference = gatherPath;
                     }
 
-                    if (isMassColoniseScript)
+                    // Mass Upgrade too: left relative, it was looked for under "trading-cashing\trading-cashing\" and never
+                    // loaded once this game (24 failures from 2026-12-20, every citadel waiting on it).
+                    if (isMassColoniseScript || isMassUpgradeScript)
                     {
                         string scriptsDirectory = GetConfiguredScriptsDirectoryValue();
                         string resolved = Path.GetFullPath(Path.Combine(
@@ -361,7 +363,7 @@ public partial class MainWindow
                         if (string.IsNullOrWhiteSpace(scriptsDirectory) || !File.Exists(resolved))
                         {
                             return Task.FromResult(MtcRpcActionResult.Fail(
-                                $"Mass Colonise was not found under the configured scripts directory ('{resolved}')."));
+                                $"{(isMassUpgradeScript ? "Mass Upgrade" : "Mass Colonise")} was not found under the configured scripts directory ('{resolved}')."));
                         }
                         scriptReference = resolved;
                     }
