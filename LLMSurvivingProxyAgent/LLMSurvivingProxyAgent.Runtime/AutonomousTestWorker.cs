@@ -19600,6 +19600,8 @@ public sealed partial class AutonomousTestWorker(
     // dialog elsewhere is not backed out of.
     private static readonly TimeSpan ParkedPromptBackOutAfter = TimeSpan.FromMinutes(5);
     private DateTimeOffset? _parkedPromptSince;
+    private DateTimeOffset? _freshPromptWaitSince;
+    private DateTimeOffset _freshPromptWaitBackOutAt = DateTimeOffset.MinValue;
     private DateTimeOffset _parkedPromptBackOutAt = DateTimeOffset.MinValue;
 
     /// <summary>
@@ -20044,11 +20046,33 @@ public sealed partial class AutonomousTestWorker(
                     string.Join(" / ", situation.RecentServerText.TakeLast(4).Select(line =>
                         line.Text.Length > 140 ? line.Text[..140] : line.Text)), "prompt freshness"));
             }
+            // 02 and 03 sat 16 minutes at "<StarDock> Where to?" and the CEO 32 minutes at "Corporate command" (2026-12-21) while
+            // their own fighters' toll reports scrolled past: the prompt name was never one the parked check knew, so after four
+            // minutes of waiting at a connected, logged-in session Q is sent whatever the prompt is called (at most every two minutes).
+            DateTimeOffset waitNow = DateTimeOffset.UtcNow;
+            _freshPromptWaitSince ??= waitNow;
+            if (allowGameActions && !_loginInProgress && situation.Presence == GamePresenceState.Connected &&
+                waitNow - _freshPromptWaitSince.Value > TimeSpan.FromMinutes(4) &&
+                waitNow - _freshPromptWaitBackOutAt > TimeSpan.FromMinutes(2))
+            {
+                _freshPromptWaitBackOutAt = waitNow;
+                try
+                {
+                    await commandSender.SendAsync(currentAgentId, new GameCommandRequest(GameCommand.BackOutOfStalledMenu), cancellationToken)
+                        .ConfigureAwait(false);
+                    statusStore?.SetActivity(currentAgentId, "Backed out of a menu after waiting minutes for the Command prompt");
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or TimeoutException)
+                {
+                    logger.LogWarning(exception, "Agent {AgentId}: the fresh-prompt back-out failed.", currentAgentId);
+                }
+            }
             logger.LogInformation(
                 "Skipping autonomous smoke-test action for agent {AgentId}: session is not connected, authenticated, and at the Command prompt.",
                 currentAgentId);
             return AutonomousTestActionResult.WaitingForFreshPrompt;
         }
+        _freshPromptWaitSince = null;
 
         if (await TryCallHomeAsync(currentAgentId, sessionState, situation, cancellationToken).ConfigureAwait(false) is { } calledHome)
         {

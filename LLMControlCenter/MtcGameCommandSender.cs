@@ -344,8 +344,10 @@ internal sealed class MtcGameCommandSender(
             }
 
             // A submenu nobody is answering: send Q only when the prompt itself offers a quit key.
+            // Fighter and toll reports scroll past a menu prompt and, as the newest line, hid it from this check (2026-12-21).
             MtcServerPrompt? stalled = GetRecentPromptObservations()
-                .Where(prompt => !prompt.IsPresenceHeartbeat)
+                .Where(prompt => !prompt.IsPresenceHeartbeat &&
+                                 !Regex.IsMatch(prompt.Text, @"Deployed Fighters Report|paid the toll|entered sector", RegexOptions.IgnoreCase))
                 .OrderByDescending(prompt => prompt.Timestamp)
                 .FirstOrDefault();
             if (stalled is not null && PlanetCommandPrompt.IsMatch(stalled.Text))
