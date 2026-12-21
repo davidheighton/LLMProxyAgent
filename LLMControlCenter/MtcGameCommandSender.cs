@@ -537,6 +537,21 @@ internal sealed class MtcGameCommandSender(
                 }
                 return;
             }
+            if (stalled is not null && Regex.IsMatch(stalled.Text,
+                    @"How many credits do you want to (?:deposit|withdraw)|How (?:much|many) .*\?\s*\([\d,]*\)\s*$",
+                    RegexOptions.IgnoreCase))
+            {
+                // An amount question left open (corp-b 02 and 03 at "How many credits do you want to deposit? (0)" for
+                // over an hour, 2026-12-21, after a bank dialog under a fighter-report flood). Zero answers it harmlessly;
+                // the menu it returns to is left with Q on the next pass.
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Answering stalled amount question '{stalled.Text.Trim()}' with 0.\n");
+                MtcRpcActionResult zero = await submitCommand("0", true).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!zero.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the amount answer: {zero.Message}");
+                }
+                return;
+            }
             if (stalled is not null && StarDockAreaPrompt.IsMatch(stalled.Text))
             {
                 // StarDock's own menus (Shipyards, Hardware, StarDock "Where to?") take Q without listing it on the
@@ -3331,6 +3346,8 @@ internal sealed class MtcGameCommandSender(
         int staleCommandSkips = 0;
         int autopilotDeclines = 0;
         int dataLineSkips = 0;
+        string? lastAnsweredText = null;
+        DateTimeOffset lastAnsweredAt = DateTimeOffset.MinValue;
         DateTimeOffset deadline = startedAt + (timeout ?? PlanetDialogTimeout);
         while (DateTimeOffset.UtcNow < deadline)
         {
@@ -3359,6 +3376,15 @@ internal sealed class MtcGameCommandSender(
             }
 
             lastHandled = prompt.Timestamp;
+            if (lastAnsweredText is not null &&
+                string.Equals(prompt.Text.Trim(), lastAnsweredText, StringComparison.OrdinalIgnoreCase) &&
+                prompt.Timestamp - lastAnsweredAt < TimeSpan.FromMilliseconds(120))
+            {
+                // The same prompt observed again within a few milliseconds of answering it: the game cannot have replied
+                // yet. The bank menu arrived five times in 3 ms; D went to the first and Q to the rest, which landed in the
+                // deposit question and left it open for an hour (corp-b 02 and 03, 2026-12-21).
+                continue;
+            }
             if (!anyStepAnswered && IsMainCommandPromptText(prompt) && prompt.Timestamp - startedAt < TimeSpan.FromMilliseconds(120))
             {
                 // Too soon to answer this dialog's keys (replies take ~150 ms): left over from the previous command.
@@ -3440,6 +3466,8 @@ internal sealed class MtcGameCommandSender(
                     throw new InvalidOperationException($"MTC rejected a {description} reply: {reply.Message}");
                 }
 
+                lastAnsweredText = prompt.Text.Trim();
+                lastAnsweredAt = prompt.Timestamp;
                 answered = true;
             }
 
