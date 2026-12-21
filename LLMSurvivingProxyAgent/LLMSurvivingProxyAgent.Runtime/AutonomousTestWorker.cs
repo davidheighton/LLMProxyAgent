@@ -19614,6 +19614,9 @@ public sealed partial class AutonomousTestWorker(
                             prompt.Contains("Shipyard", StringComparison.OrdinalIgnoreCase) ||
                             prompt.Contains("Emporium", StringComparison.OrdinalIgnoreCase) ||
                             prompt.Contains("Computer", StringComparison.OrdinalIgnoreCase) ||
+                            // The corp-b CEO sat 32 minutes at "Corporate command [TL=...]" (2026-12-21 02:09) while its own
+                            // fighters' toll reports kept the fresh-prompt wait going; Q leaves the Corporate menu.
+                            prompt.Contains("Corporate", StringComparison.OrdinalIgnoreCase) ||
                             // "Choose which ship to beam to (Q=Quit)" held 03 for 20+ minutes on 2026-12-07 after a restart cut a
                             // transport dialog short; every "(Q=Quit)" menu can be left with Q.
                             prompt.Contains("Q=Quit", StringComparison.OrdinalIgnoreCase) ||
