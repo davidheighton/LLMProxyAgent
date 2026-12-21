@@ -6197,6 +6197,7 @@ internal sealed class MtcGameCommandSender(
             throw new ArgumentOutOfRangeException(nameof(planetaryShields));
         }
         bool generatorOpened = false;
+        bool noCitadel = false;
         PlanetDialogResult result = await RunPlanetDialogAsync(
             toPlanet ? "Store shields on the planet" : "Take shields from the planet",
             "C",
@@ -6212,6 +6213,13 @@ internal sealed class MtcGameCommandSender(
                     return "G";
                 }, MaxUses: 3, SettleFirst: true),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 4),
+                // A planet with no citadel offers to build one: decline, and report it below (corp-b 03 on Halcyon 03-1318-1,
+                // 2026-12-21: the offer sat unanswered until the watchdog, then the member went silent for 30 minutes).
+                new(new Regex(@"construct one\?", RegexOptions.IgnoreCase), (_, _) =>
+                {
+                    noCitadel = true;
+                    return "N";
+                }, MaxUses: 1),
                 // The generator's two questions (captured 2026-12-07). Only these: a fighter report mid-dialog ate a keystroke.
                 new(new Regex(@"Transfer To or From the Planetary Shield System", RegexOptions.IgnoreCase),
                     (_, _) => PlanetDialogKeyOnly + (toPlanet ? "T" : "F")),
@@ -6222,6 +6230,10 @@ internal sealed class MtcGameCommandSender(
             cancellationToken).ConfigureAwait(false);
         string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
         TWXProxy.Core.GlobalModules.DebugLog($"[Citadel] shields {(toPlanet ? "to" : "from")} planet {planetaryShields}: {string.Join(" / ", lines.TakeLast(30))}\n");
+        if (noCitadel)
+        {
+            throw new InvalidOperationException("This planet has no citadel, so it has no shield generator.");
+        }
         return lines;
     }
 

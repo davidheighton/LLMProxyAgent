@@ -97,7 +97,7 @@ public sealed partial class AutonomousTestWorker
     {
         if (!allowGameActions || Tunable("planet.shield_stock") <= 0 ||
             gameScriptRunner is not IAutonomousPlanetOperations planets ||
-            DateTimeOffset.UtcNow < _nextShieldStockAt || sessionState.Travel is not null || sessionState.WorldTradeModeStarted ||
+            DateTimeOffset.UtcNow < _nextShieldStockAt || DateTimeOffset.UtcNow < _noCitadelUntil || sessionState.Travel is not null || sessionState.WorldTradeModeStarted ||
             (_team.HomeSector ?? _home?.HomeSector) is not { } home || currentSector != home ||
             situation.Snapshot is not { Shields: { } shields } snapshot ||
             string.Equals(CorpEscort(), agentId, StringComparison.OrdinalIgnoreCase) ||
@@ -124,6 +124,11 @@ public sealed partial class AutonomousTestWorker
         _nextShieldStockAt = DateTimeOffset.UtcNow.AddMinutes(Tunable("planet.shield_refill_minutes"));
         (IReadOnlyList<string> lines, string failure) =
             await MoveDepotShieldsAsync(planets, agentId, toPlanet: true, amount, cancellationToken).ConfigureAwait(false);
+        if (failure.Contains("has no citadel", StringComparison.Ordinal))
+        {
+            // No shield generator without a citadel: wait as the treasury does rather than land again every refill interval.
+            _nextShieldStockAt = DateTimeOffset.UtcNow.AddHours(3);
+        }
         string text = $"Stored {amount:N0} planetary shields on {ShieldDepotPlanetName} (ship had {shields:N0}/{spec!.MaxShields:N0}; " +
                       $"depot now {ShieldDepotStock:N0}): " + string.Join(" | ", lines.TakeLast(8)) +
                       (failure.Length > 0 ? " Stopped: " + failure : string.Empty);
