@@ -507,6 +507,17 @@ internal sealed class MtcGameCommandSender(
                 }
                 return;
             }
+            if (stalled is not null && stalled.Text.Contains("initiate construction on this port", StringComparison.OrdinalIgnoreCase))
+            {
+                // A port build question left open after the dialog backed out (corp-b's CEO, 2026-12-21): decline it.
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Declining stalled port construction '{stalled.Text.Trim()}' with N.\n");
+                MtcRpcActionResult declineBuild = await submitCommand("N", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!declineBuild.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the port construction decline: {declineBuild.Message}");
+                }
+                return;
+            }
             if (stalled is not null && stalled.Text.Contains("Still interested", StringComparison.OrdinalIgnoreCase))
             {
                 // A ship sale offer nobody answered: decline it; a pod sale is tried again from the start.
@@ -3378,7 +3389,9 @@ internal sealed class MtcGameCommandSender(
 
             lastHandled = prompt.Timestamp;
             if (lastAnsweredText is not null &&
-                string.Equals(prompt.Text.Trim(), lastAnsweredText, StringComparison.OrdinalIgnoreCase) &&
+                // The same prompt, or its full line after the fragment just answered ("What Class of port do you want to
+                // build?" then "... (1-8, H for Help, Q to Quit) [?]", corp-b's CEO 2026-12-21: the second copy got Q).
+                prompt.Text.Trim().StartsWith(lastAnsweredText, StringComparison.OrdinalIgnoreCase) &&
                 prompt.Timestamp - lastAnsweredAt < TimeSpan.FromMilliseconds(120))
             {
                 // The same prompt observed again within a few milliseconds of answering it: the game cannot have replied
@@ -7048,6 +7061,13 @@ internal sealed class MtcGameCommandSender(
                 {
                     noPort = true;
                     return "N";
+                }, MaxUses: 2),
+                // The build menu that follows a construction offer: never answer it with a product number (the catch-all
+                // below sent "1" to it, corp-b's CEO 2026-12-21, and the dialog then sat at the construction question).
+                new(new Regex(@"What Class of port do you want to build", RegexOptions.IgnoreCase), (_, _) =>
+                {
+                    noPort = true;
+                    return "Q";
                 }, MaxUses: 2),
                 new(PortInvestPrompt, (match, _) =>
                 {
