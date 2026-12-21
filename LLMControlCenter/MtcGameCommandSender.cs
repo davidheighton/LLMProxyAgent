@@ -3391,7 +3391,9 @@ internal sealed class MtcGameCommandSender(
             if (lastAnsweredText is not null &&
                 // The same prompt, or its full line after the fragment just answered ("What Class of port do you want to
                 // build?" then "... (1-8, H for Help, Q to Quit) [?]", corp-b's CEO 2026-12-21: the second copy got Q).
-                prompt.Text.Trim().StartsWith(lastAnsweredText, StringComparison.OrdinalIgnoreCase) &&
+                // Either way round: the bank menu alternated "(?) ?" and "(?)" copies (corp-b 03, 2026-12-21 21:04).
+                (prompt.Text.Trim().StartsWith(lastAnsweredText, StringComparison.OrdinalIgnoreCase) ||
+                 lastAnsweredText.StartsWith(prompt.Text.Trim(), StringComparison.OrdinalIgnoreCase)) &&
                 prompt.Timestamp - lastAnsweredAt < TimeSpan.FromMilliseconds(120))
             {
                 // The same prompt observed again within a few milliseconds of answering it: the game cannot have replied
