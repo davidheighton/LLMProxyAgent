@@ -7111,6 +7111,9 @@ public sealed partial class AutonomousTestWorker(
 
     private bool MassUpgradeWanted(IReadOnlyList<string> citadelReplies, GameSnapshot snapshot) =>
         DateTimeOffset.UtcNow >= _massUpgradeBlockedUntil &&
+        // The script jettisons all cargo: it threw away corp-b's first 61 groups of colonists from Terra (2026-12-22 19:32).
+        _planetFarm.ColonistsAboard <= 0 &&
+        (gameScriptRunner is not IAutonomousPlanetOperations cargoCheck || cargoCheck.GetPlanetCargo(agentId).Colonists is not > 0) &&
         snapshot.SynchronizedCredits is >= MassUpgradeMinimumCredits &&
         snapshot.HoldsTotal is >= MinimumColonistHolds &&
         CitadelShortOfProducts(citadelReplies);
@@ -22479,6 +22482,10 @@ public sealed partial class AutonomousTestWorker(
         }
         // Colonists aboard go to the farms before any other routine: corp-b's CEO came home from Terra with 61 groups and the farm
         // survey, planet trade and a 15-minute Mass Upgrade ran first while the colonists sat in the holds (2026-12-22 19:30).
+        if (gameScriptRunner is IAutonomousPlanetOperations cargoReader && cargoReader.GetPlanetCargo(currentAgentId).Colonists is > 0 and var seenColonists)
+        {
+            _planetFarm.ColonistsAboard = seenColonists;
+        }
         if (_planetFarm.ColonistsAboard > 0 && RoleAllows(CorpTask.Colonize) &&
             await Ledger("RunPlanetRoutine", () => TryRunPlanetRoutineAsync(currentAgentId, sessionState, situation, currentSector,
                 starDockSector, movementEnabled, cancellationToken)).ConfigureAwait(false) is { } deliverResult)
