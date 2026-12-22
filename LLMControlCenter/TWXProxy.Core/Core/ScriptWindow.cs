@@ -429,6 +429,10 @@ namespace TWXProxy.Core
             if (!ReferenceEquals(currentMenu.Script, script) ||
                 !currentMenu.Name.Equals(menuName, StringComparison.OrdinalIgnoreCase))
             {
+                // Said, so a refused option shows why (corp-b 03 failed World Trade's GO 160 times, 2026-12-22).
+                GlobalModules.DebugLog(
+                    $"[Menu] Option {menuName}/{optionName} refused: top menu is '{currentMenu.Name}' " +
+                    $"(same script={ReferenceEquals(currentMenu.Script, script)}, stack depth={_menuStack.Count}).\n");
                 return false;
             }
 
@@ -446,7 +450,14 @@ namespace TWXProxy.Core
             int matchingHotkeyCount = _menuItems.Count(item =>
                 item.Parent.Equals(currentMenu.Name, StringComparison.OrdinalIgnoreCase) &&
                 char.ToUpperInvariant(item.Hotkey) == char.ToUpperInvariant(option.Hotkey));
-            return matchingHotkeyCount == 1 && HandleMenuInput(option.Hotkey);
+            if (matchingHotkeyCount != 1)
+            {
+                GlobalModules.DebugLog(
+                    $"[Menu] Option {menuName}/{optionName} refused: {matchingHotkeyCount} items share hotkey '{option.Hotkey}' " +
+                    $"({_menuItems.Count(item => !ReferenceEquals(item.Script, script))} items belong to other scripts).\n");
+                return false;
+            }
+            return HandleMenuInput(option.Hotkey);
         }
 
         public bool HasSuspendedMenu => _suspendedMenuStack is { Count: > 0 };
