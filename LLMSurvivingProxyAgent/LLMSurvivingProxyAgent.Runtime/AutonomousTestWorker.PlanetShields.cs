@@ -119,6 +119,14 @@ public sealed partial class AutonomousTestWorker
 
     private const int MinimumShieldDeposit = 50;
 
+    /// <summary>
+    /// Why a landing showed a planet cannot be a depot: no citadel, or not in the sector at all (corp-b's CEO tried to land on
+    /// "Halcyon 03-1328-2", absent from its home's landing list, about 80 times on 2026-12-21). Either is skipped for six hours.
+    /// </summary>
+    private static string? DepotUnusable(string failure) =>
+        failure.Contains("has no citadel", StringComparison.Ordinal) ? "has no citadel" :
+        failure.Contains("Planets listed:", StringComparison.Ordinal) ? "is not in the sector" : null;
+
     private void RememberShieldDepotStock(string planet, IReadOnlyList<string> lines)
     {
         if (ShieldDepotStockIn(lines) is not { } stock)
@@ -180,17 +188,17 @@ public sealed partial class AutonomousTestWorker
         {
             (lines, failure) = await MoveDepotShieldsAsync(planets, agentId, planet, toPlanet: true, amount, cancellationToken)
                 .ConfigureAwait(false);
-            if (failure.Contains("has no citadel", StringComparison.Ordinal))
+            if (DepotUnusable(failure) is { } reason)
             {
                 WriteShieldDepot(planet, depot => depot with { NoCitadelUntil = DateTimeOffset.UtcNow.AddHours(6) });
-                notes.Add($"{planet} has no citadel");
+                notes.Add($"{planet} {reason}");
                 continue;
             }
             storedOn = planet;
             stored = amount;
             break;
         }
-        if (storedOn is null && notes.Count > 0 && notes.Count == plan.Count)
+        if (storedOn is null && notes.Count > 0 && notes.Count == plan.Take(3).Count())
         {
             // No home planet has a shield generator yet: wait as the treasury does rather than land again every interval.
             _nextShieldStockAt = DateTimeOffset.UtcNow.AddHours(3);
@@ -304,10 +312,10 @@ public sealed partial class AutonomousTestWorker
         {
             (lines, failure) = await MoveDepotShieldsAsync(planets, agentId, planet, toPlanet: false, planetaryShields, cancellationToken)
                 .ConfigureAwait(false);
-            if (failure.Contains("has no citadel", StringComparison.Ordinal))
+            if (DepotUnusable(failure) is { } reason)
             {
                 WriteShieldDepot(planet, depot => depot with { NoCitadelUntil = DateTimeOffset.UtcNow.AddHours(6) });
-                notes.Add($"{planet} has no citadel");
+                notes.Add($"{planet} {reason}");
                 continue;
             }
             source = planet;
