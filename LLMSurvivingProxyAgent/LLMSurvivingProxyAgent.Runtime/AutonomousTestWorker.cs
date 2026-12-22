@@ -22477,6 +22477,14 @@ public sealed partial class AutonomousTestWorker(
         {
             return silenceResult;
         }
+        // Colonists aboard go to the farms before any other routine: corp-b's CEO came home from Terra with 61 groups and the farm
+        // survey, planet trade and a 15-minute Mass Upgrade ran first while the colonists sat in the holds (2026-12-22 19:30).
+        if (_planetFarm.ColonistsAboard > 0 && RoleAllows(CorpTask.Colonize) &&
+            await Ledger("RunPlanetRoutine", () => TryRunPlanetRoutineAsync(currentAgentId, sessionState, situation, currentSector,
+                starDockSector, movementEnabled, cancellationToken)).ConfigureAwait(false) is { } deliverResult)
+        {
+            return deliverResult;
+        }
         foreach (OrderedRule ordered in OrderedCascade())
         {
             if (ordered.Held)
