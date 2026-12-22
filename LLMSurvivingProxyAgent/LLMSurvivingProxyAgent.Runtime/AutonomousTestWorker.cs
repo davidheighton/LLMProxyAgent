@@ -22639,8 +22639,10 @@ public sealed partial class AutonomousTestWorker(
                     destination.Sector,
                     GetRouteAvoidSectors(sessionState),
                     cancellationToken).ConfigureAwait(false);
+                bool throughHostiles = false;
                 if (route.Count < 2)
                 {
+                    throughHostiles = true;
                     // The same fallback the trip was planned with: through fighter-held sectors, avoiding only the server's list and
                     // recent combat. Without it corp-a's CEO started a trip home from StarDock every 10 minutes and stopped it at once,
                     // "no known route remains from sector 6423", for over an hour (2026-12-22 19:51-20:42).
@@ -22658,7 +22660,13 @@ public sealed partial class AutonomousTestWorker(
                 }
                 else if ((sessionState.HostileSectors.Contains(hop) || _team.AvoidSectors.Contains(hop) ||
                           await gameWorldProvider.IsSectorHazardousAsync(hop, cancellationToken).ConfigureAwait(false)) &&
-                         !IsYardTarget(hop) && !IsDeadEndExit(hop))
+                         !IsYardTarget(hop) && !IsDeadEndExit(hop) &&
+                         // A route that only exists through fighter-held sectors goes through them in a well-armed ship: corp-a's
+                         // CEO, 65,000 fighters, stopped at "next hop 16991 has recorded hostile fighters" and jumped back to
+                         // StarDock for an hour (2026-12-22 21:27-21:37). Encounters are paid, fought or retreated from.
+                         // A hazard known only from the map (not avoided by the route) does not stop a heavily armed ship either.
+                         !(throughHostiles && (situation.Snapshot?.Ship?.Fighters ?? 0) >= 5_000) &&
+                         !((situation.Snapshot?.Ship?.Fighters ?? 0) >= 20_000 && !ActiveCombatSectors(DateTimeOffset.UtcNow).Contains(hop)))
                 {
                     travelStopReason = $"next hop {hop} has recorded hostile fighters or mines";
                 }
