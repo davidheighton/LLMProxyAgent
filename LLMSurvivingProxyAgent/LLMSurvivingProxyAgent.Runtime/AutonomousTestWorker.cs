@@ -14892,7 +14892,8 @@ public sealed partial class AutonomousTestWorker(
         {
             _nextSwapBankAt = DateTimeOffset.UtcNow.AddMinutes(15);
             string banked = await BankSwapCreditsAsync(currentAgentId, planets, snapshot, cancellationToken).ConfigureAwait(false);
-            return RecordPlanetStep(currentAgentId, situation, "Earner credits banked", "DepositTreasury", banked);
+            return RecordPlanetStep(currentAgentId, situation,
+                banked.StartsWith("Banked ", StringComparison.Ordinal) ? "Earner credits banked" : "Earner credits not banked", "DepositTreasury", banked);
         }
         if (await TryMenuSurveyAsync(currentAgentId, situation, planets, sector, home, cancellationToken).ConfigureAwait(false) is { } surveyed)
         {
@@ -15671,6 +15672,12 @@ public sealed partial class AutonomousTestWorker(
         {
             return "No earner credits to bank.";
         }
+        // The same wait as the treasury deposit: corp-b's CEO landed every 15 minutes on planets without a citadel and recorded
+        // "Earner credits banked" each time (2026-12-22 17:04).
+        if (DateTimeOffset.UtcNow < _noCitadelUntil)
+        {
+            return "Not banked: no home planet has a citadel yet.";
+        }
         bool landed = false;
         try
         {
@@ -15681,6 +15688,11 @@ public sealed partial class AutonomousTestWorker(
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            if (exception.Message.Contains("has no citadel", StringComparison.Ordinal))
+            {
+                _noCitadelUntil = DateTimeOffset.UtcNow.AddHours(3);
+                _nextTreasuryDepositAt = _noCitadelUntil;
+            }
             return $"Banking failed: {exception.Message}";
         }
         finally
