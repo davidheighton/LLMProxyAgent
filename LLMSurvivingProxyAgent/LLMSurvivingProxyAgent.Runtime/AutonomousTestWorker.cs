@@ -14403,7 +14403,7 @@ public sealed partial class AutonomousTestWorker(
             _strikeStage != "None" ||
             _fleetJob is not null ||
             snapshot.FuelOre is not { } aboard ||
-            aboard >= Math.Min(SwapMinimumFuel, snapshot.HoldsTotal ?? SwapMinimumFuel) || // holds full of fuel are all a small hull can carry (05, 120 holds, held forever wanting 190)
+            aboard >= KeptFuelTarget(snapshot) || // holds full of fuel are all a small hull can carry (05, 120 holds, held forever wanting 190)
             // The 3-minute pause stops a trip home being re-planned each cycle; it must not stop the top-up once the ship is home
             // (observed 2026-12-07 10:29-11:06: the CEO left StarDock to fuel up, arrived home inside the pause, and was sent
             // back to StarDock by the next rule, 11 hops on foot each way, a dozen times).
@@ -14412,9 +14412,22 @@ public sealed partial class AutonomousTestWorker(
             return null;
         }
         _nextKeepFuelAt = DateTimeOffset.UtcNow.AddMinutes(3);
-        statusStore?.SetActivity(currentAgentId, $"Keeping Fuel Ore aboard for the TransWarp: {aboard} of {SwapMinimumFuel}", situation);
-        return await EnsureTransWarpFuelAsync(currentAgentId, sessionState, situation, planets, snapshot, sector, Math.Min(SwapMinimumFuel, snapshot.HoldsTotal ?? SwapMinimumFuel),
+        statusStore?.SetActivity(currentAgentId, $"Keeping Fuel Ore aboard for the TransWarp: {aboard} of {KeptFuelTarget(snapshot)}", situation);
+        return await EnsureTransWarpFuelAsync(currentAgentId, sessionState, situation, planets, snapshot, sector, KeptFuelTarget(snapshot),
             "fuel kept aboard for the TransWarp", cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>One unaccompanied jump home from Terra: a colonist carrier needs its holds for colonists.</summary>
+    private const int ColonistCarrierFuel = 100;
+
+    /// <summary>
+    /// The Fuel Ore kept aboard between jobs: two towed jumps, or one jump for a colonist carrier (corp-b's CEO carried 155 Fuel Ore
+    /// and 20 groups of colonists in 175 holds, 2026-12-22 22:03).
+    /// </summary>
+    private int KeptFuelTarget(GameSnapshot snapshot)
+    {
+        int target = Math.Min(SwapMinimumFuel, snapshot.HoldsTotal ?? SwapMinimumFuel);
+        return RoleAllows(CorpTask.Colonize) && CorpHasFarms ? Math.Min(target, ColonistCarrierFuel) : target;
     }
 
 
