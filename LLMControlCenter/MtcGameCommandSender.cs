@@ -3321,6 +3321,21 @@ internal sealed class MtcGameCommandSender(
     private static readonly Regex CoursePathLine =
         new(@"^\s*\(?\d+\)?(?:\s*>\s*\(?\d+\)?)+$", RegexOptions.Compiled);
 
+    private static readonly Regex FighterReportLine = new(
+        @"^\s*(?:Received from|>|Deployed Fighters Report|Fighters? \w+ in sector)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// True when the game printed something of its own between the answer and the prompt: neither another copy of the
+    /// answered prompt (its echo included) nor a fighter report.
+    /// </summary>
+    private bool GameRepliedBetween(string answered, DateTimeOffset answeredAt, DateTimeOffset promptAt) =>
+        (getRecentServerLines?.Invoke() ?? []).Any(line =>
+            line.Timestamp > answeredAt && line.Timestamp < promptAt &&
+            line.Text.Trim() is { Length: > 0 } text &&
+            !text.StartsWith(answered, StringComparison.OrdinalIgnoreCase) &&
+            !answered.StartsWith(text, StringComparison.OrdinalIgnoreCase) &&
+            !FighterReportLine.IsMatch(text));
+
     /// <summary>
     /// The same prompt printed again after a broadcast (a corp fighter report reprints "&lt;StarDock&gt; Where to?" or
     /// "Planet command" every half second when rival ships stream past the corp's toll fighters), or a fragment of it.
@@ -3406,7 +3421,11 @@ internal sealed class MtcGameCommandSender(
                 // Either way round: the bank menu alternated "(?) ?" and "(?)" copies (corp-b 03, 2026-12-21 21:04).
                 (prompt.Text.Trim().StartsWith(lastAnsweredText, StringComparison.OrdinalIgnoreCase) ||
                  lastAnsweredText.StartsWith(prompt.Text.Trim(), StringComparison.OrdinalIgnoreCase)) &&
-                prompt.Timestamp - lastAnsweredAt < TimeSpan.FromMilliseconds(120))
+                prompt.Timestamp - lastAnsweredAt < TimeSpan.FromMilliseconds(120) &&
+                // ...unless the game's reply came first: on the LAN it answers in under 120 ms ("This Citadel does not have a
+                // Planetary Shielding System." then the menu 78 ms after G, corp-a's CEO 2026-12-22 06:26; the menu was
+                // skipped and the dialog sat 90 s). Fighter reports are not a reply: they were what reprinted the bank menu.
+                !GameRepliedBetween(lastAnsweredText, lastAnsweredAt, prompt.Timestamp))
             {
                 // The same prompt observed again within a few milliseconds of answering it: the game cannot have replied
                 // yet. The bank menu arrived five times in 3 ms; D went to the first and Q to the rest, which landed in the
@@ -6264,6 +6283,11 @@ internal sealed class MtcGameCommandSender(
         if (noCitadel)
         {
             throw new InvalidOperationException("This planet has no citadel, so it has no shield generator.");
+        }
+        // A citadel below the shield level says so at G (corp-a's level 3 citadel, 2026-12-22).
+        if (lines.Any(line => line.Contains("does not have a Planetary Shielding System", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException("This citadel has no shield generator yet (no Planetary Shielding System).");
         }
         return lines;
     }

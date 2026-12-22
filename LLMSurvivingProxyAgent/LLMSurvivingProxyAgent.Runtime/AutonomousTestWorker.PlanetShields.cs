@@ -121,10 +121,12 @@ public sealed partial class AutonomousTestWorker
 
     /// <summary>
     /// Why a landing showed a planet cannot be a depot: no citadel, or not in the sector at all (corp-b's CEO tried to land on
-    /// "Halcyon 03-1328-2", absent from its home's landing list, about 80 times on 2026-12-21). Either is skipped for six hours.
+    /// "Halcyon 03-1328-2", absent from its home's landing list, about 80 times on 2026-12-21), or a citadel too low for a
+    /// Planetary Shielding System (corp-a's level 3, 2026-12-22). Each is skipped for six hours.
     /// </summary>
     private static string? DepotUnusable(string failure) =>
         failure.Contains("has no citadel", StringComparison.Ordinal) ? "has no citadel" :
+        failure.Contains("no Planetary Shielding System", StringComparison.Ordinal) ? "has a citadel without a shield generator" :
         failure.Contains("Planets listed:", StringComparison.Ordinal) ? "is not in the sector" : null;
 
     private void RememberShieldDepotStock(string planet, IReadOnlyList<string> lines)
