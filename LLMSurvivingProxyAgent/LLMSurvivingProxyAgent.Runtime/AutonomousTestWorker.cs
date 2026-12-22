@@ -21037,6 +21037,7 @@ public sealed partial class AutonomousTestWorker(
                 sessionState.LastFedSpaceCimRefreshAttemptAt = refreshNow;
                 try
                 {
+                    _cycleStage = "refreshing the port list (CIM)";
                     await cimRefresher.RefreshCimAsync(currentAgentId, cancellationToken)
                         .ConfigureAwait(false);
                 }
@@ -21102,6 +21103,7 @@ public sealed partial class AutonomousTestWorker(
             sessionState.LastWorldTradeAttemptSector = null;
         }
         DateTimeOffset objectiveAskedAt = DateTimeOffset.UtcNow;
+        _cycleStage = "choosing an objective";
         var activeObjective =
             actionObjectiveProvider is not null &&
             situation.Synchronization == GameSynchronizationState.Healthy &&
@@ -21824,6 +21826,7 @@ public sealed partial class AutonomousTestWorker(
                     {
                         WriteRefreshMarker("cim-refreshed-" + currentAgentId);
                     }
+                    _cycleStage = "refreshing the port list (CIM)";
                     await cimRefresher.RefreshCimAsync(currentAgentId, cancellationToken)
                         .ConfigureAwait(false);
                     sessionState.LastPortCimRefreshAttemptAt = null;
@@ -21924,6 +21927,7 @@ public sealed partial class AutonomousTestWorker(
                 0L,
                 scannerFundingTargetCredits.Value - scannerFundingCredits);
         }
+        _cycleStage = "reading knowledge";
 
         var relevantKnowledge = actionKnowledgeProvider is not null
             ? await actionKnowledgeProvider.GetRelevantKnowledgeAsync(
@@ -22061,9 +22065,13 @@ public sealed partial class AutonomousTestWorker(
             }
         }
 
+        _cycleStage = "posting the ship report";
         await PostShipReportAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false);
+        _cycleStage = "running CEO coordination";
         await RunCeoCoordinationAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+        _cycleStage = "running the strategist";
         await RunStrategistAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false);
+        _cycleStage = "before the routines";
         ReportRuleLedger(currentAgentId);
         await ReportRuleProposalsAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
         await PostGridSightingsAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false);
