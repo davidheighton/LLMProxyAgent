@@ -5901,6 +5901,7 @@ internal sealed class MtcGameCommandSender(
         await EnsureAtCommandPromptForAsync("Landing on a planet", cancellationToken).ConfigureAwait(false);
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
         string landingListSeen = string.Empty;
+        bool notListed = false;
         PlanetDialogResult result;
         try
         {
@@ -5921,16 +5922,23 @@ internal sealed class MtcGameCommandSender(
                             .Where(text => text.StartsWith('<')).Select(text => text.Length > 40 ? text[..40] : text).Take(40));
                         TWXProxy.Core.GlobalModules.DebugLog(
                             $"[Planet] {planetName} is not in the landing list: {string.Join(" / ", listed.Select(line => line.Text.Trim()).Where(text => text.Length > 0).TakeLast(12))}\n");
-                        return null;
+                        // Abort now: an unanswered list waited out the 90 s timeout, and the Command prompt after the timeout's
+                        // Q did not end the dialog either, 183 s in all (corp-a's CEO, 2026-12-22 12:06-12:09).
+                        notListed = true;
+                        return "Q";
                     },
-                    AppendEnter: true)
+                    AppendEnter: true, MaxUses: 1)
             ],
-            prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
+            prompt => PlanetCommandPrompt.IsMatch(prompt.Text) || (notListed && IsCommandPromptText(prompt)),
             cancellationToken).ConfigureAwait(false);
         }
         catch (InvalidDataException failed) when (landingListSeen.Length > 0)
         {
             throw new InvalidDataException($"{failed.Message} Planets listed: {landingListSeen}", failed);
+        }
+        if (notListed)
+        {
+            throw new InvalidDataException($"{planetName} is not in the landing list. Planets listed: {landingListSeen}");
         }
         return ParsePlanetReport(result.Lines)
             ?? throw new InvalidDataException($"Landed on {planetName}, but its planet display could not be read.");
