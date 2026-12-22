@@ -226,8 +226,8 @@ namespace TWXProxy.Core
             };
 
             _menuItems.Add(menuItem);
-            if (!_menus.ContainsKey(menuItem.Name))
-                _menus[menuItem.Name] = menuItem;
+            // The newest wins: with an earlier copy of the script still registered, OpenMenu found the old copy's menu.
+            _menus[menuItem.Name] = menuItem;
             return menuItem;
         }
 
@@ -240,8 +240,11 @@ namespace TWXProxy.Core
 
             if (_suspendedMenuStack is { Count: > 0 })
             {
+                // Only this script's own suspended menu: one left by an earlier copy of the script was restored instead,
+                // and World Trade then refused its GO for the rest of the session (corp-b 02 and 03, 2026-12-22).
                 int suspendedIndex = _suspendedMenuStack.FindIndex(m =>
-                    m.Name.Equals(menuName, StringComparison.OrdinalIgnoreCase));
+                    m.Name.Equals(menuName, StringComparison.OrdinalIgnoreCase) &&
+                    ReferenceEquals(m.Script, menu.Script));
                 if (suspendedIndex >= 0)
                 {
                     _menuStack.Clear();
@@ -256,6 +259,14 @@ namespace TWXProxy.Core
                 }
             }
 
+            if (_menuStack.Count > 0 &&
+                _menuStack.Peek().Name.Equals(menuName, StringComparison.OrdinalIgnoreCase) &&
+                !ReferenceEquals(_menuStack.Peek().Script, menu.Script))
+            {
+                // Another script's menu of the same name (a stopped copy of this script): replace it.
+                GlobalModules.DebugLog($"[Menu] OpenMenu('{menuName}') replaced a menu of the same name left by another script\n");
+                _menuStack.Pop();
+            }
             if (_menuStack.Count > 0 &&
                 _menuStack.Peek().Name.Equals(menuName, StringComparison.OrdinalIgnoreCase))
             {
@@ -294,7 +305,12 @@ namespace TWXProxy.Core
                 .Where(menu => ReferenceEquals(menu.Script, script))
                 .ToList();
 
-            if (removedMenuItems.Count == 0)
+            // Also when only the open-menu stack still holds the script: a stopped World Trade left its WORLDTRADE menu on the
+            // stack, and every later World Trade found another script's menu on top and refused GO (corp-b 02 and 03,
+            // 2026-12-22, hundreds of failed starts).
+            if (removedMenuItems.Count == 0 &&
+                !_menuStack.Any(menu => ReferenceEquals(menu.Script, script)) &&
+                !(_suspendedMenuStack?.Any(menu => ReferenceEquals(menu.Script, script)) ?? false))
             {
                 if (ReferenceEquals(_inputScript, script))
                 {
