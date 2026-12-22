@@ -19774,8 +19774,14 @@ public sealed partial class AutonomousTestWorker(
             // 2026-11-28 11:24-11:27: an earner holding for its swap asked for a strategic review every minute).
             // A planet trade step repeats the same action by design: its review sent the CEO off to a port (01, 2026-12-08 20:34,
             // "CEO planet trade" then a recovery review and "Travel routine started" to port 14175), ending the run at once.
+            // A move held for the status refresh just sent is about to be made: a review now delays it past the snapshot age
+            // and the move is refreshed again, every cycle (corp-b's CEO, 2026-12-22 07:30-07:43: "Traveling to Terra", status
+            // refresh, recovery review, 100 s stall, the same again for 15 minutes without a single move).
+            bool moveAwaitsRefresh = sessionState.PendingMoveDecision is not null &&
+                sessionState.PendingShipStatusRefreshSentAt is { } refreshAskedAt &&
+                DateTimeOffset.UtcNow - refreshAskedAt < TimeSpan.FromMinutes(2);
             if (watchdogObservation.RecoveryReason is { } recoveryReason && _swapRequest is null && _escortRequest is null &&
-                _planetTradeStage == PlanetTradeStage.None)
+                _planetTradeStage == PlanetTradeStage.None && !moveAwaitsRefresh)
             {
                 // A corp role holding on duty looks unchanged by design; its routines, not a learning review, decide its work.
                 if (!PilotIdleForCorpRole(_myRole))
