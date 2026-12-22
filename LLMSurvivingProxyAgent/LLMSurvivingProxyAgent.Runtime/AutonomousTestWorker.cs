@@ -18329,7 +18329,14 @@ public sealed partial class AutonomousTestWorker(
             (snapshot.Alignment is < CommissionMinimumAlignment || snapshot.Experience is < EnterpriseMinimumExperience) &&
             // Shields can be momentarily unknown in the snapshot; unknown is not "unarmed" (observed: a 258k top-up).
             snapshot.Ship?.Fighters is >= 1_000 && snapshot.Shields is not < 500;
+        // A ship already near its hull's maximum makes no trip for the last few: corp-a's CEO, 64,994 of 65,000 fighters and 15M
+        // aboard, flew to StarDock to "re-arm" every half hour (2026-12-22 22:31, 22:58, 23:39).
+        bool nearlyFull = snapshot.Ship?.ShipType is { } armedHull &&
+            CorpFleetPlanner.SpecFor(armedHull, _team.ShipSpecs) is { MaxFighters: > 0 } armedSpec &&
+            snapshot.Ship?.Fighters >= armedSpec.MaxFighters * 9 / 10 &&
+            (armedSpec.MaxShields <= 0 || snapshot.Shields >= armedSpec.MaxShields * 9 / 10);
         bool topUp = credits >= OutfitRichCredits && DateTimeOffset.UtcNow >= _outfitFullUntil && !rescuePending && !alignmentFirst &&
+            !nearlyFull &&
             !savingForEnterprise &&
             // The CEO's hull order is bought first (observed 2026-11-27 08:24: a 642k top-up of the old ship spent the
             // money drawn for the ordered Nova).
