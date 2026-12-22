@@ -20340,6 +20340,9 @@ public sealed partial class AutonomousTestWorker(
                     if ((string.Equals(_myRole, RoleEarner, StringComparison.OrdinalIgnoreCase) || IdleDefenderMayTrade) &&
                         worldTradeCredits is { } carried &&
                         DateTimeOffset.UtcNow - _lastTreasuryDepositAt >= MinimumDepositSpacing &&
+                        // Only when the deposit can run: with no citadel at home the deposit refuses, and corp-b 03 stopped World
+                        // Trade every 15 minutes with 185M aboard only to fly to StarDock and start it again (2026-12-22 11:23, 11:38).
+                        CorpHasFarms && DateTimeOffset.UtcNow >= _noCitadelUntil &&
                         TreasuryDepositDue(carried, TreasuryDepositLine(_myRole, SpareSwapUsable(situation.Snapshot?.Ship?.ShipType)).Above,
                             DateTimeOffset.UtcNow >= _nextTreasuryDepositAt))
                     {

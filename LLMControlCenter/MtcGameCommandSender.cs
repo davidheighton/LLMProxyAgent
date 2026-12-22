@@ -3745,7 +3745,7 @@ internal sealed class MtcGameCommandSender(
 
     private static readonly Regex LandingListRow = new(
         @"^\s*<\s*\d+\s*>\s+(?<name>.+?)\s{2,}(?:Level\s+(?<level>\d+)|None)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex CommandPromptSector = new(@"Command \[TL=[^\]]*\]:\[(?<sector>\d+)\]", RegexOptions.Compiled);
+    private static readonly Regex LandedPlanetSector = new(@"^\s*Planet #\d+ in sector (?<sector>\d+)", RegexOptions.Compiled);
 
     /// <summary>
     /// Reads the latest landing list ("Registry# and Planet Name ... Citadel RLvl") printed at a Command prompt in
@@ -3762,20 +3762,19 @@ internal sealed class MtcGameCommandSender(
             {
                 continue;
             }
-            // The list follows "L" at a Command prompt that names the sector; a list from elsewhere is not this sector's.
-            int? listedIn = null;
-            for (int back = index - 1; back >= 0 && back >= index - 6; back--)
+            // The landing that follows names the sector ("Planet #99 in sector 25959: Farm 1"); a list from another sector is
+            // not this one's. The Command prompt before the list is a prompt, not a server line, so it cannot tell.
+            for (int next = index + 1; next < lines.Length && next <= index + 80; next++)
             {
-                Match prompt = CommandPromptSector.Match(lines[back].Text);
-                if (prompt.Success)
+                Match landed = LandedPlanetSector.Match(lines[next].Text);
+                if (landed.Success)
                 {
-                    listedIn = int.Parse(prompt.Groups["sector"].Value, CultureInfo.InvariantCulture);
+                    if (int.Parse(landed.Groups["sector"].Value, CultureInfo.InvariantCulture) != sector)
+                    {
+                        return [];
+                    }
                     break;
                 }
-            }
-            if (listedIn != sector)
-            {
-                return [];
             }
             var citadels = new List<(string Name, int Level)>();
             for (int next = index + 1; next < lines.Length && next <= index + 60; next++)
