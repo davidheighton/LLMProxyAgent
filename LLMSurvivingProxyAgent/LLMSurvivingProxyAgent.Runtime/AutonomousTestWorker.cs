@@ -7427,7 +7427,9 @@ public sealed partial class AutonomousTestWorker(
                 cancellationToken).ConfigureAwait(false);
         }
         await PostTeamAsync(currentAgentId, "treasury", detail.Length <= 400 ? detail : detail[..400], cancellationToken).ConfigureAwait(false);
-        return RecordPlanetStep(currentAgentId, situation, "Banked spare credits in the citadel", "Treasury",
+        // Only a deposit that went through is "banked": corp-b's failed visits to a citadel-less Farm 4 read as banked (2026-12-22).
+        bool deposited = detail.StartsWith("Left ", StringComparison.Ordinal);
+        return RecordPlanetStep(currentAgentId, situation, deposited ? "Banked spare credits in the citadel" : "Treasury deposit not made", "Treasury",
             detail.Length <= 300 ? detail : detail[..300]);
     }
 

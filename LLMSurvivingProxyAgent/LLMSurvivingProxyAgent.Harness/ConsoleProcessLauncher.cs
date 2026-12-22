@@ -10,8 +10,10 @@ namespace LLMSurvivingProxyAgent.Harness;
 /// </summary>
 public sealed class ConsoleProcessLauncher : IEpisodeProcessLauncher
 {
-    /// <summary>How long the console has to start a docked member before the launch is reported failed.</summary>
-    public static readonly TimeSpan StartTimeout = TimeSpan.FromMinutes(2);
+    /// <summary>How long the console has to start a docked member before the launch is reported failed. It starts members one
+    /// after another, about 45 s each: corp-a's third member reported in at 2 min 13 s (2026-12-22 12:33), after the harness had
+    /// given up on all three and exited, leaving them playing unsupervised.</summary>
+    public static readonly TimeSpan StartTimeout = TimeSpan.FromMinutes(6);
 
     public async Task<EpisodeProcessOutcome> RunAsync(EpisodeLaunch launch, TimeSpan timeout, CancellationToken cancellationToken)
     {
