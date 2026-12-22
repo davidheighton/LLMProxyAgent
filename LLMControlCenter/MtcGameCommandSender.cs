@@ -4650,6 +4650,77 @@ internal sealed class MtcGameCommandSender(
         return lines;
     }
 
+    private static readonly Regex SilenceSettingLine =
+        new(@"Silence ALL messages\s*-\s*(?<state>Yes|No)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Sets Computer, Personal Settings, (7) Silence ALL messages (user, 2026-12-22: C N 7 toggles it; useful during a
+    /// fighter-report flood, not for long, since it hides every message). The menu shows the current state; 7 is pressed only
+    /// when it differs. Returns the state the menu showed last, or null when it never showed.
+    /// </summary>
+    public async Task<bool?> SetMessageSilenceAsync(
+        string agentId,
+        bool silenced,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        EnsureAtCommandPromptFor(silenced ? "Silencing messages" : "Restoring messages");
+        bool settingsOpened = false;
+        bool toggled = false;
+        bool done = false;
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        bool? ShownState()
+        {
+            MtcServerPrompt? shown = (getRecentServerLines?.Invoke() ?? [])
+                .Where(line => line.Timestamp >= startedAt)
+                .LastOrDefault(line => SilenceSettingLine.IsMatch(line.Text));
+            return shown is null
+                ? null
+                : SilenceSettingLine.Match(shown.Text).Groups["state"].Value.Equals("Yes", StringComparison.OrdinalIgnoreCase);
+        }
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            silenced ? "Silence messages" : "Restore messages",
+            "C",
+            false,
+            [
+                new(new Regex(@"Computer command", RegexOptions.IgnoreCase), (_, use) =>
+                {
+                    if (settingsOpened)
+                    {
+                        // Leave once: a repeated prompt must not send a second Q to the main Command prompt (Quit).
+                        return use <= 1 ? "Q" : PlanetDialogSkip;
+                    }
+                    settingsOpened = true;
+                    return "N";
+                }, MaxUses: 3),
+                new(new Regex(@"Settings command", RegexOptions.IgnoreCase), (_, _) =>
+                {
+                    if (!toggled && !done && ShownState() is { } state && state != silenced)
+                    {
+                        toggled = true;
+                        return "7";
+                    }
+                    done = true;
+                    return "Q";
+                }, MaxUses: 4, SettleFirst: true),
+                new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 3)
+            ],
+            IsMainCommandPromptText,
+            cancellationToken).ConfigureAwait(false);
+        string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+        bool? finalState = lines.Where(line => SilenceSettingLine.IsMatch(line))
+            .Select(line => (bool?)SilenceSettingLine.Match(line).Groups["state"].Value.Equals("Yes", StringComparison.OrdinalIgnoreCase))
+            .LastOrDefault();
+        // A toggle the game did not redisplay is taken as made.
+        if (toggled && finalState == !silenced)
+        {
+            finalState = silenced;
+        }
+        TWXProxy.Core.GlobalModules.DebugLog(
+            $"[Settings] silence {(silenced ? "on" : "off")}: toggled={toggled}, shown={finalState?.ToString() ?? "unknown"} / {string.Join(" / ", lines.TakeLast(6))}\n");
+        return finalState;
+    }
+
     public async Task SendSubspaceMessageAsync(
         string agentId,
         string message,

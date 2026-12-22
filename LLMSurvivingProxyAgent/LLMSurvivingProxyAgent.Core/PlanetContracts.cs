@@ -355,6 +355,15 @@ public interface IAutonomousPlanetOperations
         int channel,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// At a Command prompt: sets Computer, Personal Settings, Silence ALL messages (C N 7) on or off. Returns the state the
+    /// menu last showed, or null when unknown. Not every operations host can: the default does nothing.
+    /// </summary>
+    Task<bool?> SetMessageSilenceAsync(
+        string agentId,
+        bool silenced,
+        CancellationToken cancellationToken = default) => Task.FromResult<bool?>(null);
+
     /// <summary>At a Command prompt: sends one line on the current sub-space radio channel (').</summary>
     Task SendSubspaceMessageAsync(
         string agentId,

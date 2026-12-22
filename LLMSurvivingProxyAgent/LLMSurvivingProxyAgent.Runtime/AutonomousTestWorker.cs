@@ -22402,6 +22402,11 @@ public sealed partial class AutonomousTestWorker(
             ["CapturePlanetMenus"] = async () =>
                 await TryCapturePlanetMenusAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken).ConfigureAwait(false),
         };
+        // Before any routine: a fighter-report flood stalls every dialog, so silence it first (AutonomousTestWorker.MessageSilence.cs).
+        if (await TryManageMessageSilenceAsync(currentAgentId, sessionState, situation, cancellationToken).ConfigureAwait(false) is { } silenceResult)
+        {
+            return silenceResult;
+        }
         foreach (OrderedRule ordered in OrderedCascade())
         {
             if (ordered.Held)

@@ -2716,6 +2716,36 @@ public sealed class AutonomousTestWorkerTests
     }
 
     [Fact]
+    public void AFighterReportFloodIsToldFromOrdinaryTraffic()
+    {
+        DateTimeOffset start = DateTimeOffset.UtcNow.AddSeconds(-60);
+        ObservedGameText Line(int second, string text) => new(start.AddSeconds(second), text);
+        // Corp-b's CEO, 2026-12-22 07:40: toll and arrival reports several a second, the Command prompt between them.
+        var flood = Enumerable.Range(0, 20).SelectMany(i => new[]
+        {
+            Line(i * 2, $"Deployed Fighters Report Sector {7000 + i}: VorixEonVark's Nova StarShip entered sector."),
+            Line(i * 2 + 1, $"VorixEonVark paid the toll of 5 credits to your fighters in sector {7000 + i}")
+        }).TakeLast(32).ToArray();
+        Assert.True(AutonomousTestWorker.IsMessageFlood(flood));
+
+        // A handful of reports among a sector display is not a flood.
+        ObservedGameText[] quiet =
+        [
+            Line(0, "Sector  : 22872 in uncharted space."),
+            Line(1, "Deployed Fighters Report Sector 7759: XenonVark's Nova StarShip entered sector."),
+            Line(2, "Warps to Sector(s) :  8585 - 12013"),
+            Line(3, "XenonVark paid the toll of 5 credits to your fighters in sector 12901")
+        ];
+        Assert.False(AutonomousTestWorker.IsMessageFlood(quiet));
+
+        // Sixteen reports spread over five minutes are not a flood either.
+        var slow = Enumerable.Range(0, 16)
+            .Select(i => new ObservedGameText(start.AddSeconds(i * 20), $"XenonVark paid the toll of 5 credits to your fighters in sector {i}"))
+            .ToArray();
+        Assert.False(AutonomousTestWorker.IsMessageFlood(slow));
+    }
+
+    [Fact]
     public void AShieldlessHullIsNotWorn()
     {
         Assert.False(AutonomousTestWorker.WornShip(32_000, 0, 0)); // Gold Hammer: the Marauder carries no shields
