@@ -22639,6 +22639,16 @@ public sealed partial class AutonomousTestWorker(
                     destination.Sector,
                     GetRouteAvoidSectors(sessionState),
                     cancellationToken).ConfigureAwait(false);
+                if (route.Count < 2)
+                {
+                    // The same fallback the trip was planned with: through fighter-held sectors, avoiding only the server's list and
+                    // recent combat. Without it corp-a's CEO started a trip home from StarDock every 10 minutes and stopped it at once,
+                    // "no known route remains from sector 6423", for over an hour (2026-12-22 19:51-20:42).
+                    var hardAvoids = new HashSet<int>(_serverAvoidedSectors.Keys);
+                    hardAvoids.UnionWith(ActiveCombatSectors(DateTimeOffset.UtcNow));
+                    route = await gameWorldProvider.GetRouteThroughHostilesAsync(
+                        travelOrigin, destination.Sector, hardAvoids, cancellationToken).ConfigureAwait(false);
+                }
                 int? nextHop = route.Count > 1 ? route[1]
                     : _deadEndExit is { } deadEnd && deadEnd.From == travelOrigin && IsDeadEndExit(deadEnd.Exit) ? deadEnd.Exit
                     : null;
