@@ -19732,6 +19732,7 @@ public sealed partial class AutonomousTestWorker(
     {
         using var finished = new CancellationTokenSource();
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        _cycleStage = "before the routines";
         _ = Task.Delay(TimeSpan.FromSeconds(100), finished.Token).ContinueWith(task =>
         {
             if (task.IsCanceled)
@@ -19742,7 +19743,7 @@ public sealed partial class AutonomousTestWorker(
                 ? string.Join(" / ", screenLines.ReadRecentServerLines(currentAgentId).TakeLast(5).Select(line => line.Text.Trim()))
                 : string.Empty;
             logger.LogWarning("Decision cycle for agent {AgentId} is stuck; the screen shows: {Screen}", currentAgentId, screen);
-            statusStore?.SetActivity(currentAgentId, $"Decision cycle stuck 100s; screen: {(screen.Length > 300 ? screen[^300..] : screen)}");
+            statusStore?.SetActivity(currentAgentId, $"Decision cycle stuck 100s {_cycleStage}; screen: {(screen.Length > 300 ? screen[^300..] : screen)}");
             logger.LogWarning(
                 "Decision cycle for agent {AgentId} has run {Seconds:0}s: inventory {Inventory}, errand {Errand}, strike {Strike}, fleet job {Job}, travelling {Travelling}, world trade {WorldTrade}.",
                 currentAgentId, (DateTimeOffset.UtcNow - startedAt).TotalSeconds, _inventoryStage, _errandStage, _strikeStage,
@@ -22463,7 +22464,9 @@ public sealed partial class AutonomousTestWorker(
                 await TryCapturePlanetMenusAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken).ConfigureAwait(false),
         };
         currentAgentIdForCitadels = currentAgentId;
+        _cycleStage = "reading home citadels";
         RememberHomeCitadels(currentSector);
+        _cycleStage = "managing message silence";
         // Before any routine: a fighter-report flood stalls every dialog, so silence it first (AutonomousTestWorker.MessageSilence.cs).
         if (await TryManageMessageSilenceAsync(currentAgentId, sessionState, situation, cancellationToken).ConfigureAwait(false) is { } silenceResult)
         {
@@ -22868,6 +22871,7 @@ public sealed partial class AutonomousTestWorker(
         };
         AutonomousTestActionDecision decision;
         TrajectoryDecisionSource decisionSource = TrajectoryDecisionSource.Policy;
+        _cycleStage = "choosing an action after the routines";
         PendingMoveDecision? pendingMove = sessionState.PendingMoveDecision;
         sessionState.PendingMoveDecision = null;
         if (pendingMove is not null &&
