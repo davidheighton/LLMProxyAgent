@@ -622,6 +622,15 @@ public sealed partial class AutonomousTestWorker
                             $"{situation.Snapshot.SynchronizedCredits:N0} aboard: " +
                             string.Join(" | ", drawn.Where(line => line.Contains("Treasury has", StringComparison.OrdinalIgnoreCase)).TakeLast(1));
             }
+            catch (InvalidDataException exception) when (exception.Message.Contains("no citadel", StringComparison.OrdinalIgnoreCase))
+            {
+                // No treasury on that planet: corp-a's CEO landed on its citadel-less Farm 1 for funds every minute (2026-12-22
+                // 06:24-10:39). Wait as the treasury deposit does; the trade goes on with the ship's own credits meanwhile.
+                _nextTradeFundsAt = DateTimeOffset.UtcNow.AddHours(3);
+                _nextPlanetTradeAt = DateTimeOffset.UtcNow;
+                GateBlocked("RunPlanetTrade", "treasury planet has no citadel");
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
             catch (Exception exception) when (exception is InvalidOperationException or InvalidDataException or TimeoutException)
             {
                 // A fighter report scrambling the citadel dialog (01, 2026-12-11 14:51 and 21:24) cost a 10-minute wait before the next draw: retry in one.

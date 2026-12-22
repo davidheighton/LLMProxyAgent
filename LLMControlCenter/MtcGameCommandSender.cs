@@ -3432,7 +3432,11 @@ internal sealed class MtcGameCommandSender(
                 // deposit question and left it open for an hour (corp-b 02 and 03, 2026-12-21).
                 continue;
             }
-            if (!anyStepAnswered && IsMainCommandPromptText(prompt) && prompt.Timestamp - startedAt < TimeSpan.FromMilliseconds(120))
+            if (!anyStepAnswered && IsMainCommandPromptText(prompt) && prompt.Timestamp - startedAt < TimeSpan.FromMilliseconds(120) &&
+                // ...unless the game answered first: on the LAN a lift-off's Q gets "Blasting off from Farm 1" and the Command
+                // prompt within 64 ms, which was skipped, so every planet trade's leave waited out the 90 s timeout (both CEOs,
+                // 2026-12-22 10:25-10:39, "RunPlanetTrade took 93s" each cycle).
+                !GameRepliedBetween(prompt.Text.Trim(), startedAt, prompt.Timestamp))
             {
                 // Too soon to answer this dialog's keys (replies take ~150 ms): left over from the previous command.
                 continue;
