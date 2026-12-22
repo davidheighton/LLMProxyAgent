@@ -742,8 +742,8 @@ public sealed partial class AutonomousTestWorker(
                     try
                     {
                         // Q for menus that quit with it, then X: exiled.org's game menu lists "X - Exit" and ignored the Q
-                        // (corp-b's CEO sat at "Enter your choice:" 18+ minutes, 2026-12-21 22:51).
-                        await loginInputSender.SendLoginInputAsync(agentId, "QX"u8.ToArray(), stoppingToken).ConfigureAwait(false);
+                        // (corp-b's CEO sat at "Enter your choice:" 18+ minutes, 2026-12-21 22:51). The menu reads a line: without Enter the X sat echoed on it (2026-12-22 02:04).
+                        await loginInputSender.SendLoginInputAsync(agentId, "QX\r"u8.ToArray(), stoppingToken).ConfigureAwait(false);
                         statusStore?.SetActivity(agentId, "Quit the TWGS menu after a mangled login name; reconnecting cleanly");
                     }
                     catch (Exception exception) when (exception is not OperationCanceledException)
