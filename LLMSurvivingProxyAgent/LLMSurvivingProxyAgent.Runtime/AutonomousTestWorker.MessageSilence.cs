@@ -44,8 +44,10 @@ public sealed partial class AutonomousTestWorker
         GameSituationReport situation,
         CancellationToken cancellationToken)
     {
+        // Travel does not stop it: corp-b's CEO went silent at 08:42 on its way to Terra and, still travelling, was never
+        // restored (2026-12-22). The settings menu is opened from the Command prompt between hops, like any status request.
         if (!allowGameActions || gameScriptRunner is not IAutonomousPlanetOperations settings ||
-            sessionState.Travel is not null || sessionState.WorldTradeModeStarted ||
+            sessionState.WorldTradeModeStarted ||
             DateTimeOffset.UtcNow < _nextMessageSilenceAttemptAt || !IsCommandPromptEligible(situation))
         {
             return null;
