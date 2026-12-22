@@ -114,6 +114,12 @@ public interface IAutonomousPlanetOperations
     IReadOnlyList<string> GetPlanetsInCurrentSector(string agentId, int sector);
 
     /// <summary>
+    /// The planets with a citadel, highest level first, from the most recent landing list ("Land on which planet") shown in
+    /// <paramref name="sector"/>; empty when no such list was seen. Not every operations host can: the default knows none.
+    /// </summary>
+    IReadOnlyList<(string Name, int Level)> GetCitadelPlanetsFromLandingList(string agentId, int sector) => [];
+
+    /// <summary>
     /// At StarDock's Command prompt: applies for a Federal Commission at the FedPolice desk (accepting only a Y/N
     /// confirmation) and returns the server's reply lines.
     /// </summary>

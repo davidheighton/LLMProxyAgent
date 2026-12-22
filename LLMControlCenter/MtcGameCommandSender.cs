@@ -3743,6 +3743,59 @@ internal sealed class MtcGameCommandSender(
     private static readonly Regex SectorDisplayHeader = new(@"^\s*Sector\s*:\s*(?<sector>\d+)\b", RegexOptions.Compiled);
     private static readonly Regex SectorPlanetEntry = new(@"\((?<letter>[A-Z])\)\s+(?<name>.+?)\s*$", RegexOptions.Compiled);
 
+    private static readonly Regex LandingListRow = new(
+        @"^\s*<\s*\d+\s*>\s+(?<name>.+?)\s{2,}(?:Level\s+(?<level>\d+)|None)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex CommandPromptSector = new(@"Command \[TL=[^\]]*\]:\[(?<sector>\d+)\]", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Reads the latest landing list ("Registry# and Planet Name ... Citadel RLvl") printed at a Command prompt in
+    /// <paramref name="sector"/>: its rows with "Level N" in the Citadel column. Corp-a's treasury role went to a "Farm 1"
+    /// without a citadel while its level 3 citadel stood on "Meridian 03-1424-14" (2026-12-22).
+    /// </summary>
+    public IReadOnlyList<(string Name, int Level)> GetCitadelPlanetsFromLandingList(string agentId, int sector)
+    {
+        ValidateAgentId(agentId);
+        MtcServerPrompt[] lines = (getRecentServerLines?.Invoke() ?? []).ToArray();
+        for (int index = lines.Length - 1; index >= 0; index--)
+        {
+            if (!lines[index].Text.Contains("Registry# and Planet Name", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            // The list follows "L" at a Command prompt that names the sector; a list from elsewhere is not this sector's.
+            int? listedIn = null;
+            for (int back = index - 1; back >= 0 && back >= index - 6; back--)
+            {
+                Match prompt = CommandPromptSector.Match(lines[back].Text);
+                if (prompt.Success)
+                {
+                    listedIn = int.Parse(prompt.Groups["sector"].Value, CultureInfo.InvariantCulture);
+                    break;
+                }
+            }
+            if (listedIn != sector)
+            {
+                return [];
+            }
+            var citadels = new List<(string Name, int Level)>();
+            for (int next = index + 1; next < lines.Length && next <= index + 60; next++)
+            {
+                string text = lines[next].Text;
+                if (text.Contains("Land on which planet", StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+                Match row = LandingListRow.Match(text);
+                if (row.Success && row.Groups["level"].Success)
+                {
+                    citadels.Add((row.Groups["name"].Value.Trim(), int.Parse(row.Groups["level"].Value, CultureInfo.InvariantCulture)));
+                }
+            }
+            return citadels.OrderByDescending(citadel => citadel.Level).ToArray();
+        }
+        return [];
+    }
+
     public IReadOnlyList<string> GetPlanetsInCurrentSector(string agentId, int sector)
     {
         ValidateAgentId(agentId);

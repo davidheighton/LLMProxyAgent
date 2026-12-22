@@ -7213,7 +7213,37 @@ public sealed partial class AutonomousTestWorker(
             : (spareReadyAtHome ? EarnerDepositAbove * 2 : EarnerDepositAbove, EarnerWorkingReserve);
     private const int TreasuryPlanetDefence = 10_000;
     private const int TreasuryShipKeepsFighters = 45_000;
-    private string TreasuryPlanetName => HomeFarm(PlanetProduct.Equipment, "Farm 2");
+    private string TreasuryPlanetName
+    {
+        get
+        {
+            string farm = HomeFarm(PlanetProduct.Equipment, "Farm 2");
+            // The landing list shows which home planets really have a citadel: corp-a's Equipment farm "Farm 1" had none
+            // while its level 3 citadel and 65.7M treasury stood on "Meridian 03-1424-14", so every deposit, draw and swap
+            // banking landed on Farm 1, declined the build offer and lifted off again (2026-12-22, about once a minute).
+            return _homeCitadelPlanets.Count == 0 ||
+                   _homeCitadelPlanets.Any(citadel => string.Equals(citadel.Name, farm, StringComparison.OrdinalIgnoreCase))
+                ? farm
+                : _homeCitadelPlanets[0].Name;
+        }
+    }
+    /// <summary>Home planets with a citadel, highest level first, from the last landing list seen at home.</summary>
+    private IReadOnlyList<(string Name, int Level)> _homeCitadelPlanets = [];
+
+    private void RememberHomeCitadels(int? currentSector)
+    {
+        int? home = _team.HomeSector ?? _home?.HomeSector;
+        if (home is null || currentSector != home || gameScriptRunner is not IAutonomousPlanetOperations planets)
+        {
+            return;
+        }
+        IReadOnlyList<(string Name, int Level)> seen = planets.GetCitadelPlanetsFromLandingList(currentAgentIdForCitadels, home.Value);
+        if (seen.Count > 0)
+        {
+            _homeCitadelPlanets = seen;
+        }
+    }
+    private string currentAgentIdForCitadels = string.Empty;
 
     /// <summary>The home farm planet for a product by the name it really has: a planet adopted into a role keeps its own
     /// (2026-12-17: the citadel, treasury and reaction steps landed on "Farm 2/3/5" while the farms were "Meridian ...").</summary>
@@ -22411,6 +22441,8 @@ public sealed partial class AutonomousTestWorker(
             ["CapturePlanetMenus"] = async () =>
                 await TryCapturePlanetMenusAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken).ConfigureAwait(false),
         };
+        currentAgentIdForCitadels = currentAgentId;
+        RememberHomeCitadels(currentSector);
         // Before any routine: a fighter-report flood stalls every dialog, so silence it first (AutonomousTestWorker.MessageSilence.cs).
         if (await TryManageMessageSilenceAsync(currentAgentId, sessionState, situation, cancellationToken).ConfigureAwait(false) is { } silenceResult)
         {
