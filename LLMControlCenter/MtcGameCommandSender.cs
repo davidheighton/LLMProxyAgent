@@ -447,6 +447,30 @@ internal sealed class MtcGameCommandSender(
                 }
                 return;
             }
+            if (stalled is not null && Regex.Match(stalled.Text, @"Your offer \[(?<price>[\d,]+)\]\s*\?", RegexOptions.IgnoreCase) is { Success: true } offer)
+            {
+                // A haggle the World Trade script stopped answering (corp-b 02, 2026-12-22 15:32: "Your offer [4,298] ?" sat for over
+                // nine minutes and every back-out sent nothing). The port's own price ends the trade.
+                string price = offer.Groups["price"].Value.Replace(",", string.Empty, StringComparison.Ordinal);
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Accepting the port's price at stalled haggle '{stalled.Text.Trim()}'.\n");
+                MtcRpcActionResult accept = await submitCommand(price, true).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!accept.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the haggle answer: {accept.Message}");
+                }
+                return;
+            }
+            if (stalled is not null && Regex.IsMatch(stalled.Text, @"How many holds of [^\r\n]+ do you want to (?:buy|sell)", RegexOptions.IgnoreCase))
+            {
+                // The trade quantity question left open: 0 trades nothing and leaves the port.
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Trading nothing at stalled quantity question '{stalled.Text.Trim()}'.\n");
+                MtcRpcActionResult none = await submitCommand("0", true).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!none.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the trade-quantity answer: {none.Message}");
+                }
+                return;
+            }
             if (stalled is not null && CombatWavePrompt.IsMatch(stalled.Text))
             {
                 TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Answering stalled fighter-count prompt '{stalled.Text.Trim()}' with 0.\n");
