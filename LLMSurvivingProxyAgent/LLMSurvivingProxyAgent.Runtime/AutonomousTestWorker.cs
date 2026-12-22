@@ -92,7 +92,10 @@ public sealed partial class AutonomousTestWorker(
     private static readonly TimeSpan MovementVerificationGracePeriod = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan DockShopperStartupGracePeriod = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan PortTradeRecoveryContextMaximumAge = TimeSpan.FromSeconds(45);
-    private static readonly TimeSpan PendingMoveDecisionMaximumAge = TimeSpan.FromMinutes(2);
+    // Five minutes, not two: corp-b's CEO took about 145 s per decision cycle (2026-12-22 09:03-09:11), so a move held for its
+    // status refresh had always expired when the next cycle came, and Terra was decided, refreshed and dropped again for
+    // half an hour. The move must still start from the sector it was decided in, through a fresh adjacent sector.
+    private static readonly TimeSpan PendingMoveDecisionMaximumAge = TimeSpan.FromMinutes(5);
     private const int MaximumLoginIdentityAttempts = 3;
     private string _pilotModelName = modelName;
     private string? _identityModelName = identityModelName;
@@ -21025,6 +21028,7 @@ public sealed partial class AutonomousTestWorker(
         {
             sessionState.LastWorldTradeAttemptSector = null;
         }
+        DateTimeOffset objectiveAskedAt = DateTimeOffset.UtcNow;
         var activeObjective =
             actionObjectiveProvider is not null &&
             situation.Synchronization == GameSynchronizationState.Healthy &&
@@ -21035,6 +21039,11 @@ public sealed partial class AutonomousTestWorker(
                     situation,
                     cancellationToken).ConfigureAwait(false)
                 : null;
+        if (DateTimeOffset.UtcNow - objectiveAskedAt >= SlowRuleThreshold)
+        {
+            statusStore?.SetActivity(currentAgentId,
+                $"Slow routine: active objective took {(DateTimeOffset.UtcNow - objectiveAskedAt).TotalSeconds:0}s", situation);
+        }
         bool scannerAcquisitionRouteRequired =
             gameActionsEnabled &&
             scannerTarget is not null &&

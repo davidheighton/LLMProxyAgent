@@ -1,4 +1,5 @@
 using LLMSurvivingProxyAgent.Core;
+using Microsoft.Extensions.Logging;
 
 namespace LLMSurvivingProxyAgent.Runtime;
 
@@ -30,8 +31,30 @@ public sealed partial class AutonomousTestWorker
         return result;
     }
 
-    /// <summary>Runs a cascade step and counts it (the step runs when this is called, so a held rule never starts).</summary>
-    private Task<T> Ledger<T>(string rule, Func<Task<T>> run) => Ledger(rule, run());
+    private static readonly TimeSpan SlowRuleThreshold = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// Runs a cascade step and counts it (the step runs when this is called, so a held rule never starts). A step slower than
+    /// <see cref="SlowRuleThreshold"/> is said in the activity log: corp-b's CEO lost about 140 s a cycle somewhere in the
+    /// cascade with nothing logged (2026-12-22 09:03-09:11).
+    /// </summary>
+    private async Task<T> Ledger<T>(string rule, Func<Task<T>> run)
+    {
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        try
+        {
+            return await Ledger(rule, run()).ConfigureAwait(false);
+        }
+        finally
+        {
+            TimeSpan took = DateTimeOffset.UtcNow - startedAt;
+            if (took >= SlowRuleThreshold)
+            {
+                statusStore?.SetActivity(agentId, $"Slow routine: {rule} took {took.TotalSeconds:0}s");
+                logger.LogWarning("Agent {AgentId}: routine {Rule} took {Seconds:0} s.", agentId, rule, took.TotalSeconds);
+            }
+        }
+    }
 
     /// <summary>
     /// The cascade in the order to try it now: the registry's default order, with the strategist's priority theme and rule levels
