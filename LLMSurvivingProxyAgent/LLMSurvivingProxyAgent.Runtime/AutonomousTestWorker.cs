@@ -24497,13 +24497,19 @@ public sealed partial class AutonomousTestWorker(
     public static bool DeadEndExitAllowed(int exit, DateTimeOffset until, int hop, DateTimeOffset now) => hop == exit && now < until;
 
     /// <summary>Whether this sector has had no route out for ten minutes (the clock starts on the first miss).</summary>
+    private DateTimeOffset _noRouteLastAt;
+
     private bool NoRouteLongEnough(int sector, DateTimeOffset now)
     {
         if (now < _relaxRoutesUntil)
         {
             return true; // World Trade idled in a boxed-in pocket: that was the wait
         }
-        if (_noRouteSince is not { } stuck || stuck.Sector != sector)
+        // The wait carries over to the next sector while no route is found anywhere: corp-a's CEO bounced between StarDock and
+        // its neighbours for 15 minutes (2026-12-22 20:57-21:08), each step restarting the ten minutes, and never went home.
+        bool continuing = _noRouteSince is { } earlier && now - _noRouteLastAt <= TimeSpan.FromMinutes(3);
+        _noRouteLastAt = now;
+        if (_noRouteSince is not { } stuck || stuck.Sector != sector && !continuing)
         {
             _noRouteSince = (sector, now);
             return false;
