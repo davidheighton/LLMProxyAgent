@@ -3015,7 +3015,8 @@ internal sealed class MtcGameCommandSender(
         ValidateAgentId(currentAgentId);
         if (stopScriptByName is not null)
         {
-            await stopScriptByName(scriptFileName).WaitAsync(cancellationToken).ConfigureAwait(false);
+            MtcRpcActionResult stopped = await stopScriptByName(scriptFileName).WaitAsync(cancellationToken).ConfigureAwait(false);
+            TWXProxy.Core.GlobalModules.DebugLog($"[Script] stop '{scriptFileName}': {(stopped.Success ? "ok" : "failed")} {stopped.Message}\n");
         }
     }
 
