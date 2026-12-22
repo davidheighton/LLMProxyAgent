@@ -3495,7 +3495,10 @@ internal sealed class MtcGameCommandSender(
                 }
 
                 lastAnsweredText = prompt.Text.Trim();
-                lastAnsweredAt = prompt.Timestamp;
+                // When the reply went out, not when the prompt was seen: copies already queued when the dialog was behind
+                // were printed seconds apart by fighter reports, outside a window measured from the prompt (corp-b 02's
+                // bank visit at 2026-12-22 00:35 still got D then Q, Q, Q).
+                lastAnsweredAt = DateTimeOffset.UtcNow;
                 answered = true;
             }
 
