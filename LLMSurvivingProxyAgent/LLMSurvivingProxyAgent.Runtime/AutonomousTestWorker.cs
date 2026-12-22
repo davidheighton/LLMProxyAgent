@@ -241,6 +241,7 @@ public sealed partial class AutonomousTestWorker(
         var corruptedLoginQuitSent = false;
         DateTimeOffset corruptedLoginQuitAt = DateTimeOffset.MinValue;
         var bbsNameSent = false;
+        DateTimeOffset? lastBbsNameSentAt = null; // kept across disconnects, unlike bbsNameSent
         var unclassifiedLoginPromptLogged = false;
         var stalePromptRecoveryPending = false;
         DateTimeOffset? lastStallRecoveryPromptAt = null;
@@ -803,6 +804,17 @@ public sealed partial class AutonomousTestWorker(
                     continue;
                 }
 
+                // A name prompt printed before our last name went out was already answered: the Disconnected event of the old
+                // connection can arrive after the new connection's prompt was answered and reset the login, and answering that
+                // same prompt again sent the name twice, which the server echoed as a mangled name (corp-b's CEO, 2026-12-22
+                // 02:04: "Submitted BBSName" twice in 4 ms around "Disconnected").
+                if (string.Equals(promptSurface, "BBSName", StringComparison.OrdinalIgnoreCase) &&
+                    lastBbsNameSentAt is { } nameSentAt &&
+                    sessionEvent.Event.Timestamp <= nameSentAt)
+                {
+                    continue;
+                }
+
                 lastLoginPromptSurface = promptSurface;
                 lastLoginPromptAt = sessionEvent.Event.Timestamp;
                 lastLoginPromptAnswered = false;
@@ -845,6 +857,7 @@ public sealed partial class AutonomousTestWorker(
                             if (string.Equals(promptSurface, "BBSName", StringComparison.OrdinalIgnoreCase))
                             {
                                 bbsNameSent = true;
+                                lastBbsNameSentAt = DateTimeOffset.UtcNow;
                             }
                         }
                         if (loginResult == AutonomousExistingAccountLoginResult.Ignored &&
