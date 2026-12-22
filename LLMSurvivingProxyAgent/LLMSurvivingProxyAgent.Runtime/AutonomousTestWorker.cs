@@ -7332,6 +7332,7 @@ public sealed partial class AutonomousTestWorker(
         // the others are tried in turn, and the one that takes the deposit becomes the treasury.
         Queue<string> treasuryCandidates = new([TreasuryPlanetName]);
         HashSet<string> triedPlanets = new(StringComparer.OrdinalIgnoreCase);
+        bool sawNoCitadel = false;
         while (treasuryCandidates.Count > 0 && triedPlanets.Count < 4)
         {
             string treasuryPlanet = treasuryCandidates.Dequeue();
@@ -7393,6 +7394,7 @@ public sealed partial class AutonomousTestWorker(
                 }
                 if (exception.Message.Contains("has no citadel", StringComparison.Ordinal))
                 {
+                    sawNoCitadel = true;
                     foreach (string inSector in planets.GetPlanetsInCurrentSector(currentAgentId, sector))
                     {
                         if (!triedPlanets.Contains(inSector.Trim()))
@@ -7415,7 +7417,9 @@ public sealed partial class AutonomousTestWorker(
                 }
             }
         }
-        if (!landed && detail.Contains("has no citadel", StringComparison.Ordinal))
+        // Any planet tried without a citadel, and no deposit made: a later candidate's different failure overwrote the detail and
+        // corp-b 03 stopped World Trade again ten minutes later with 219M aboard (2026-12-22 16:24, 16:35).
+        if (!landed && sawNoCitadel && !detail.StartsWith("Left ", StringComparison.Ordinal))
         {
             _noCitadelUntil = DateTimeOffset.UtcNow.AddHours(3);
             _nextTreasuryDepositAt = _noCitadelUntil;
