@@ -472,7 +472,8 @@ public sealed partial class AutonomousTestWorker
             sessionState.Travel is null &&
             Tunable("sell_off.go_home") > 0 &&
             // Not from Terra, as the sell-off: corp-b's CEO was sent home from its colonist trip (2026-12-22 18:27).
-            sector != 1)
+            sector != 1 &&
+            DateTimeOffset.UtcNow >= _colonistFetchUntil)
         {
             _nextPlanetTradeHomeTripAt = DateTimeOffset.UtcNow.AddMinutes(10);
             if (await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, home, "home",

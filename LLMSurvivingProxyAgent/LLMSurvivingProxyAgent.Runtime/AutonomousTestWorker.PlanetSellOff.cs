@@ -121,6 +121,7 @@ public sealed partial class AutonomousTestWorker
             // Not from Terra: arriving there with empty holds to fetch colonists looked like an idle CEO, and the sell-off sent it
             // home unloaded, twice in an hour, while every home planet had no colonists (corp-b, 2026-12-22 16:59 and 17:35).
             sector != 1 &&
+            DateTimeOffset.UtcNow >= _colonistFetchUntil &&
             // Only when the run could plan at home: there it waited for farm surveys and did nothing ("CEO planet sell-off waiting").
             CitadelPlanetNames.All(planetName => _planetSurvey.TryGetValue(planetName, out var surveyed) &&
                 surveyed.Report.Production.Count > 0 &&

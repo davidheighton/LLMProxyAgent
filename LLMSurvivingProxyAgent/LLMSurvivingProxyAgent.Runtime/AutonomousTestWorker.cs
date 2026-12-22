@@ -7213,6 +7213,8 @@ public sealed partial class AutonomousTestWorker(
             : (spareReadyAtHome ? EarnerDepositAbove * 2 : EarnerDepositAbove, EarnerWorkingReserve);
     private const int TreasuryPlanetDefence = 10_000;
     private const int TreasuryShipKeepsFighters = 45_000;
+    /// <summary>Until when a colonist fetch from Terra holds off the sell-off's and planet trade's go-home trips.</summary>
+    private DateTimeOffset _colonistFetchUntil;
     private string TreasuryPlanetName
     {
         get
@@ -9395,6 +9397,9 @@ public sealed partial class AutonomousTestWorker(
             }
             if (sector != TerraSectorNumber)
             {
+                // Hold the go-home trips off while the fetch is under way: a fighter encounter ended the route and the planet trade
+                // sent corp-b's CEO home before Terra, three times in two hours, with every home planet at zero colonists (2026-12-22).
+                _colonistFetchUntil = DateTimeOffset.UtcNow.AddMinutes(30);
                 return await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, TerraSectorNumber,
                     "Terra", "Fetch colonists from Terra for the farm planets.", cancellationToken).ConfigureAwait(false);
             }
