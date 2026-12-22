@@ -179,6 +179,8 @@ public sealed class AutonomousTestWorkerStatusStore
 
     private readonly object _activityLogGate = new();
     private readonly ConcurrentDictionary<string, string> _lastLoggedActivity = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Dictionary<string, DateTimeOffset>> _recentLines = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan RepeatedLineSpacing = TimeSpan.FromSeconds(30);
 
     private void AppendActivity(string directory, AutonomousTestWorkerStatus status)
     {
@@ -193,13 +195,31 @@ public sealed class AutonomousTestWorkerStatusStore
         {
             lock (_activityLogGate)
             {
-                Directory.CreateDirectory(directory);
                 DateTimeOffset now = DateTimeOffset.UtcNow;
+                string line = status.Activity + (status.LastAction is null ? string.Empty : $" | action={status.LastAction}");
+                // World Trade alternates a few lines several times a second ("scouting and trading", "Left the PortTradeOffer
+                // prompt to the running script"), which the last-line check never caught: the 2026-12-22 log reached 189 MB and
+                // searching it took minutes. The same line for the same member is written at most every 30 s.
+                if (!_recentLines.TryGetValue(status.AgentId, out Dictionary<string, DateTimeOffset>? recent))
+                {
+                    _recentLines[status.AgentId] = recent = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+                }
+                if (recent.TryGetValue(line, out DateTimeOffset written) && now - written < RepeatedLineSpacing)
+                {
+                    return;
+                }
+                if (recent.Count > 64)
+                {
+                    foreach (string stale in recent.Where(pair => now - pair.Value >= RepeatedLineSpacing).Select(pair => pair.Key).ToArray())
+                    {
+                        recent.Remove(stale);
+                    }
+                }
+                recent[line] = now;
+                Directory.CreateDirectory(directory);
                 File.AppendAllText(
                     Path.Combine(directory, $"activity-{now:yyyyMMdd}.log"),
-                    $"{now:HH:mm:ss.fff} [{status.AgentId}] {status.Activity}" +
-                    (status.LastAction is null ? string.Empty : $" | action={status.LastAction}") +
-                    Environment.NewLine);
+                    $"{now:HH:mm:ss.fff} [{status.AgentId}] {line}" + Environment.NewLine);
             }
         }
         catch (IOException)
