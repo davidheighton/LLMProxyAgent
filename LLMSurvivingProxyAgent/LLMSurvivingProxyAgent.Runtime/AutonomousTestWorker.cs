@@ -14068,6 +14068,16 @@ public sealed partial class AutonomousTestWorker(
             return plan;
         }
         DateTimeOffset now = DateTimeOffset.UtcNow;
+        // A CEO already in a flagship keeps it: with members' credits counted in the funds, corp-b's plan ordered its CEO out of
+        // the Defiant FlagShip (175 holds, 65,000 fighters) into a Nova (2026-12-23 01:49).
+        if (flownType is not null && flownType.Contains("FlagShip", StringComparison.OrdinalIgnoreCase) &&
+            ceoPlan.Ship is { } downgrade && !downgrade.Contains("FlagShip", StringComparison.OrdinalIgnoreCase))
+        {
+            return new Dictionary<string, FleetAssignment>(plan, StringComparer.OrdinalIgnoreCase)
+            {
+                [ceoId] = ceoPlan with { Ship = null, Reason = ceoPlan.Reason + " (the CEO keeps its flagship)" }
+            };
+        }
         if (ceoPlan.Ship is { } named && named.Contains("FlagShip", StringComparison.OrdinalIgnoreCase))
         {
             _ceoFlagshipLatch = flownType is not null && flownType.Contains(named, StringComparison.OrdinalIgnoreCase) ? null : (named, now.AddHours(2));
