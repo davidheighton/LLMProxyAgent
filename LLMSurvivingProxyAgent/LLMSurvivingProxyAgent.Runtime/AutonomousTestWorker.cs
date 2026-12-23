@@ -1769,7 +1769,10 @@ public sealed partial class AutonomousTestWorker(
         promptAge >= TimeSpan.FromMinutes(3) && promptAge != TimeSpan.MaxValue && sinceLastKick >= TimeSpan.FromMinutes(2);
 
     private static readonly System.Text.RegularExpressions.Regex BroadcastOrPromptLine = new(
-        @"^\s*$|Deployed Fighters Report|destroyed \d[\d,]* of your fighters|^\s*(Computer command|Command) \[TL=",
+        // Toll payments and the "Received from Deployed Fighters" message headers too: a rival paying tolls at corp-b's fighters
+        // reprinted 03's Computer prompt every second, each line restarted the clock, and 03 sat there 35+ minutes (2026-12-23 19:38).
+        @"^\s*$|Deployed Fighters Report|destroyed \d[\d,]* of your fighters|paid the toll of [\d,]+ credits to your fighters|" +
+        @"^\s*Received from Deployed Fighters|^\s*>\s*Report Sector|^\s*(Computer command|Command) \[TL=",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <summary>

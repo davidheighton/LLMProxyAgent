@@ -2590,6 +2590,14 @@ public sealed class AutonomousTestWorkerTests
         Assert.True(AutonomousTestWorker.OnlyBroadcastsSince(reportsOnly, since)); // 03, 07:03: still stalled
         (DateTimeOffset, string)[] scriptActed = [.. reportsOnly, (since.AddSeconds(40), "Commerce report for Opaka II: 12:03:14 AM")];
         Assert.False(AutonomousTestWorker.OnlyBroadcastsSince(scriptActed, since)); // World Trade did something: restart
+        (DateTimeOffset, string)[] tollsOnly =
+        [
+            (since.AddSeconds(30), "VorixEonVark paid the toll of 5 credits to your fighters in sector 23260"),
+            (since.AddSeconds(30), "Computer command [TL=00:00:00]:[14751] (?=Help)? "),
+            (since.AddSeconds(31), "Received from Deployed Fighters at 09:38:42 AM S.D. 12/23/54:"),
+            (since.AddSeconds(31), "> Report Sector 20750: XenonVark's Nebula StarShip entered sector."),
+        ];
+        Assert.True(AutonomousTestWorker.OnlyBroadcastsSince(tollsOnly, since)); // corp-b 03, 2026-12-23 19:38: still stalled
     }
 
     [Theory]
