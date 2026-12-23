@@ -2377,13 +2377,12 @@ internal sealed class MtcGameCommandSender(
                 out bool isSale,
                 out int maximum))
         {
-            string answerText = prompt[quantityMatch.Length..].Trim();
-            if (int.TryParse(
-                    answerText.Replace(",", string.Empty, StringComparison.Ordinal),
-                    NumberStyles.None,
-                    CultureInfo.InvariantCulture,
-                    out int answer) &&
-                answeredQuantityPrompts.Contains((product, isSale, maximum, answer)))
+            string answerText = prompt[quantityMatch.Length..].Trim().Replace(",", string.Empty, StringComparison.Ordinal);
+            // Also caught part-typed ("... sell [180]? 18" for 180, corp-a's member 03, 2026-12-23 17:07).
+            if (answerText.Length > 0 && answerText.All(char.IsAsciiDigit) &&
+                answeredQuantityPrompts.Any(answered =>
+                    answered.Product == product && answered.IsSale == isSale && answered.Maximum == maximum &&
+                    answered.Answer.ToString(CultureInfo.InvariantCulture).StartsWith(answerText, StringComparison.Ordinal)))
             {
                 return true;
             }

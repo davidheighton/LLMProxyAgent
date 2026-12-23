@@ -28,6 +28,9 @@ public static class ServerDataLines
         @"^\s*Here's a list of some of our specials today:\s*$|" +
         @"^\s*Enter your choice \[[A-Z]\]\s*$|" +
         @"^\s*Commerce report for:?\s*$|" +
+        // A port's docking heading and a report row caught before its percentages (corp-a's member 03, 2026-12-23 17:07).
+        @"^\s*-=-=-\s+Docking Log\s+-=-=-\s*$|" +
+        @"^\s*(?:Fuel Ore|Organics|Equipment)\s+(?:Buying|Selling)\s+[\d,]*\s*$|" +
         @"^\s*You have(?: [\d,]+ credits(?: and [\d,]+ empty cargo holds)?\.?)?\s*$|" + // a port's status line (corp-a 2026-12-23 14:29) // before its date and time (corp-a's member 02, 2026-12-23 06:38)
         @"^\s*(?:(?:Traders|Ships|Fighters|Planets|Ports|Beacon|Mines|Limpets|NavHaz|Federals|Aliens|Warps to Sector\(s\))\s*:" +
         @"|[A-Z][\w']*(?: [A-Z][\w']*)*\s{2,}:" +
