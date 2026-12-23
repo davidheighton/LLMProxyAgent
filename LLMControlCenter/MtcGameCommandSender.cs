@@ -6550,6 +6550,7 @@ internal sealed class MtcGameCommandSender(
         // A fighter report redisplays "Planet command" before the game takes our T. Ending on that left "(L)eave or (T)ake"
         // open; the Q that followed is ignored there without a reply, and the silence dropped the connection (2026-12-12).
         bool directionChosen = false;
+        bool productChosen = false;
         int earlyPlanetPrompts = 0;
         PlanetDialogResult result = await RunPlanetDialogAsync(
             take ? "Taking planet product" : "Leaving planet product",
@@ -6563,8 +6564,18 @@ internal sealed class MtcGameCommandSender(
                     return take ? "T" : "L";
                 }),
                 new(PlanetCommandPrompt, (_, _) => PlanetDialogSkip, MaxUses: 1),
-                new(new Regex(@"\(1\)\s*Ore", RegexOptions.IgnoreCase),
-                    (_, _) => ((int)product).ToString(CultureInfo.InvariantCulture)),
+                // The menu line or the question alone (corp-a's CEO, 2026-12-23 02:06, stopped at "Which product are you taking?"):
+                // answered once, whichever comes first.
+                new(new Regex(@"\(1\)\s*Ore|Which product are you (?:taking|leaving)", RegexOptions.IgnoreCase),
+                    (_, _) =>
+                    {
+                        if (productChosen)
+                        {
+                            return PlanetDialogSkip;
+                        }
+                        productChosen = true;
+                        return ((int)product).ToString(CultureInfo.InvariantCulture);
+                    }, MaxUses: 3),
                 new(PlanetProductAmountPrompt,
                     (match, _) =>
                     {
