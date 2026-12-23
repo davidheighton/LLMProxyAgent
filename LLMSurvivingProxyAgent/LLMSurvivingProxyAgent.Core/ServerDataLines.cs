@@ -18,7 +18,7 @@ public static class ServerDataLines
         @"^\s*(?:Borg|Breen|Cardassi(?:an)?|Dominion|Ferengi|Hirogen|Kazon|Klingon|Romulan|Romulen|Species 8472|Vidiians?)\s*:\s*$|" +
         @"^\s*Corporate command \[TL=[\d:]+\]\s*$|" +
         // A planet scan's owner line before the owner's name arrives (a Farm 4 landing, corp-b 2026-12-21, 12 times).
-        @"^\s*Owned by:\s*$|" +
+        @"^\s*(?:Owned|Claimed) by:\s*$|" + // "Claimed by:" on a Farm 1 landing, corp-a 2026-12-23 04:54
         // The Hardware Emporium's price list redrawn after a purchase ("A  Cargo holds     :", corp-b 2026-12-23 03:29), and a
         // port report's column header before its rows ("Items     Status  Trading % of max OnBoard", corp-a 03:34).
         @"^\s*[A-Z]\s{2,}[A-Za-z][A-Za-z ]*:\s*$|" +

@@ -21322,6 +21322,7 @@ public sealed partial class AutonomousTestWorker(
                 }
             }
         }
+        _cycleStage = "choosing an objective: refurb port lookup";
         int? currentRefurbPortClass =
             gameWorldProvider is not null && currentSector is { } refurbSector
                 ? await gameWorldProvider.GetCurrentRefurbPortClassAsync(
@@ -21585,6 +21586,7 @@ public sealed partial class AutonomousTestWorker(
         int? nextRouteSector = availableAdjacentSectors.Count == 1
             ? availableAdjacentSectors[0]
             : null;
+        _cycleStage = "choosing an objective: port trade search";
         AutonomousPortTradeOpportunity? portTradeOpportunity = null;
         if (gameActionsEnabled &&
             !preserveFuelOreForDockShopper &&
@@ -21687,6 +21689,7 @@ public sealed partial class AutonomousTestWorker(
                 HoloScannerInstalled: not true
             })
         {
+            _cycleStage = "choosing an objective: StarDock route";
             // The next hop of the shortest charted route to StarDock (often plotted by the ship computer) is allowed
             // even if unexplored: reaching StarDock is how a scannerless ship gets its scanner. Sector 99 stays blocked.
             int? starDockRouteHop =
@@ -21841,6 +21844,7 @@ public sealed partial class AutonomousTestWorker(
         bool cimSafeHere = situation.Snapshot is { } cimSnapshot && CimSafeSector(cimSnapshot, cimSnapshot.CurrentSector);
         bool cimRefreshAllowed = cimWorthwhile && cimDue && cimSafeHere;
         int? cimHome = _team.HomeSector ?? _home?.HomeSector;
+        _cycleStage = "choosing an objective: stale-data trip home";
         if (!portCimFresh &&
             gameActionsEnabled &&
             _myRole == RoleEarner &&
