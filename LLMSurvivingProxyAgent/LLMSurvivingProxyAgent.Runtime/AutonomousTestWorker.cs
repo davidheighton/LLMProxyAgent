@@ -6157,6 +6157,12 @@ public sealed partial class AutonomousTestWorker(
                         {
                             // Already drew funds and still cannot pay, or the treasury cannot cover it: stop, don't loop.
                             _fuelDepotStage = "None";
+                            if (agentStore is not null)
+                            {
+                                await agentStore.AppendJournalEntryAsync(currentAgentId, new AgentJournalEntry(DateTimeOffset.UtcNow, "Colonize",
+                                        $"Fuel run called off: {credits:N0} credits aboard and no treasury to draw from; it waits 30 minutes."),
+                                    cancellationToken).ConfigureAwait(false);
+                            }
                             _fuelDepotBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
                             _massColoniseBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
                             return null;
@@ -6218,7 +6224,9 @@ public sealed partial class AutonomousTestWorker(
                     {
                         // The map knows the port classes and stock without a sector display: the nearest port that sells Fuel Ore, with stock
                         // (01, 2026-12-08 23:17: no seen fuel port, so the refuel gave up at once and the pilot flew to StarDock).
-                        IReadOnlyList<AutonomousNearbyPort> near = await gameWorldProvider.GetPortsWithinHopsAsync(home, 8, cancellationToken).ConfigureAwait(false);
+                        // A first citadel's fuel looks further: corp-b's home sits deep in a bubble (2026-12-23).
+                        IReadOnlyList<AutonomousNearbyPort> near = await gameWorldProvider.GetPortsWithinHopsAsync(home,
+                            _citadelFuelStockAt is null ? 8 : 15, cancellationToken).ConfigureAwait(false);
                         AutonomousNearbyPort? seller = near
                             .Where(port => CorpPlanetSellOff.SellsFuelOre(port.PortClass) && (port.FuelOreAmount ?? 0) >= (snapshot.HoldsTotal ?? 160) &&
                                            !(_fuelPortSkippedUntil.TryGetValue(port.Sector, out DateTimeOffset held) && DateTimeOffset.UtcNow < held))
@@ -6249,6 +6257,12 @@ public sealed partial class AutonomousTestWorker(
                         _fuelDepotStage = "None";
                         _fuelDepotBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
                         _massColoniseBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
+                        if (agentStore is not null)
+                        {
+                            await agentStore.AppendJournalEntryAsync(currentAgentId, new AgentJournalEntry(DateTimeOffset.UtcNow, "Colonize",
+                                    "Fuel run called off: no port that sells Fuel Ore is known near home; it waits 30 minutes."),
+                                cancellationToken).ConfigureAwait(false);
+                        }
                         return null; // no Fuel Ore seller seen near home yet; holo scans will find one
                     }
                     if (sector != fuelPort)
@@ -7051,6 +7065,9 @@ public sealed partial class AutonomousTestWorker(
                 else if (_citadelWantsColonists is { } wanted && string.Equals(wanted.Planet, planetName, StringComparison.OrdinalIgnoreCase))
                 {
                     _citadelWantsColonists = null;
+                    // Saved too: the stale flag, reloaded after a restart, sent 169 more groups to a planet past 2,000,000 (2026-12-23 08:59).
+                    await SavePlanetFarmAsync(currentAgentId, "Citadel",
+                        $"'{planetName}' has its colonists: colonist runs go back to the farms.", cancellationToken).ConfigureAwait(false);
                 }
                 // The game lists what is missing ("You need 300 units of Fuel Ore to build a citadel."): ferry it from
                 // the home farm that makes it (Farm 3 Fuel Ore, Farm 5 Organics) to this planet.
@@ -7086,7 +7103,13 @@ public sealed partial class AutonomousTestWorker(
                             _fuelDepotStage = "Buy";
                             _fuelDepotLoadsLeft = 0;
                         }
-                        log.Add($"{planetName}: stocking its Fuel Ore for the citadel from the nearest port that sells fuel");
+                        string stockNote = $"{planetName} lacks only Fuel Ore for the first citadel and makes it itself: buying it at the nearest port that sells fuel.";
+                        log.Add(stockNote);
+                        if (agentStore is not null)
+                        {
+                            await agentStore.AppendJournalEntryAsync(currentAgentId,
+                                new AgentJournalEntry(DateTimeOffset.UtcNow, "Citadel", stockNote), cancellationToken).ConfigureAwait(false);
+                        }
                         continue;
                     }
                     if (source is null || string.Equals(source, planetName, StringComparison.OrdinalIgnoreCase))
