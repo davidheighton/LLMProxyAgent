@@ -9310,6 +9310,12 @@ public sealed partial class AutonomousTestWorker(
                     _planetFarm.FerriesInBatch = 0;
                     _planetFarm.ColonizeBreakUntil = DateTimeOffset.UtcNow + PlanetColonizeBreak;
                 }
+                if (forCitadel)
+                {
+                    // The citadel visit that reads the new count comes now, not 90 minutes after the last refusal: corp-b's planet
+                    // passed 2,000,000 at 06:53 and the CEO went back to Terra instead of building (2026-12-23 07:08).
+                    _nextCitadelWorkAt = DateTimeOffset.UtcNow;
+                }
                 string outcome =
                     $"Delivered {delivered} colonist groups to '{name}' ({target}); it now has about {_planetFarm.RoleColonists[target]:N0} thousand.";
                 await SavePlanetFarmAsync(currentAgentId, "PlanetColonists", outcome, cancellationToken).ConfigureAwait(false);
