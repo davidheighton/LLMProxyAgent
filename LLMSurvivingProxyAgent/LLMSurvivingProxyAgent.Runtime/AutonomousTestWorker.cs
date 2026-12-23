@@ -7031,7 +7031,13 @@ public sealed partial class AutonomousTestWorker(
                 }
                 if (reply.Any(line => CitadelMissingColonistsLine.IsMatch(line)) && !reply.Any(line => CitadelMissingProductLine.IsMatch(line)))
                 {
+                    bool newlyWanted = _citadelWantsColonists is null;
                     _citadelWantsColonists = (planetName, DateTimeOffset.UtcNow);
+                    if (newlyWanted || _planetFarmSite is null)
+                    {
+                        await SavePlanetFarmAsync(currentAgentId, "Citadel",
+                            $"'{planetName}' waits only for colonists: the CEO's colonist runs go to it.", cancellationToken).ConfigureAwait(false);
+                    }
                 }
                 else if (_citadelWantsColonists is { } wanted && string.Equals(wanted.Planet, planetName, StringComparison.OrdinalIgnoreCase))
                 {
@@ -8914,6 +8920,15 @@ public sealed partial class AutonomousTestWorker(
                 _planetFarm.RoleLastOutput[role] = (outputColonists, outputDaily);
             }
         }
+        // The first citadel's colonist shortfall survives a restart (corp-b's CEO, restarted at 02:04, took its next load to the away
+        // site 4225 before visiting the citadel again, 2026-12-23 02:33).
+        if (_citadelWantsColonists is null &&
+            agent.Configuration.TryGetValue("Citadel:WantsColonists", out string? wantsText) &&
+            wantsText?.Split('|') is [var wantsPlanet, var wantsAt] && wantsPlanet.Length > 0 &&
+            DateTimeOffset.TryParse(wantsAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset wantsSeen))
+        {
+            _citadelWantsColonists = (wantsPlanet, wantsSeen);
+        }
         _homeBeaconDeployed |= agent.Configuration.TryGetValue("Home:Beacon", out string? beacon) &&
                                bool.TryParse(beacon, out bool beaconSet) && beaconSet;
         if (agent.Configuration.TryGetValue(PlanetKey("NameSequence"), out string? sequence) &&
@@ -8965,6 +8980,9 @@ public sealed partial class AutonomousTestWorker(
             }
             agent.Configuration[PlanetKey("NameSequence")] = _planetFarm.NameSequence.ToString(CultureInfo.InvariantCulture);
             agent.Configuration["Home:Beacon"] = _homeBeaconDeployed ? "true" : "false";
+            agent.Configuration["Citadel:WantsColonists"] = _citadelWantsColonists is { } wantsSaved
+                ? $"{wantsSaved.Planet}|{wantsSaved.At.ToString("O", CultureInfo.InvariantCulture)}"
+                : string.Empty;
             agent.Configuration[PlanetKey("PendingInspection")] = _planetFarm.PendingInspection ?? string.Empty;
             await agentStore.SaveAgentAsync(agent, cancellationToken).ConfigureAwait(false);
             await agentStore.AppendJournalEntryAsync(
