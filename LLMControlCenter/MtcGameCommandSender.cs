@@ -1504,13 +1504,20 @@ internal sealed class MtcGameCommandSender(
         // Look at every recent prompt and line: the latest prompt observation can be the classified surface rather
         // than the raw option list. Retreating instead looped forever between two Ferrengi toll sectors.
         DateTimeOffset tollWindowStart = latestPrompt.Timestamp.AddSeconds(-60);
-        bool tollOffered = GetRecentPromptObservations()
-            .Concat(getRecentServerLines?.Invoke() ?? [])
-            .Where(line => line.Timestamp >= tollWindowStart)
-            .Any(line =>
-                line.Text.Contains(",P,S,", StringComparison.OrdinalIgnoreCase) ||
-                line.Text.Contains("[Toll]", StringComparison.OrdinalIgnoreCase) ||
-                line.Text.Contains("pay their toll", StringComparison.OrdinalIgnoreCase));
+        // The option list itself, when the prompt shows it, settles it: "Option? (A,D,I,R,S,?)" has no P. Corp-a's CEO sent P
+        // there because the sector it had just left showed "(belong to your Corp) [Toll]"; the game ignored the P and the
+        // CEO sat until it was dropped, every four minutes (2026-12-23 22:22-22:40). Its own corp's toll fighters never count.
+        Match optionList = Regex.Match(latestPrompt.Text, @"Option\?\s*\((?<keys>[A-Z?,]+)\)", RegexOptions.IgnoreCase);
+        bool tollOffered = optionList.Success
+            ? optionList.Groups["keys"].Value.Split(',').Contains("P", StringComparer.OrdinalIgnoreCase)
+            : GetRecentPromptObservations()
+                .Concat(getRecentServerLines?.Invoke() ?? [])
+                .Where(line => line.Timestamp >= tollWindowStart)
+                .Any(line =>
+                    line.Text.Contains(",P,S,", StringComparison.OrdinalIgnoreCase) ||
+                    (line.Text.Contains("[Toll]", StringComparison.OrdinalIgnoreCase) &&
+                     !line.Text.Contains("belong to your Corp", StringComparison.OrdinalIgnoreCase)) ||
+                    line.Text.Contains("pay their toll", StringComparison.OrdinalIgnoreCase));
         // Ferrengi or alien guard fighters (never a player's) are cleared when the odds are overwhelming: no toll, and
         // the sector stays open. Anything else pays the toll or retreats as before.
         int? alienGuards = null;
