@@ -5873,6 +5873,8 @@ public sealed partial class AutonomousTestWorker(
             !CanMassColonise(skipSnapshot) && !CanMassColoniseBySpec(skipSnapshot)
                 ? $"ship cannot (type {skipSnapshot.Ship?.ShipType}, alignment {skipSnapshot.Alignment?.ToString() ?? "unknown"}, holds {skipSnapshot.HoldsTotal?.ToString() ?? "unknown"})" :
             CitadelColonistsMet() ? "the citadel planet has its 2,000,000 colonists; Fuel Ore and Equipment are short" :
+            // The script fills the planet with the best production rate, not the citadel's: the ferry carries them there.
+            FirstCitadelWantsColonists ? "the first citadel's planet takes the colonists by ferry" :
             DateTimeOffset.UtcNow < _colonizeFullUntil ? $"home planets at their productive limit until {_colonizeFullUntil:HH:mm}" :
             DateTimeOffset.UtcNow < _massColoniseBlockedUntil ? $"backing off until {_massColoniseBlockedUntil:HH:mm}" :
             !IsCommandPromptEligible(situation) ? "not at a Command prompt" :
@@ -7022,6 +7024,14 @@ public sealed partial class AutonomousTestWorker(
                 {
                     _treasuryCitadelMissing = reply.Any(line => line.Contains("does not have a Citadel", StringComparison.OrdinalIgnoreCase));
                 }
+                if (reply.Any(line => CitadelMissingColonistsLine.IsMatch(line)) && !reply.Any(line => CitadelMissingProductLine.IsMatch(line)))
+                {
+                    _citadelWantsColonists = (planetName, DateTimeOffset.UtcNow);
+                }
+                else if (_citadelWantsColonists is { } wanted && string.Equals(wanted.Planet, planetName, StringComparison.OrdinalIgnoreCase))
+                {
+                    _citadelWantsColonists = null;
+                }
                 // The game lists what is missing ("You need 300 units of Fuel Ore to build a citadel."): ferry it from
                 // the home farm that makes it (Farm 3 Fuel Ore, Farm 5 Organics) to this planet.
                 foreach (string line in reply)
@@ -7104,10 +7114,34 @@ public sealed partial class AutonomousTestWorker(
     private DateTimeOffset _massUpgradeBlockedUntil;
 
     /// <summary>A citadel build or upgrade was refused for want of products, and the ship can afford to go and buy them.</summary>
-    public static bool CitadelShortOfProducts(IEnumerable<string> citadelReplies) =>
-        citadelReplies.Any(line =>
-            line.Contains("when you have enough of everything", StringComparison.OrdinalIgnoreCase) ||
-            CitadelMissingProductLine.IsMatch(line));
+    public static bool CitadelShortOfProducts(IEnumerable<string> citadelReplies)
+    {
+        // "Try again later when you have enough of everything" also ends a refusal for want of colonists alone; Mass Upgrade
+        // cannot fetch colonists, and its run jettisons the ship's Fuel Ore (corp-b's CEO ran it every visit with every product
+        // met and only colonists short, 2026-12-22/23).
+        List<string> lines = citadelReplies.ToList();
+        if (lines.Any(line => CitadelMissingProductLine.IsMatch(line)))
+        {
+            return true;
+        }
+        return lines.Any(line => line.Contains("when you have enough of everything", StringComparison.OrdinalIgnoreCase)) &&
+               !lines.Any(line => CitadelMissingColonistsLine.IsMatch(line));
+    }
+
+    private static readonly Regex CitadelMissingColonistsLine = new(
+        @"You need (?<n>[\d,]+) Colonists to build a citadel", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>The home planet whose first citadel waits only for colonists, and when the game said so.</summary>
+    private (string Planet, DateTimeOffset At)? _citadelWantsColonists;
+
+    /// <summary>
+    /// The corp's first citadel waits for colonists alone: the CEO ferries them to that planet at home, whatever farm site it
+    /// was given (corp-b's CEO delivered every load to its away site 4225 while the home citadel planet sat at 1,405,000 of
+    /// 2,000,000 colonists with all its products met, 2026-12-22/23).
+    /// </summary>
+    private bool FirstCitadelWantsColonists =>
+        _myRole == RoleOps && _citadelWantsColonists is { } wants && DateTimeOffset.UtcNow - wants.At < TimeSpan.FromHours(6) &&
+        !_homeCitadelPlanets.Any(citadel => citadel.Level > 0);
 
     private bool MassUpgradeWanted(IReadOnlyList<string> citadelReplies, GameSnapshot snapshot) =>
         DateTimeOffset.UtcNow >= _massUpgradeBlockedUntil &&
@@ -8797,6 +8831,7 @@ public sealed partial class AutonomousTestWorker(
         _planetFarm.RoleColonists.GetValueOrDefault(PlanetProduct.Equipment) >= 2_100;
 
     private bool ColonizeWanted() =>
+        FirstCitadelWantsColonists && !_corpEarner && DateTimeOffset.UtcNow >= _planetFarm.ColonizeBreakUntil ||
         !CitadelColonistsMet() &&
         // The CEO flies the flagship and takes the colonist runs itself (user, 2026-12-20: both corps sat on 50M+ with no colonizer and no
         // citadel, which needs 2,000,000 colonists); only a colonizer the CEO has named keeps the runs from it.
@@ -9049,7 +9084,7 @@ public sealed partial class AutonomousTestWorker(
 
         // The CEO's away farm site, if any, has its own farms and state (user, 2026-11-27: more home sectors, planets
         // in the surrounding sectors and in deep one-gate bubbles).
-        int? awaySite = AwayFarmSector;
+        int? awaySite = FirstCitadelWantsColonists ? null : AwayFarmSector;
         if (awaySite != _planetFarmSite)
         {
             _planetFarm = new PlanetFarmState();
@@ -9185,10 +9220,19 @@ public sealed partial class AutonomousTestWorker(
                     .ThenBy(role => _planetFarm.RoleColonists.GetValueOrDefault(role))
                     .First();
                 string name = _planetFarm.Roles[target];
+                bool forCitadel = false;
+                if (awaySite is null && FirstCitadelWantsColonists && _citadelWantsColonists is { } citadelWants)
+                {
+                    // The first citadel's planet takes the whole load, past any productive size.
+                    forCitadel = true;
+                    name = citadelWants.Planet;
+                    target = _planetFarm.Roles.FirstOrDefault(pair => string.Equals(pair.Value, name, StringComparison.OrdinalIgnoreCase)) is
+                        { Value: not null } role ? role.Key : PlanetProduct.FuelOre;
+                }
                 landedOn = name;
                 PlanetReport report = await planets.LandOnPlanetAsync(currentAgentId, name, cancellationToken)
                     .ConfigureAwait(false);
-                if (report.Row(target) is { } nowRow)
+                if (!forCitadel && report.Row(target) is { } nowRow)
                 {
                     bool peaked = _planetFarm.RoleLastOutput.TryGetValue(target, out var last) &&
                                   nowRow.ColonistsThousands > last.Colonists &&
