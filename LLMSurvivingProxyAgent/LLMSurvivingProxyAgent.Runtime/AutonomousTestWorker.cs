@@ -21116,10 +21116,7 @@ public sealed partial class AutonomousTestWorker(
             situation.Synchronization == GameSynchronizationState.Healthy &&
             situation.Snapshot is { } validSnapshot &&
             GameSnapshotValidation.IsValid(validSnapshot)
-                ? await actionObjectiveProvider.GetOrCreateActiveObjectiveAsync(
-                    currentAgentId,
-                    situation,
-                    cancellationToken).ConfigureAwait(false)
+                ? await ActiveObjectiveWithoutWaitingAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false)
                 : null;
         if (DateTimeOffset.UtcNow - objectiveAskedAt >= SlowRuleThreshold)
         {
@@ -24534,6 +24531,43 @@ public sealed partial class AutonomousTestWorker(
 
     /// <summary>Whether this sector has had no route out for ten minutes (the clock starts on the first miss).</summary>
     private DateTimeOffset _noRouteLastAt;
+
+    private Task<AutonomousActionObjective?>? _objectiveTask;
+    private AutonomousActionObjective? _lastObjective;
+    private static readonly TimeSpan ObjectiveWait = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// The active objective, waiting at most 15 s for it: a strategic review on the local model ran into its 100 s timeout and
+    /// stalled corp-b's members every few minutes (2026-12-22 23:47-23:55, "stuck 100s choosing an objective"). A review still
+    /// running keeps going in the background and the cycle acts on the last objective meanwhile.
+    /// </summary>
+    private async Task<AutonomousActionObjective?> ActiveObjectiveWithoutWaitingAsync(
+        string currentAgentId, GameSituationReport situation, CancellationToken cancellationToken)
+    {
+        if (actionObjectiveProvider is null)
+        {
+            return null;
+        }
+        // Not tied to this cycle's token: the review finishes for a later cycle.
+        _objectiveTask ??= actionObjectiveProvider.GetOrCreateActiveObjectiveAsync(currentAgentId, situation, CancellationToken.None);
+        Task finished = await Task.WhenAny(_objectiveTask, Task.Delay(ObjectiveWait, cancellationToken)).ConfigureAwait(false);
+        if (finished != _objectiveTask)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return _lastObjective;
+        }
+        Task<AutonomousActionObjective?> done = _objectiveTask;
+        _objectiveTask = null;
+        try
+        {
+            _lastObjective = await done.ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(exception, "Active objective failed for agent {AgentId}; keeping the last one.", currentAgentId);
+        }
+        return _lastObjective;
+    }
 
     private bool NoRouteLongEnough(int sector, DateTimeOffset now)
     {
