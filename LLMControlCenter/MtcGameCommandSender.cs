@@ -2511,6 +2511,33 @@ internal sealed class MtcGameCommandSender(
     }
 
     private int _nativeHaggleSuspendedForWorldTrade;
+    private int _nativeHaggleSuspendedForScript;
+
+    /// <summary>
+    /// Scripts that haggle at ports themselves (Mass Upgrade, the port fuel gather) run with the native haggler off, as World
+    /// Trade does: both answered one price prompt ("5428" and "5901") and Mass Upgrade then sat silent, corp-a's CEO,
+    /// 2026-12-23 17:32.
+    /// </summary>
+    private void SuspendNativeHaggleForScript(string scriptName)
+    {
+        if (isNativeHaggleEnabled() && setNativeHaggleEnabled is not null)
+        {
+            setNativeHaggleEnabled(false);
+            Volatile.Write(ref _nativeHaggleSuspendedForScript, 1);
+            TWXProxy.Core.GlobalModules.DebugLog($"[Script] Native haggle suspended while {scriptName} runs.\n");
+        }
+    }
+
+    private void RestoreNativeHaggleAfterScript()
+    {
+        if (Interlocked.Exchange(ref _nativeHaggleSuspendedForScript, 0) == 1 &&
+            setNativeHaggleEnabled is not null &&
+            !isNativeHaggleEnabled())
+        {
+            setNativeHaggleEnabled(true);
+            TWXProxy.Core.GlobalModules.DebugLog("[Script] Native haggle restored after the script.\n");
+        }
+    }
 
     private void RestoreNativeHaggleAfterWorldTrade()
     {
@@ -2938,11 +2965,22 @@ internal sealed class MtcGameCommandSender(
         // 09:50 and 12:32 on 2026-12-18 (once in five hours it ran): a bare Enter redraws that line first.
         await submitCommand(string.Empty, false).WaitAsync(cancellationToken).ConfigureAwait(false);
         await Task.Delay(TimeSpan.FromMilliseconds(600), cancellationToken).ConfigureAwait(false);
-        MtcRpcActionResult result = await runWorldTradeScript(IAutonomousGameScriptRunner.MassUpgradeScriptReference)
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
+        SuspendNativeHaggleForScript("Mass Upgrade");
+        MtcRpcActionResult result;
+        try
+        {
+            result = await runWorldTradeScript(IAutonomousGameScriptRunner.MassUpgradeScriptReference)
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            RestoreNativeHaggleAfterScript();
+            throw;
+        }
         if (!result.Success)
         {
+            RestoreNativeHaggleAfterScript();
             throw new InvalidOperationException($"MTC rejected Mass Upgrade: {result.Message}");
         }
     }
@@ -2991,31 +3029,44 @@ internal sealed class MtcGameCommandSender(
         string script = string.Join("\r\n", scriptLines) + "\r\n";
         await System.IO.File.WriteAllTextAsync(System.IO.Path.Combine(directory, "port-fuel-to-planet-agent.ts"), script, cancellationToken)
             .ConfigureAwait(false);
-        MtcRpcActionResult result = await runWorldTradeScript(PortFuelGatherReference).WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (!result.Success)
+        SuspendNativeHaggleForScript("the port fuel gather");
+        try
         {
-            return false;
-        }
-        // The script drives the ship; wait for it to finish (each load is one trip, so a long stock takes minutes).
-        DateTimeOffset deadline = DateTimeOffset.UtcNow.AddMinutes(25);
-        await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
-        while (DateTimeOffset.UtcNow < deadline && await isScriptRunning("port-fuel-to-planet").WaitAsync(cancellationToken).ConfigureAwait(false))
-        {
+            MtcRpcActionResult result = await runWorldTradeScript(PortFuelGatherReference).WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (!result.Success)
+            {
+                return false;
+            }
+            // The script drives the ship; wait for it to finish (each load is one trip, so a long stock takes minutes).
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddMinutes(25);
             await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
+            while (DateTimeOffset.UtcNow < deadline && await isScriptRunning("port-fuel-to-planet").WaitAsync(cancellationToken).ConfigureAwait(false))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
+            }
+            if (stopScriptByName is not null && await isScriptRunning("port-fuel-to-planet").WaitAsync(cancellationToken).ConfigureAwait(false))
+            {
+                // Never leave a stalled script holding the session.
+                await stopScriptByName("port-fuel-to-planet-agent.ts").WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            return true;
         }
-        if (stopScriptByName is not null && await isScriptRunning("port-fuel-to-planet").WaitAsync(cancellationToken).ConfigureAwait(false))
+        finally
         {
-            // Never leave a stalled script holding the session.
-            await stopScriptByName("port-fuel-to-planet-agent.ts").WaitAsync(cancellationToken).ConfigureAwait(false);
+            RestoreNativeHaggleAfterScript();
         }
-        return true;
     }
 
     public async Task<bool> IsMassUpgradeRunningAsync(string currentAgentId, CancellationToken cancellationToken = default)
     {
         ValidateAgentId(currentAgentId);
-        return isMassUpgradeRunning is not null &&
-               await isMassUpgradeRunning().WaitAsync(cancellationToken).ConfigureAwait(false);
+        bool running = isMassUpgradeRunning is not null &&
+                       await isMassUpgradeRunning().WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (!running)
+        {
+            RestoreNativeHaggleAfterScript();
+        }
+        return running;
     }
 
     public async Task StopScriptByNameAsync(string currentAgentId, string scriptFileName, CancellationToken cancellationToken = default)
@@ -3026,6 +3077,7 @@ internal sealed class MtcGameCommandSender(
             MtcRpcActionResult stopped = await stopScriptByName(scriptFileName).WaitAsync(cancellationToken).ConfigureAwait(false);
             TWXProxy.Core.GlobalModules.DebugLog($"[Script] stop '{scriptFileName}': {(stopped.Success ? "ok" : "failed")} {stopped.Message}\n");
         }
+        RestoreNativeHaggleAfterScript();
     }
 
     public async Task<bool> IsMassColoniseRunningAsync(string currentAgentId, CancellationToken cancellationToken = default)
