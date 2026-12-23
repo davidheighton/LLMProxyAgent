@@ -21588,7 +21588,14 @@ public sealed partial class AutonomousTestWorker(
             : null;
         _cycleStage = "choosing an objective: port trade search";
         AutonomousPortTradeOpportunity? portTradeOpportunity = null;
+        // A role that may not port-trade skips the search, whose plan the check below would discard anyway: corp-b's CEO spent
+        // 100 s at a time in it, three times in ten minutes (2026-12-23 06:04-06:09).
+        bool portTradeRoleBarred = !string.IsNullOrWhiteSpace(teamId) &&
+            (PilotIdleForDuties(_myRole, MyDuties) || !PortTradesAllowed(_myRole,
+                IsCaptureShip(situation.Snapshot?.Ship?.ShipType),
+                string.Equals(StrikeDefender(string.Empty), currentAgentId, StringComparison.OrdinalIgnoreCase)));
         if (gameActionsEnabled &&
+            !portTradeRoleBarred &&
             !preserveFuelOreForDockShopper &&
             situation.Snapshot is { } tradeSnapshot &&
             GameSnapshotValidation.IsValid(tradeSnapshot) &&

@@ -23,6 +23,10 @@ public static class ServerDataLines
         // port report's column header before its rows ("Items     Status  Trading % of max OnBoard", corp-a 03:34).
         @"^\s*[A-Z]\s{2,}[A-Za-z][A-Za-z ]*:\s*$|" +
         @"^\s*Items\s+Status\s+Trading\s+% of max\s+OnBoard\s*$|" +
+        // StarDock lines caught unterminated (corp-a's member 02, 2026-12-23 05:52 and 05:58): the Emporium's specials heading,
+        // and the dock menu's question before its "?".
+        @"^\s*Here's a list of some of our specials today:\s*$|" +
+        @"^\s*Enter your choice \[[A-Z]\]\s*$|" +
         @"^\s*(?:(?:Traders|Ships|Fighters|Planets|Ports|Beacon|Mines|Limpets|NavHaz|Federals|Aliens|Warps to Sector\(s\))\s*:" +
         @"|[A-Z][\w']*(?: [A-Z][\w']*)*\s{2,}:" +
         @"|Deployed Fighters Report\b" +

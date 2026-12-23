@@ -6784,10 +6784,17 @@ internal sealed class MtcGameCommandSender(
         return lines;
     }
 
+    private static readonly Regex DestroyedPlanetLine = new(
+        @"blowing up this planet|out of\s+the blast range|watch the destruction", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     public async Task DestroyLandedPlanetAsync(string agentId, CancellationToken cancellationToken = default)
     {
         ValidateAgentId(agentId);
-        PlanetDialogResult result = await RunPlanetDialogAsync(
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        PlanetDialogResult result;
+        try
+        {
+            result = await RunPlanetDialogAsync(
             "Destroying the planet",
             "Z",
             false,
@@ -6799,8 +6806,17 @@ internal sealed class MtcGameCommandSender(
             ],
             IsCommandPromptText,
             cancellationToken).ConfigureAwait(false);
-        if (!result.Lines.Any(line =>
-                line.Text.Contains("blowing up this planet", StringComparison.OrdinalIgnoreCase)))
+        }
+        catch (InvalidDataException) when ((getRecentServerLines?.Invoke() ?? [])
+                                               .Where(line => line.Timestamp >= startedAt)
+                                               .Any(line => DestroyedPlanetLine.IsMatch(line.Text)))
+        {
+            // The blast happened; what stopped the dialog came after it: a toll fighter's "Option? (A,D,I,R,P,S,?)" as the ship
+            // returned to the sector (corp-a's CEO at farm site 5314, 2026-12-23 06:05). The fighter-encounter handler answers it.
+            TWXProxy.Core.GlobalModules.DebugLog("[Planet] Destroying the planet: the blast was confirmed before the dialog stopped.\n");
+            return;
+        }
+        if (!result.Lines.Any(line => DestroyedPlanetLine.IsMatch(line.Text)))
         {
             throw new InvalidOperationException("The planet destruction was not confirmed by the server.");
         }
