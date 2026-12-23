@@ -22511,7 +22511,10 @@ public sealed partial class AutonomousTestWorker(
         {
             _planetFarm.ColonistsAboard = seenColonists;
         }
-        if (_planetFarm.ColonistsAboard > 0 && RoleAllows(CorpTask.Colonize) &&
+        // At Terra on a colonist fetch, the colonists are taken first too: corp-b's CEO walked 16 hops to Terra and the citadel
+        // routine sent it on to the farm site with empty holds (2026-12-23 00:51).
+        bool fetchingAtTerra = currentSector == TerraSectorNumber && DateTimeOffset.UtcNow < _colonistFetchUntil;
+        if ((_planetFarm.ColonistsAboard > 0 || fetchingAtTerra) && RoleAllows(CorpTask.Colonize) &&
             await Ledger("RunPlanetRoutine", () => TryRunPlanetRoutineAsync(currentAgentId, sessionState, situation, currentSector,
                 starDockSector, movementEnabled, cancellationToken)).ConfigureAwait(false) is { } deliverResult)
         {
