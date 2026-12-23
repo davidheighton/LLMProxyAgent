@@ -6076,6 +6076,8 @@ public sealed partial class AutonomousTestWorker(
     private string FuelDepotPlanetName => HomeFarm(PlanetProduct.FuelOre, TreasuryPlanetName);
     private readonly HashSet<int> _fuelPortsUpgraded = [];
     private const int FuelDepotLoads = 6; // hold loads per stocking run
+    /// <summary>The Fuel Ore a first citadel needs on the largest planet classes (4,000 on Class K).</summary>
+    private const int FirstCitadelFuelReserve = 4_000;
     private static readonly Regex PortClassLine =
         new(@"^\s*Ports\s*:\s*(?<name>[^,]+),\s*Class\s+(?<class>\d)\s*\((?<pattern>[BS]{3})\)", RegexOptions.Compiled);
     private readonly Dictionary<int, string> _fuelPorts = [];
@@ -14664,6 +14666,13 @@ public sealed partial class AutonomousTestWorker(
                 // Asking for more than the planet holds is refused outright, so ask for what is there; an empty depot is
                 // left alone for a while (2026-12-17: 1 Fuel Ore on the planet, 44 requested every 8 seconds for 11 minutes).
                 long stocked = depot.Row(PlanetProduct.FuelOre)?.PlanetAmount ?? load;
+                // Until the corp has a citadel the depot keeps the build's Fuel Ore: corp-b's first citadel planet, also its depot,
+                // had 4,316 and the colonists to build, then failed on "You need 4,000 units of Fuel Ore" after TransWarp top-ups
+                // drew it down (2026-12-23 07:33).
+                if (!_homeCitadelPlanets.Any(citadel => citadel.Level > 0))
+                {
+                    stocked = Math.Max(0, stocked - FirstCitadelFuelReserve);
+                }
                 if (stocked < load)
                 {
                     load = (int)Math.Max(0, stocked);
