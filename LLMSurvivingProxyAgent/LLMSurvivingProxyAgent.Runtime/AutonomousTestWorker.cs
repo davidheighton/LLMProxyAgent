@@ -21705,6 +21705,7 @@ public sealed partial class AutonomousTestWorker(
             {
                 RecordCommerceReportStock(situation);
                 var excludedSellers = new HashSet<int>(sessionState.PortTradeAttemptedSectors);
+                DateTimeOffset portSearchStartedAt = DateTimeOffset.UtcNow;
                 for (int replan = 0; replan < 4; replan++)
                 {
                     if (replan == 0)
@@ -21744,14 +21745,30 @@ public sealed partial class AutonomousTestWorker(
                     }
                     else
                     {
-                    portTradeOpportunity = await portTradeOpportunityProvider.GetOpportunityAsync(
-                        tradeSector,
-                        sessionState.PreviousSector,
-                        nextRouteSector,
-                        tradeSnapshot,
-                        cancellationToken,
-                        excludedSellers,
-                        needsFuelOreForDockShopper ? TradeProduct.FuelOre : null).ConfigureAwait(false);
+                        // The re-plans share the 20 s: they stalled the earner 100 s at a time after the first plan was bounded
+                        // (2026-12-23 12:01-12:07). A re-plan still running is dropped; the trade waits for a later cycle.
+                        TimeSpan left = PortTradeSearchWait - (DateTimeOffset.UtcNow - portSearchStartedAt);
+                        if (left <= TimeSpan.Zero)
+                        {
+                            portTradeOpportunity = null;
+                            break;
+                        }
+                        Task<AutonomousPortTradeOpportunity?> replanSearch = portTradeOpportunityProvider.GetOpportunityAsync(
+                            tradeSector,
+                            sessionState.PreviousSector,
+                            nextRouteSector,
+                            tradeSnapshot,
+                            CancellationToken.None,
+                            new HashSet<int>(excludedSellers),
+                            needsFuelOreForDockShopper ? TradeProduct.FuelOre : null);
+                        if (await Task.WhenAny(replanSearch, Task.Delay(left, cancellationToken)).ConfigureAwait(false) != replanSearch)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            _ = replanSearch.ContinueWith(task => _ = task.Exception, TaskScheduler.Default);
+                            portTradeOpportunity = null;
+                            break;
+                        }
+                        portTradeOpportunity = await replanSearch.ConfigureAwait(false);
                     }
                     // The map's stock can be stale; a port that just reported nearly none (1-2 Fuel Ore traded
                     // back and forth for a turn each) is skipped and the plan made again without it.
@@ -21765,6 +21782,7 @@ public sealed partial class AutonomousTestWorker(
                 }
             }
         }
+        _cycleStage = "choosing an objective: after the port trade search";
         if (gameActionsEnabled &&
             currentRefurbPortClass == 9 &&
             situation.Snapshot is { CurrentSector: { } starDockTradeSector } starDockTradeSnapshot &&
