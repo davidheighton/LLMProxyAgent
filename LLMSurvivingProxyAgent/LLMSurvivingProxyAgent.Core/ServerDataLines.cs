@@ -27,6 +27,7 @@ public static class ServerDataLines
         // and the dock menu's question before its "?".
         @"^\s*Here's a list of some of our specials today:\s*$|" +
         @"^\s*Enter your choice \[[A-Z]\]\s*$|" +
+        @"^\s*Commerce report for:?\s*$|" + // before its date and time (corp-a's member 02, 2026-12-23 06:38)
         @"^\s*(?:(?:Traders|Ships|Fighters|Planets|Ports|Beacon|Mines|Limpets|NavHaz|Federals|Aliens|Warps to Sector\(s\))\s*:" +
         @"|[A-Z][\w']*(?: [A-Z][\w']*)*\s{2,}:" +
         @"|Deployed Fighters Report\b" +

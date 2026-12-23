@@ -5571,7 +5571,10 @@ internal sealed class MtcGameCommandSender(
                         }
                         return "Q";
                     }, MaxUses: 2, SettleFirst: true),
-                    new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 10)
+                    new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 10),
+                    // "C" on a planet without a citadel offers to build one: a menu read never does (corp-a's member 02 on Farm 1
+                    // left the offer open, and the planet leave after it timed out, 2026-12-23 06:37).
+                    new(new Regex(@"Do you wish to construct one\?", RegexOptions.IgnoreCase), (_, _) => "N", MaxUses: 1)
                 ],
             prompt => (helpOnly || helpSent) && back(prompt),
             cancellationToken).ConfigureAwait(false);

@@ -7290,7 +7290,16 @@ public sealed partial class AutonomousTestWorker(
         IReadOnlyList<(string Name, int Level)> seen = planets.GetCitadelPlanetsFromLandingList(currentAgentIdForCitadels, home.Value);
         if (seen.Count > 0)
         {
+            bool changed = !seen.SequenceEqual(_homeCitadelPlanets);
             _homeCitadelPlanets = seen;
+            if (changed && currentAgentIdForCitadels.Length > 0)
+            {
+                // Saved, so a restart does not fall back to "Farm 1" for the treasury until the next landing list (corp-a's
+                // member 02 landed there after each restart and timed out leaving, about hourly, 2026-12-23 03:22-06:37).
+                _ = SavePlanetFarmAsync(currentAgentIdForCitadels, "Citadel",
+                    "Home citadels: " + string.Join(", ", seen.Select(citadel => $"{citadel.Name} (level {citadel.Level})")) + ".",
+                    CancellationToken.None);
+            }
         }
     }
     private string currentAgentIdForCitadels = string.Empty;
@@ -8922,6 +8931,16 @@ public sealed partial class AutonomousTestWorker(
         }
         // The first citadel's colonist shortfall survives a restart (corp-b's CEO, restarted at 02:04, took its next load to the away
         // site 4225 before visiting the citadel again, 2026-12-23 02:33).
+        if (_homeCitadelPlanets.Count == 0 &&
+            agent.Configuration.TryGetValue("Citadel:HomePlanets", out string? citadelsText) && !string.IsNullOrWhiteSpace(citadelsText))
+        {
+            _homeCitadelPlanets = citadelsText.Split(';', StringSplitOptions.RemoveEmptyEntries)
+                .Select(entry => entry.Split('|'))
+                .Where(parts => parts.Length == 2 && parts[0].Length > 0 &&
+                                int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out _))
+                .Select(parts => (parts[0], int.Parse(parts[1], CultureInfo.InvariantCulture)))
+                .ToList();
+        }
         if (_citadelWantsColonists is null &&
             agent.Configuration.TryGetValue("Citadel:WantsColonists", out string? wantsText) &&
             wantsText?.Split('|') is [var wantsPlanet, var wantsAt] && wantsPlanet.Length > 0 &&
@@ -8980,6 +8999,8 @@ public sealed partial class AutonomousTestWorker(
             }
             agent.Configuration[PlanetKey("NameSequence")] = _planetFarm.NameSequence.ToString(CultureInfo.InvariantCulture);
             agent.Configuration["Home:Beacon"] = _homeBeaconDeployed ? "true" : "false";
+            agent.Configuration["Citadel:HomePlanets"] = string.Join(";",
+                _homeCitadelPlanets.Select(citadel => $"{citadel.Name}|{citadel.Level.ToString(CultureInfo.InvariantCulture)}"));
             agent.Configuration["Citadel:WantsColonists"] = _citadelWantsColonists is { } wantsSaved
                 ? $"{wantsSaved.Planet}|{wantsSaved.At.ToString("O", CultureInfo.InvariantCulture)}"
                 : string.Empty;
