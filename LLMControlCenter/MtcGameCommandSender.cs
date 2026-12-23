@@ -5415,6 +5415,9 @@ internal sealed class MtcGameCommandSender(
                         return itemAnswered || EmporiumReplied() ? "Q" : PlanetDialogSkip;
                     },
                     MaxUses: 4),
+                // The menu listing's heading, caught unterminated: not a question (corp-a's CEO, 2026-12-23 00:26, stopped at
+                // "The Emporium Daily Specials:" on a '?' capture).
+                new(new Regex(@"Emporium Daily Specials", RegexOptions.IgnoreCase), (_, _) => PlanetDialogSkip, MaxUses: 6),
                 // Long-range scanners: the Holographic one, or the Density one when asked for (D).
                 new(new Regex(@"Which would you like\? \(H/D/Quit\)", RegexOptions.IgnoreCase), (_, _) =>
                 {
