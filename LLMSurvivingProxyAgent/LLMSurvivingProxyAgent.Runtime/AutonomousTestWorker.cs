@@ -5442,7 +5442,9 @@ public sealed partial class AutonomousTestWorker(
         }
         await PostTeamAsync(currentAgentId, "ship",
             $"{shipType}|{situation.Snapshot.Ship.Fighters}|{(experience is { } posted ? posted.ToString(CultureInfo.InvariantCulture) : string.Empty)}" +
-            (situation.Snapshot.FuelOre is { } postedFuel ? $"|{postedFuel}" : string.Empty),
+            // Fuel keeps its place (empty when unknown) so the credits after it parse; the CEO sizes hull orders from them.
+            $"|{(situation.Snapshot.FuelOre is { } postedFuel ? postedFuel.ToString(CultureInfo.InvariantCulture) : string.Empty)}" +
+            (situation.Snapshot.SynchronizedCredits is { } postedCredits ? $"|{postedCredits.ToString(CultureInfo.InvariantCulture)}" : string.Empty),
             cancellationToken).ConfigureAwait(false);
         // A hull the catalog does not list is a captured alien ship (user, 2026-11-27): enter what flying it shows -
         // holds, fighters, shields - with the defensive odds the corp's fights against that hull imply.
@@ -5669,7 +5671,10 @@ public sealed partial class AutonomousTestWorker(
                 .Select(pair => new FleetMember(pair.Key, pair.Value, _team.Experience.GetValueOrDefault(pair.Key),
                     Commissioned: !_team.Uncommissioned.Contains(pair.Key)))
                 .ToArray();
-            long corpFunds = _lastTreasuryBalance ?? 0; // the Farm 2 treasury, read on each citadel visit
+            // The treasury plus what members carry: corp-b, with no citadel and so no treasury, had 166M and 256M aboard its
+            // earners and ordered them nothing better than the Daedalus the 160,000 floor buys (2026-12-23), while corp-a's fly Novas.
+            long corpFunds = (_lastTreasuryBalance ?? 0) +
+                             _team.ShipCredits.Where(pair => _team.ShipTypes.ContainsKey(pair.Key)).Sum(pair => pair.Value);
             IReadOnlyDictionary<string, FleetAssignment> plan = CorpFleetPlanner.PlanCorpFleet(
                 currentAgentId, fleet, _team.ShipSpecs, colonizingNeeded, _team.SoyuzPilot, corpFunds, _team.ParkedHulls.ToArray(),
                 _team.OutOfStock.Where(pair => DateTimeOffset.UtcNow - pair.Value < TimeSpan.FromHours(2)).Select(pair => pair.Key).ToArray(),
@@ -10066,6 +10071,8 @@ public sealed partial class AutonomousTestWorker(
         public List<ShipSpec> ShipSpecs { get; } = [];
         /// <summary>Latest experience per member, from the "ship" posts.</summary>
         public Dictionary<string, long> Experience { get; } = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Latest credits aboard per member, from the "ship" posts.</summary>
+        public Dictionary<string, long> ShipCredits { get; } = new(StringComparer.OrdinalIgnoreCase);
         /// <summary>The CEO's hull orders ("fleet" posts): member to ship class, empty for "keep the current ship".</summary>
         public Dictionary<string, string> FleetOrders { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, DateTimeOffset> FleetPostedAt { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -10938,6 +10945,11 @@ public sealed partial class AutonomousTestWorker(
                         int.TryParse(reportedFuel, NumberStyles.None, CultureInfo.InvariantCulture, out int mateFuel))
                     {
                         _team.ShipFuel[message.FromAgentId] = mateFuel;
+                    }
+                    if (message.Body.Split('|') is [_, _, _, _, var reportedCredits, ..] &&
+                        long.TryParse(reportedCredits, NumberStyles.None, CultureInfo.InvariantCulture, out long mateCredits))
+                    {
+                        _team.ShipCredits[message.FromAgentId] = mateCredits;
                     }
                     if (message.Body.Split('|') is [_, _, var reportedExperience, ..] &&
                         long.TryParse(reportedExperience, NumberStyles.None, CultureInfo.InvariantCulture, out long mateExperience))
