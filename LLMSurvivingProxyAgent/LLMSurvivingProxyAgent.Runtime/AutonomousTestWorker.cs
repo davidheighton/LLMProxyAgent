@@ -6078,6 +6078,8 @@ public sealed partial class AutonomousTestWorker(
     private const int FuelDepotLoads = 6; // hold loads per stocking run
     /// <summary>The Fuel Ore a first citadel needs on the largest planet classes (4,000 on Class K).</summary>
     private const int FirstCitadelFuelReserve = 4_000;
+    /// <summary>When a first citadel's visit found its depot planet short of Fuel Ore and started a fuel run for it.</summary>
+    private DateTimeOffset? _citadelFuelStockAt;
     private static readonly Regex PortClassLine =
         new(@"^\s*Ports\s*:\s*(?<name>[^,]+),\s*Class\s+(?<class>\d)\s*\((?<pattern>[BS]{3})\)", RegexOptions.Compiled);
     private readonly Dictionary<int, string> _fuelPorts = [];
@@ -6340,6 +6342,11 @@ public sealed partial class AutonomousTestWorker(
                     }
                     _fuelAboard = 0;
                     _fuelDepotStage = _fuelDepotLoadsLeft > 0 ? "Buy" : "None";
+                    if (_fuelDepotStage == "None" && _citadelFuelStockAt is not null)
+                    {
+                        _citadelFuelStockAt = null;
+                        _nextCitadelWorkAt = DateTimeOffset.UtcNow; // the stocked citadel is built now, not at the next 90-minute visit
+                    }
                     if (_fuelDepotStage == "None")
                     {
                         // The planet can warp again: re-survey it and plan the planet trade now, not at the end of the idle interval.
@@ -7067,6 +7074,21 @@ public sealed partial class AutonomousTestWorker(
                         PlanetProduct.Organics => organicsSource,
                         _ => equipmentSource
                     };
+                    if (product == PlanetProduct.FuelOre && !_homeCitadelPlanets.Any(citadel => citadel.Level > 0) &&
+                        string.Equals(planetName, FuelDepotPlanetName, StringComparison.OrdinalIgnoreCase) &&
+                        (source is null || string.Equals(source, planetName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        // The first citadel's planet is the Fuel Ore farm itself, so no farm can ferry it more: buy it at the nearest
+                        // port that sells fuel (corp-b's planet, 736 short at 2,379 a day, waited out 08:21 untouched, 2026-12-23).
+                        _citadelFuelStockAt = DateTimeOffset.UtcNow;
+                        if (_fuelDepotStage == "None")
+                        {
+                            _fuelDepotStage = "Buy";
+                            _fuelDepotLoadsLeft = 0;
+                        }
+                        log.Add($"{planetName}: stocking its Fuel Ore for the citadel from the nearest port that sells fuel");
+                        continue;
+                    }
                     if (source is null || string.Equals(source, planetName, StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
@@ -22645,6 +22667,16 @@ public sealed partial class AutonomousTestWorker(
         // At Terra on a colonist fetch, the colonists are taken first too: corp-b's CEO walked 16 hops to Terra and the citadel
         // routine sent it on to the farm site with empty holds (2026-12-23 00:51).
         bool fetchingAtTerra = currentSector == TerraSectorNumber && DateTimeOffset.UtcNow < _colonistFetchUntil;
+        // A first citadel short of Fuel Ore on the depot planet: the fuel run keeps the turn until it is done (it otherwise runs
+        // only for Mass Colonise).
+        if (_citadelFuelStockAt is { } fuelStockAt && DateTimeOffset.UtcNow - fuelStockAt < TimeSpan.FromHours(3) &&
+            _fuelDepotStage != "None" && currentSector is { } stockSector && (_team.HomeSector ?? _home?.HomeSector) is { } stockHome &&
+            situation.Snapshot is { } stockSnapshot &&
+            await Ledger("StockCitadelFuel", () => TryStockColonisingFuelAsync(currentAgentId, sessionState, situation, stockSnapshot,
+                stockSector, stockHome, cancellationToken)).ConfigureAwait(false) is { } stockResult)
+        {
+            return stockResult;
+        }
         if ((_planetFarm.ColonistsAboard > 0 || fetchingAtTerra) && RoleAllows(CorpTask.Colonize) &&
             await Ledger("RunPlanetRoutine", () => TryRunPlanetRoutineAsync(currentAgentId, sessionState, situation, currentSector,
                 starDockSector, movementEnabled, cancellationToken)).ConfigureAwait(false) is { } deliverResult)
