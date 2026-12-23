@@ -2098,6 +2098,7 @@ internal sealed class MtcGameCommandSender(
         bool followUpTradeSelected = false;
         bool sawQuantityPrompt = recoveredQuoteSelection is not null;
         bool selectedTradeForQuote = recoveredQuoteSelection is not null;
+        int portDataLineSkips = 0;
         bool selectedTradeIsSale = recoveredQuoteSelection?.SellingExistingCargo ?? false;
         TradeProduct? selectedTradeProduct = recoveredQuoteSelection?.Product;
         int? selectedQuantity = recoveredQuoteSelection?.Quantity;
@@ -2337,6 +2338,13 @@ internal sealed class MtcGameCommandSender(
             if (IsPartialPortTradeQuantityPrompt(prompt.Text))
             {
                 // The rest of the prompt (default quantity) is still arriving; wait for the complete line.
+                continue;
+            }
+
+            if (portDataLineSkips < 50 && LLMSurvivingProxyAgent.Core.ServerDataLines.MistakenForPrompt(prompt.Text))
+            {
+                // A report line caught unterminated (the "Items  Status  Trading % of max OnBoard" header, corp-a 2026-12-23 03:34).
+                portDataLineSkips++;
                 continue;
             }
 

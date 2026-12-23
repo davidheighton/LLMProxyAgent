@@ -19,6 +19,10 @@ public static class ServerDataLines
         @"^\s*Corporate command \[TL=[\d:]+\]\s*$|" +
         // A planet scan's owner line before the owner's name arrives (a Farm 4 landing, corp-b 2026-12-21, 12 times).
         @"^\s*Owned by:\s*$|" +
+        // The Hardware Emporium's price list redrawn after a purchase ("A  Cargo holds     :", corp-b 2026-12-23 03:29), and a
+        // port report's column header before its rows ("Items     Status  Trading % of max OnBoard", corp-a 03:34).
+        @"^\s*[A-Z]\s{2,}[A-Za-z][A-Za-z ]*:\s*$|" +
+        @"^\s*Items\s+Status\s+Trading\s+% of max\s+OnBoard\s*$|" +
         @"^\s*(?:(?:Traders|Ships|Fighters|Planets|Ports|Beacon|Mines|Limpets|NavHaz|Federals|Aliens|Warps to Sector\(s\))\s*:" +
         @"|[A-Z][\w']*(?: [A-Z][\w']*)*\s{2,}:" +
         @"|Deployed Fighters Report\b" +
