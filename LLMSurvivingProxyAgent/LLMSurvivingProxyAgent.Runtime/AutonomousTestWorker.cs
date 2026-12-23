@@ -737,7 +737,10 @@ public sealed partial class AutonomousTestWorker(
                 // Typed nothing more on this connection: the server's idle timeout drops it, and the reconnect logs in
                 // from a clean prompt. TWGS may instead accept the mangled name as a new user and wait at its game menu
                 // (observed 2026-11-26: "QQTRADER..." sat there for minutes): quit TWGS from that menu, never pick a game.
-                if (string.Equals(promptSurface, "GameSelection", StringComparison.OrdinalIgnoreCase) &&
+                bool atGameSelection = string.Equals(promptSurface, "GameSelection", StringComparison.OrdinalIgnoreCase);
+                // The game's own menu ("T - Play Trade Wars 2002 ... X - Exit", "Enter your choice:"), reached when a key picked a game.
+                bool atGameModuleMenu = RawPromptText(sessionEvent.Event).Contains("Enter your choice", StringComparison.OrdinalIgnoreCase);
+                if ((atGameSelection || atGameModuleMenu) &&
                     !corruptedLoginQuitSent &&
                     loginInputSender is not null)
                 {
@@ -745,9 +748,12 @@ public sealed partial class AutonomousTestWorker(
                     corruptedLoginQuitAt = DateTimeOffset.UtcNow;
                     try
                     {
-                        // Q for menus that quit with it, then X: exiled.org's game menu lists "X - Exit" and ignored the Q
-                        // (corp-b's CEO sat at "Enter your choice:" 18+ minutes, 2026-12-21 22:51). The menu reads a line: without Enter the X sat echoed on it (2026-12-22 02:04).
-                        await loginInputSender.SendLoginInputAsync(agentId, "QX\r"u8.ToArray(), stoppingToken).ConfigureAwait(false);
+                        // Q alone at exiled.org's game selection "[A][B][C][D][E][X][Z][#]": it returns to the TWGS name prompt,
+                        // which logs in cleanly. The X once sent after it is Game X there: corp-b's CEO and member 03 were taken
+                        // into the game's menu and sat at "Enter your choice:" for two hours (2026-12-23 14:49-16:40). From that
+                        // menu "X - Exit" (with Enter: it reads a line) leaves the game for the selection again.
+                        byte[] quit = atGameSelection ? "Q"u8.ToArray() : "X\r"u8.ToArray();
+                        await loginInputSender.SendLoginInputAsync(agentId, quit, stoppingToken).ConfigureAwait(false);
                         statusStore?.SetActivity(agentId, "Quit the TWGS menu after a mangled login name; reconnecting cleanly");
                     }
                     catch (Exception exception) when (exception is not OperationCanceledException)
