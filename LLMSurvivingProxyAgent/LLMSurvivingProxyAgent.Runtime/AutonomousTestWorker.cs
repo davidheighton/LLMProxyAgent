@@ -6080,6 +6080,9 @@ public sealed partial class AutonomousTestWorker(
     private const int FirstCitadelFuelReserve = 4_000;
     /// <summary>When a first citadel's visit found its depot planet short of Fuel Ore and started a fuel run for it.</summary>
     private DateTimeOffset? _citadelFuelStockAt;
+    /// <summary>A port trade search still running from an earlier cycle, and the sector it plans from.</summary>
+    private (int Sector, Task<AutonomousPortTradeOpportunity?> Search)? _portTradeSearch;
+    private static readonly TimeSpan PortTradeSearchWait = TimeSpan.FromSeconds(20);
     private static readonly Regex PortClassLine =
         new(@"^\s*Ports\s*:\s*(?<name>[^,]+),\s*Class\s+(?<class>\d)\s*\((?<pattern>[BS]{3})\)", RegexOptions.Compiled);
     private readonly Dictionary<int, string> _fuelPorts = [];
@@ -21704,6 +21707,43 @@ public sealed partial class AutonomousTestWorker(
                 var excludedSellers = new HashSet<int>(sessionState.PortTradeAttemptedSectors);
                 for (int replan = 0; replan < 4; replan++)
                 {
+                    if (replan == 0)
+                    {
+                        // The first plan waits at most 20 s: corp-b's earner stalled 100 s at a time in it, four times in eleven
+                        // minutes (2026-12-23 09:51-10:02). A search still running finishes for a later cycle in the same sector.
+                        if (_portTradeSearch is { } running && running.Sector != tradeSector)
+                        {
+                            _portTradeSearch = null;
+                        }
+                        _portTradeSearch ??= (tradeSector, portTradeOpportunityProvider.GetOpportunityAsync(
+                            tradeSector,
+                            sessionState.PreviousSector,
+                            nextRouteSector,
+                            tradeSnapshot,
+                            CancellationToken.None,
+                            excludedSellers,
+                            needsFuelOreForDockShopper ? TradeProduct.FuelOre : null));
+                        Task<AutonomousPortTradeOpportunity?> search = _portTradeSearch.Value.Search;
+                        if (await Task.WhenAny(search, Task.Delay(PortTradeSearchWait, cancellationToken)).ConfigureAwait(false) != search)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            portTradeOpportunity = null;
+                            break;
+                        }
+                        _portTradeSearch = null;
+                        try
+                        {
+                            portTradeOpportunity = await search.ConfigureAwait(false);
+                        }
+                        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                        {
+                            logger.LogWarning(exception, "Port trade search failed for agent {AgentId}.", currentAgentId);
+                            portTradeOpportunity = null;
+                            break;
+                        }
+                    }
+                    else
+                    {
                     portTradeOpportunity = await portTradeOpportunityProvider.GetOpportunityAsync(
                         tradeSector,
                         sessionState.PreviousSector,
@@ -21712,6 +21752,7 @@ public sealed partial class AutonomousTestWorker(
                         cancellationToken,
                         excludedSellers,
                         needsFuelOreForDockShopper ? TradeProduct.FuelOre : null).ConfigureAwait(false);
+                    }
                     // The map's stock can be stale; a port that just reported nearly none (1-2 Fuel Ore traded
                     // back and forth for a turn each) is skipped and the plan made again without it.
                     if (portTradeOpportunity is not { SellingExistingCargo: false } buyPlan ||
