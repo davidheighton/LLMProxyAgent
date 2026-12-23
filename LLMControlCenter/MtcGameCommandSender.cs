@@ -2124,6 +2124,8 @@ internal sealed class MtcGameCommandSender(
                     candidate.Timestamp >= submittedAt &&
                     candidate.Timestamp > lastHandledPromptAt &&
                     !IsPartialPortTradeQuantityPrompt(candidate.Text) &&
+                    // A status line caught unterminated is no prompt ("You have 1,007,194 credits", 2026-12-23 14:29).
+                    !LLMSurvivingProxyAgent.Core.ServerDataLines.MistakenForPrompt(candidate.Text) &&
                     !IsAnsweredPortTradePromptEcho(
                         candidate.Text,
                         answeredQuantityPrompts,
@@ -2393,13 +2395,12 @@ internal sealed class MtcGameCommandSender(
             return false;
         }
 
-        string submittedOfferText = prompt[offerMatch.Length..].Trim();
-        return long.TryParse(
-                submittedOfferText.Replace(",", string.Empty, StringComparison.Ordinal),
-                NumberStyles.None,
-                CultureInfo.InvariantCulture,
-                out long submittedOffer) &&
-            answeredOfferPrices.Contains(submittedOffer);
+        string submittedOfferText = prompt[offerMatch.Length..].Trim().Replace(",", string.Empty, StringComparison.Ordinal);
+        // The echo can be caught part-typed ("Your offer [927] ? 9" for an answer of 927, corp-a's member 03, 2026-12-23 14:28):
+        // the start of an answer sent is its echo too.
+        return submittedOfferText.Length > 0 && submittedOfferText.All(char.IsAsciiDigit) &&
+               answeredOfferPrices.Any(price => price.ToString(CultureInfo.InvariantCulture)
+                   .StartsWith(submittedOfferText, StringComparison.Ordinal));
     }
 
     private sealed record PortTradeQuoteSelection(
