@@ -21716,14 +21716,20 @@ public sealed partial class AutonomousTestWorker(
                         {
                             _portTradeSearch = null;
                         }
-                        _portTradeSearch ??= (tradeSector, portTradeOpportunityProvider.GetOpportunityAsync(
+                        // On a worker thread: the search does its heavy work before its first await, so called inline it held the
+                        // cycle for its whole run and the 20 s bound never applied (2026-12-23 13:28-13:37, four 100 s stalls).
+                        int? searchPrevious = sessionState.PreviousSector;
+                        IReadOnlySet<int> searchExcluded = new HashSet<int>(excludedSellers);
+                        TradeProduct? searchWanted = needsFuelOreForDockShopper ? TradeProduct.FuelOre : null;
+                        IAutonomousPortTradeOpportunityProvider searchProvider = portTradeOpportunityProvider;
+                        _portTradeSearch ??= (tradeSector, Task.Run(() => searchProvider.GetOpportunityAsync(
                             tradeSector,
-                            sessionState.PreviousSector,
+                            searchPrevious,
                             nextRouteSector,
                             tradeSnapshot,
                             CancellationToken.None,
-                            excludedSellers,
-                            needsFuelOreForDockShopper ? TradeProduct.FuelOre : null));
+                            searchExcluded,
+                            searchWanted)));
                         Task<AutonomousPortTradeOpportunity?> search = _portTradeSearch.Value.Search;
                         if (await Task.WhenAny(search, Task.Delay(PortTradeSearchWait, cancellationToken)).ConfigureAwait(false) != search)
                         {
@@ -21753,14 +21759,18 @@ public sealed partial class AutonomousTestWorker(
                             portTradeOpportunity = null;
                             break;
                         }
-                        Task<AutonomousPortTradeOpportunity?> replanSearch = portTradeOpportunityProvider.GetOpportunityAsync(
+                        int? replanPrevious = sessionState.PreviousSector;
+                        IReadOnlySet<int> replanExcluded = new HashSet<int>(excludedSellers);
+                        TradeProduct? replanWanted = needsFuelOreForDockShopper ? TradeProduct.FuelOre : null;
+                        var replanProvider = portTradeOpportunityProvider;
+                        Task<AutonomousPortTradeOpportunity?> replanSearch = Task.Run(() => replanProvider.GetOpportunityAsync(
                             tradeSector,
-                            sessionState.PreviousSector,
+                            replanPrevious,
                             nextRouteSector,
                             tradeSnapshot,
                             CancellationToken.None,
-                            new HashSet<int>(excludedSellers),
-                            needsFuelOreForDockShopper ? TradeProduct.FuelOre : null);
+                            replanExcluded,
+                            replanWanted));
                         if (await Task.WhenAny(replanSearch, Task.Delay(left, cancellationToken)).ConfigureAwait(false) != replanSearch)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
