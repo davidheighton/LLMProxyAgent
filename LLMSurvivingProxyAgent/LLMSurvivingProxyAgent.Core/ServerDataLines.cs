@@ -21,6 +21,9 @@ public static class ServerDataLines
         // "Claimed by:" on a Farm 1 landing (corp-a 2026-12-23 04:54), and the whole line caught before the next one
         // ("Owned by: Meridian Collective [1]", corp-a's CEO landing on Farm 1, 2026-12-23 19:01).
         @"^\s*(?:Owned|Claimed) by:(?:\s+[^?]*)?$|" +
+        // A planet's citadel upgrade in progress, often caught part-way ("Planetary TransWarp Drive under construction, 1 day(s)",
+        // corp-a's CEO landing on Farm 1, 2026-12-24 05:05).
+        @"^\s*[A-Za-z][A-Za-z ]* under construction,[\sA-Za-z\d().]*$|" +
         // A planet's display heading caught before its name ("Planet #85 in sector 4225:", corp-b's CEO landing, 2026-12-23 19:52).
         @"^\s*Planet #\d*(?: in sector \d+:?(?:\s+[^?]*)?)?\s*$|" +
         // The Hardware Emporium's price list redrawn after a purchase ("A  Cargo holds     :", corp-b 2026-12-23 03:29), and a
