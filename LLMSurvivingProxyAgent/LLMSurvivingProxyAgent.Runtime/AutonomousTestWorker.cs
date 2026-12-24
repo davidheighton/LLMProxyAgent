@@ -5544,6 +5544,8 @@ public sealed partial class AutonomousTestWorker(
     }
 
     /// <summary>This member's planet farm site when the CEO sent it away from home, else null.</summary>
+    private DateTimeOffset _rivalFarmSiteNotedAt = DateTimeOffset.MinValue;
+
     private int? AwayFarmSector =>
         _team.FarmSites.TryGetValue(agentId, out int site) && site > 0 && site != (_team.HomeSector ?? _home?.HomeSector)
             ? site
@@ -9380,6 +9382,23 @@ public sealed partial class AutonomousTestWorker(
                 await SavePlanetFarmAsync(currentAgentId, "PlanetColonists", outcome, cancellationToken).ConfigureAwait(false);
                 episodeSupervisor?.ReportMilestone(EpisodeMilestone.PlanetColonized, outcome);
                 return RecordPlanetStep(currentAgentId, situation, "Colonists delivered", "LeaveColonists", outcome);
+            }
+
+            // Never seed planets at an away site a rival holds: corp-a's defender reported 4643 as Halcyon's ("rival-site") and
+            // launched two Genesis torpedoes there two seconds later (2026-12-23 23:32 and 23:48). Home is defended, so only away sites.
+            if (creating && awaySite is { } contestedSite &&
+                _rivalSites.TryGetValue(contestedSite, out RivalSite? rivalHeld) &&
+                DateTimeOffset.UtcNow - rivalHeld.SeenAt < SiteIntelLasts)
+            {
+                if (DateTimeOffset.UtcNow >= _rivalFarmSiteNotedAt.AddHours(1))
+                {
+                    _rivalFarmSiteNotedAt = DateTimeOffset.UtcNow;
+                    await SavePlanetFarmAsync(currentAgentId, "PlanetFarm",
+                        $"No Genesis launch at farm site {contestedSite}: {rivalHeld.GuardOwner ?? "a rival"} holds it " +
+                        $"({rivalHeld.GuardFighters:N0} fighter(s), {rivalHeld.Planets.Count} planet(s), seen {rivalHeld.SeenAt:HH:mm}Z).",
+                        cancellationToken).ConfigureAwait(false);
+                }
+                return null;
             }
 
             if (creating)
