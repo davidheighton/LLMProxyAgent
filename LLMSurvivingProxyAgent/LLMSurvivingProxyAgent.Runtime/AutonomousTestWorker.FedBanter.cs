@@ -12,8 +12,10 @@ namespace LLMSurvivingProxyAgent.Runtime;
 /// </summary>
 public sealed partial class AutonomousTestWorker
 {
-    private static readonly TimeSpan FedReplyWindow = TimeSpan.FromMinutes(4);
-    private static readonly TimeSpan FedPendingLasts = TimeSpan.FromMinutes(5);
+    // Members are rarely idle at a Command prompt (earners run World Trade, the CEO its routines): on the first day corp-a's
+    // defender heard Halcyon's 07:12 taunt and only came free at 07:23 (2026-12-24), past a 4-minute window.
+    private static readonly TimeSpan FedReplyWindow = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan FedPendingLasts = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan FedHeardLasts = TimeSpan.FromHours(2);
     private const int FedHeardKept = 14;
 
