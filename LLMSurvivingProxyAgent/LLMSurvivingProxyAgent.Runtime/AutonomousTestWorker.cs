@@ -9740,10 +9740,10 @@ public sealed partial class AutonomousTestWorker(
     /// of a dozen hops. With no Fuel Ore aboard, buy a hold-load at this sector's port first (once per sector). Any
     /// jump that cannot be made falls back to the ordinary hop-by-hop travel routine.
     /// </summary>
-    /// <summary>Whether the walking route's first hop is a sector the look-ahead holo scan refused to enter.</summary>
+    /// <summary>Whether the walking route's first hop is a sector the look-ahead holo scan refused to enter, with no way round it.</summary>
     private async Task<bool> FirstHopRefusedAsync(int origin, int target, AutonomousTestSessionState sessionState, CancellationToken cancellationToken)
     {
-        if (gameWorldProvider is null || _lookAheadRefused.IsEmpty)
+        if (gameWorldProvider is null || _lookAheadRefused.IsEmpty && sessionState.HostileSectors.Count == 0)
         {
             return false;
         }
@@ -9751,8 +9751,11 @@ public sealed partial class AutonomousTestWorker(
             .ConfigureAwait(false);
         IReadOnlyList<int> avoiding = await gameWorldProvider.GetRouteAvoidingAsync(origin, target, GetRouteAvoidSectors(sessionState), cancellationToken)
             .ConfigureAwait(false);
+        // Refused by the look-ahead's alien test, or by the territory test (a race's fighters there: corp-a's earner's 28721 was
+        // "1 (The Cardassians) [Offensive]", 2026-12-24).
         bool refused = route.Count >= 2 &&
-                       _lookAheadRefused.TryGetValue(route[1], out DateTimeOffset until) && until > DateTimeOffset.UtcNow;
+                       (_lookAheadRefused.TryGetValue(route[1], out DateTimeOffset until) && until > DateTimeOffset.UtcNow ||
+                        sessionState.HostileSectors.Contains(route[1]));
         // Refused, and no other way round it.
         return refused && (avoiding.Count < 2 || avoiding[1] == route[1]);
     }
