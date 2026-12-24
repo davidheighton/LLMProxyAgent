@@ -4853,7 +4853,9 @@ internal sealed class MtcGameCommandSender(
                 }, MaxUses: 4, SettleFirst: true),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 3)
             ],
-            IsMainCommandPromptText,
+            // Done only once the settings were opened: in a toll flood a reprinted Command prompt came between the C and the
+            // Computer menu, ended the dialog at once and left corp-b's 03 in the Computer menu (2026-12-24 00:49).
+            prompt => settingsOpened && IsMainCommandPromptText(prompt),
             cancellationToken).ConfigureAwait(false);
         string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
         bool? finalState = lines.Where(line => SilenceSettingLine.IsMatch(line))
@@ -7688,7 +7690,9 @@ internal sealed class MtcGameCommandSender(
                 new(new Regex(@"\(Y/N\)|\[Y/N\]|clear|sure", RegexOptions.IgnoreCase), (_, _) => "Y", MaxUses: 3),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 3)
             ],
-            IsMainCommandPromptText,
+            // Done only once the Computer was opened, as with the silence setting: a Command prompt reprinted by a toll flood
+            // before the Computer menu must not end the visit.
+            prompt => computerOpened && IsMainCommandPromptText(prompt),
             cancellationToken).ConfigureAwait(false);
         string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
         TWXProxy.Core.GlobalModules.DebugLog($"[Avoid] cleared all: {string.Join(" / ", lines.TakeLast(10))}\n");
