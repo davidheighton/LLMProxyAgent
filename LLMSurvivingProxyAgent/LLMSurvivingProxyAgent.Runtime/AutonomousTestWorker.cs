@@ -1981,17 +1981,26 @@ public sealed partial class AutonomousTestWorker(
     public static bool ShunsCombatSector(int? knownAlienFighters, int ourFighters) =>
         knownAlienFighters is not { } known || known <= 0 || ourFighters < known * 2L;
 
+    // Sectors the look-ahead holo scan refused to enter, until when. The look-ahead weighs our learned losses per kill, so it
+    // can refuse an alien the plain "twice its fighters" test would let us through; routes and exits must agree with it
+    // (observed 2026-12-24 12:24-12:40: corp-a's earner was routed home through 28721 every minute, the look-ahead
+    // cancelled each move, and the earner sat in that sector for 16 minutes).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, DateTimeOffset> _lookAheadRefused = new();
+
     private IEnumerable<int> ActiveCombatSectors(DateTimeOffset now) =>
         _combatSectors
             .Where(entry => entry.Value > now &&
                             ShunsCombatSector(_combatSectorFighters.TryGetValue(entry.Key, out int known) ? known : null, _ourFighters))
-            .Select(entry => entry.Key);
+            .Select(entry => entry.Key)
+            .Concat(_lookAheadRefused.Where(entry => entry.Value > now).Select(entry => entry.Key))
+            .Distinct();
 
     // The exits the last movement filter removed and why, for the "no allowed exit" message.
     private string _lastExitFilter = string.Empty;
 
     private bool IsAvoidedSector(int sector) =>
         _serverAvoidedSectors.ContainsKey(sector) ||
+        _lookAheadRefused.TryGetValue(sector, out DateTimeOffset refusedUntil) && refusedUntil > DateTimeOffset.UtcNow ||
         _combatSectors.TryGetValue(sector, out DateTimeOffset until) && until > DateTimeOffset.UtcNow &&
         ShunsCombatSector(_combatSectorFighters.TryGetValue(sector, out int known) ? known : null, _ourFighters);
 
@@ -24577,6 +24586,7 @@ public sealed partial class AutonomousTestWorker(
             {
                 _combatSectors[decision.TargetSector] = DateTimeOffset.UtcNow + CombatSectorAvoidDuration;
                 _combatSectorFighters[decision.TargetSector] = danger.Fighters;
+                _lookAheadRefused[decision.TargetSector] = DateTimeOffset.UtcNow + CombatSectorAvoidDuration;
                 sessionState.Travel = null;
                 string dangerText = $"{danger.Race} {danger.Rank} {danger.Name} ({danger.ShipType ?? "unknown ship"}, {danger.Fighters:N0} fighters)".Replace("  ", " ");
                 if (!string.IsNullOrWhiteSpace(teamId))
