@@ -4871,6 +4871,28 @@ internal sealed class MtcGameCommandSender(
         return finalState;
     }
 
+    public async Task SendFederationMessageAsync(
+        string agentId,
+        string message,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        ValidateGameText(message, 155, nameof(message));
+        EnsureAtCommandPromptFor("Sending a Federation comm-link message");
+        MtcRpcActionResult opened = await submitCommand("`", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (!opened.Success)
+        {
+            throw new InvalidOperationException($"MTC rejected the Federation comm-link key: {opened.Message}");
+        }
+        await Task.Delay(TimeSpan.FromMilliseconds(300), cancellationToken).ConfigureAwait(false);
+        MtcRpcActionResult sent = await submitCommand(message, true).WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (!sent.Success)
+        {
+            throw new InvalidOperationException($"MTC rejected the Federation comm-link message: {sent.Message}");
+        }
+        TWXProxy.Core.GlobalModules.DebugLog($"[FedComm] said: {message}\n");
+    }
+
     public async Task SendSubspaceMessageAsync(
         string agentId,
         string message,

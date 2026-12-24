@@ -370,6 +370,13 @@ public interface IAutonomousPlanetOperations
         bool silenced,
         CancellationToken cancellationToken = default) => Task.FromResult<bool?>(null);
 
+    /// <summary>At a Command prompt: sends one line on the public Federation comm-link (`). Not every host can.</summary>
+    Task SendFederationMessageAsync(
+        string agentId,
+        string message,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This host cannot send on the Federation comm-link.");
+
     /// <summary>At a Command prompt: sends one line on the current sub-space radio channel (').</summary>
     Task SendSubspaceMessageAsync(
         string agentId,

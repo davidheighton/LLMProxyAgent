@@ -68,6 +68,7 @@ public static class PolicyRegistry
         W("RunTeamCorporation", "corp", "Create or join the team corporation.", holdable: false),
         S("AnswerDistress", "distress", "Answer a corp mate's distress call."),
         W("SayCorpChat", "corp", "Corp chat."),
+        W("SayFedComm", "corp", "Banter on the Federation comm-link in the member's own words."),
         S("RunEscort", "escort-swap", "Escort a ship carrying profits."),
         S("RunSwap", "escort-swap", "Swap ships with a mate."),
         S("RequestSwap", "escort-swap", "Ask for a swap."),

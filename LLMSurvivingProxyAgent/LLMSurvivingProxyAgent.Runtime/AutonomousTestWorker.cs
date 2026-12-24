@@ -46,7 +46,8 @@ public sealed partial class AutonomousTestWorker(
     IPlaybookGuidanceProvider? playbookGuidanceProvider = null,
     string? playbookMemoryId = null,
     ModelConfiguration? pilotModelTemplate = null,
-    ModelConfiguration? identityModelTemplate = null) : BackgroundService
+    ModelConfiguration? identityModelTemplate = null,
+    IFedBanterProvider? fedBanterProvider = null) : BackgroundService
 {
     public const int UnlimitedActionsPerSession = 0;
     private const int KnownHighRiskSector = 99;
@@ -22453,6 +22454,8 @@ public sealed partial class AutonomousTestWorker(
             }
                 return null;
             },
+            ["SayFedComm"] = async () =>
+                await TrySayFedBanterAsync(currentAgentId, sessionState, situation, cancellationToken).ConfigureAwait(false),
             ["RunEscort"] = async () =>
             {
     if (await TryRunEscortAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken).ConfigureAwait(false) is { } escortStep)
