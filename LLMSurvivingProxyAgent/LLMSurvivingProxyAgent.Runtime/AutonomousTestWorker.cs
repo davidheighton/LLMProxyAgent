@@ -9740,6 +9740,23 @@ public sealed partial class AutonomousTestWorker(
     /// of a dozen hops. With no Fuel Ore aboard, buy a hold-load at this sector's port first (once per sector). Any
     /// jump that cannot be made falls back to the ordinary hop-by-hop travel routine.
     /// </summary>
+    /// <summary>Whether the walking route's first hop is a sector the look-ahead holo scan refused to enter.</summary>
+    private async Task<bool> FirstHopRefusedAsync(int origin, int target, AutonomousTestSessionState sessionState, CancellationToken cancellationToken)
+    {
+        if (gameWorldProvider is null || _lookAheadRefused.IsEmpty)
+        {
+            return false;
+        }
+        IReadOnlyList<int> route = await gameWorldProvider.GetRouteAvoidingAsync(origin, target, new HashSet<int>(), cancellationToken)
+            .ConfigureAwait(false);
+        IReadOnlyList<int> avoiding = await gameWorldProvider.GetRouteAvoidingAsync(origin, target, GetRouteAvoidSectors(sessionState), cancellationToken)
+            .ConfigureAwait(false);
+        bool refused = route.Count >= 2 &&
+                       _lookAheadRefused.TryGetValue(route[1], out DateTimeOffset until) && until > DateTimeOffset.UtcNow;
+        // Refused, and no other way round it.
+        return refused && (avoiding.Count < 2 || avoiding[1] == route[1]);
+    }
+
     private async Task<AutonomousTestActionResult?> TravelPreferTransWarpAsync(
         string currentAgentId,
         AutonomousTestSessionState sessionState,
@@ -9809,7 +9826,11 @@ public sealed partial class AutonomousTestWorker(
             target == _lastKnownStarDockSector ||
             _home is { HomeSector: var homeSector } && target == homeSector && _homeBeaconDeployed ||
             // An away farm with our locator fighter.
-            target == _farmBeaconSector && target == AwayFarmSector;
+            target == _farmBeaconSector && target == AwayFarmSector ||
+            // Home, when the only way out is past an alien the look-ahead refused: the corp's home is held by our fighters, and
+            // walking is impossible (observed 2026-12-24 12:24-13:20: corp-a's earner, TransWarp fitted and 180 Fuel Ore aboard,
+            // sat in 21850 for an hour because every route home went through 28721 and its alien).
+            label == "home" && target != origin && await FirstHopRefusedAsync(origin, target, sessionState, cancellationToken).ConfigureAwait(false);
         string? shipClass = EpisodeGoalEvaluator.ShipClassOf(situation.Snapshot?.Ship?.ShipType);
         // The strike defender jumps only with its strike reserve aboard: top it up at this port rather than fall back to a
         // hop-by-hop route (observed 2026-12-05 03:31: 02 fled to Sol with 174 Fuel Ore and a Hideki in tow, then sat with
