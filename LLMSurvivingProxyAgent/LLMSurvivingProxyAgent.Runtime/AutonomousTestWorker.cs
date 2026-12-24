@@ -2879,6 +2879,14 @@ public sealed partial class AutonomousTestWorker(
         await PostTeamAsync(currentAgentId, "avoid", CorpAvoidLedger.FormatPost(evidence), cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// A race's guard fighters a well-armed ship simply crosses: no mines, not the race's own space, and fewer than a
+    /// hundredth of our fighters (observed 2026-12-24 12:24-14:00: "1 (The Cardassians) [Offensive]" in 28721 kept corp-a's
+    /// 74,000-fighter earner in 21850 for an hour and a half, the only way home).
+    /// </summary>
+    public static bool CrossesRaceGuard(HostileTerritoryEvidence evidence, int ourFighters) =>
+        evidence.Kind == AvoidKind.RaceFighters && ourFighters >= 10_000 && evidence.Fighters * 100 <= ourFighters;
+
     private static HostileTerritoryEvidence TerritoryEvidenceFor(IAutonomousCombatOperations reader, string agentId, int sector) =>
         reader.ReadHostileTerritoryEvidence(agentId).FirstOrDefault(evidence => evidence.Sector == sector)
         ?? new HostileTerritoryEvidence(sector, AvoidKind.Legacy, 0); // refused on a scan the evidence no longer shows
@@ -24514,6 +24522,8 @@ public sealed partial class AutonomousTestWorker(
         // destroyed). Read the fresh scan once more and never enter a race's territory it shows.
         if (gameScriptRunner is IAutonomousCombatOperations territoryReader &&
             territoryReader.ReadHostileTerritorySectors(currentAgentId).Contains(decision.TargetSector) &&
+            !CrossesRaceGuard(TerritoryEvidenceFor(territoryReader, currentAgentId, decision.TargetSector),
+                refreshedMovementSituation.Snapshot?.Ship?.Fighters ?? 0) &&
             !YardEntryAllowed(currentAgentId, decision.TargetSector) &&
             // A dead end whose only warp is the hostile sector (02 sat in 6103 for 3 hours, 2026-12-07) is crossed by a heavily armed ship.
             !(currentAdjacentSectors.Count == 1 && (refreshedMovementSituation.Snapshot?.Ship?.Fighters ?? 0) >= 10_000))
@@ -24659,6 +24669,8 @@ public sealed partial class AutonomousTestWorker(
         // Vulcan fighters and 250 mines, the HoloShip warped in 0.4 s later and 125 mines destroyed it). Check again.
         if (gameScriptRunner is IAutonomousCombatOperations scannedTerritory &&
             scannedTerritory.ReadHostileTerritorySectors(currentAgentId).Contains(decision.TargetSector) &&
+            !CrossesRaceGuard(TerritoryEvidenceFor(scannedTerritory, currentAgentId, decision.TargetSector),
+                refreshedMovementSituation.Snapshot?.Ship?.Fighters ?? 0) &&
             !YardEntryAllowed(currentAgentId, decision.TargetSector) &&
             !(currentAdjacentSectors.Count == 1 && (refreshedMovementSituation.Snapshot?.Ship?.Fighters ?? 0) >= 10_000))
         {

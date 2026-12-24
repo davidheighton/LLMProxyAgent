@@ -2963,6 +2963,16 @@ public sealed class AutonomousTestWorkerTests
     }
 
     [Fact]
+    public void AWellArmedShipCrossesASmallRaceGuardButNotMinesOrRaceSpace()
+    {
+        Assert.True(AutonomousTestWorker.CrossesRaceGuard(new HostileTerritoryEvidence(28721, AvoidKind.RaceFighters, 1), 74_010));
+        Assert.False(AutonomousTestWorker.CrossesRaceGuard(new HostileTerritoryEvidence(17468, AvoidKind.RaceFighters, 50_000), 74_010));
+        Assert.False(AutonomousTestWorker.CrossesRaceGuard(new HostileTerritoryEvidence(17468, AvoidKind.Mines, 1), 74_010));
+        Assert.False(AutonomousTestWorker.CrossesRaceGuard(new HostileTerritoryEvidence(24989, AvoidKind.RaceSpace, 0), 74_010));
+        Assert.False(AutonomousTestWorker.CrossesRaceGuard(new HostileTerritoryEvidence(28721, AvoidKind.RaceFighters, 1), 500));
+    }
+
+    [Fact]
     public void AMovementPauseDoesNotBlockTheDestination()
     {
         Assert.False(AutonomousTestWorker.StopBlocksDestination("movement is disabled"));
