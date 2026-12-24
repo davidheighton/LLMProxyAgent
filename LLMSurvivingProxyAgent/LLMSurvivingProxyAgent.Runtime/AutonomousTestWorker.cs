@@ -20701,6 +20701,10 @@ public sealed partial class AutonomousTestWorker(
                         encounterAt >= sentAt)
                     {
                         sessionState.HostileSectors.Add(pendingTarget);
+                        // A trip to that very sector is refused too: an encounter on the way no longer blocks the destination, and
+                        // corp-a's CEO, sent to port 7963 for a planet trade, retreated from a rival's one fighter there 40 times in
+                        // 25 minutes (2026-12-24 14:46-15:10). Blocked, the planet trade drops the port and picks another.
+                        sessionState.TravelBlockedUntil[pendingTarget] = DateTimeOffset.UtcNow + TravelBlockDuration;
                         sessionState.ClearPendingMovement();
                         // Shared and durable: a restart once forgot the sector and flew back into 125 mines.
                         await PostAvoidAsync(currentAgentId, new HostileTerritoryEvidence(pendingTarget, AvoidKind.Retreat, 0), cancellationToken)
