@@ -5546,6 +5546,10 @@ public sealed partial class AutonomousTestWorker(
     /// <summary>This member's planet farm site when the CEO sent it away from home, else null.</summary>
     private DateTimeOffset _rivalFarmSiteNotedAt = DateTimeOffset.MinValue;
 
+    /// <summary>Whether a rival was seen holding this sector (fighters or planets) within the last day.</summary>
+    private bool RivalHoldsSite(int sector) =>
+        _rivalSites.TryGetValue(sector, out RivalSite? site) && DateTimeOffset.UtcNow - site.SeenAt < SiteIntelLasts;
+
     private int? AwayFarmSector =>
         _team.FarmSites.TryGetValue(agentId, out int site) && site > 0 && site != (_team.HomeSector ?? _home?.HomeSector)
             ? site
@@ -6976,6 +6980,9 @@ public sealed partial class AutonomousTestWorker(
         bool siteCitadelsDue = !homeCitadelsDue &&
                                AwayFarmSector is not null && _planetFarmSite == AwayFarmSector &&
                                _planetFarm.Roles.Count > 0 &&
+                               // Not at a site a rival holds: corp-a's defender flew to Halcyon-held 4643 and ran Mass Upgrade there for
+                               // its unbuilt citadel, 15 minutes each time (2026-12-23 23:33, 2026-12-24 04:21).
+                               !RivalHoldsSite(AwayFarmSector.Value) &&
                                DateTimeOffset.UtcNow >= _nextSiteCitadelWorkAt;
         if (!allowGameActions ||
             string.IsNullOrWhiteSpace(teamId) ||
@@ -9386,9 +9393,8 @@ public sealed partial class AutonomousTestWorker(
 
             // Never seed planets at an away site a rival holds: corp-a's defender reported 4643 as Halcyon's ("rival-site") and
             // launched two Genesis torpedoes there two seconds later (2026-12-23 23:32 and 23:48). Home is defended, so only away sites.
-            if (creating && awaySite is { } contestedSite &&
-                _rivalSites.TryGetValue(contestedSite, out RivalSite? rivalHeld) &&
-                DateTimeOffset.UtcNow - rivalHeld.SeenAt < SiteIntelLasts)
+            if (creating && awaySite is { } contestedSite && RivalHoldsSite(contestedSite) &&
+                _rivalSites.TryGetValue(contestedSite, out RivalSite? rivalHeld))
             {
                 if (DateTimeOffset.UtcNow >= _rivalFarmSiteNotedAt.AddHours(1))
                 {
