@@ -1,0 +1,160 @@
+{
+  "batchId": "b20261219-0225-f8461c",
+  "generatedAt": "2026-12-24T18:10:39.9031509+00:00",
+  "baseProfile": "twgs.exiled.org - Game X.json",
+  "goal": "FullyUpgradedShip",
+  "parallel": 3,
+  "wallClockMinutes": 600,
+  "episodes": 3,
+  "stateCounts": {
+    "Error": 3
+  },
+  "completionRate": 0,
+  "shipLossRate": 0.333,
+  "medianNetWorthPerTurn": null,
+  "meanReward": -8357.97,
+  "decisionSources": {
+    "Policy": 36068,
+    "Pilot": 606,
+    "PilotFallbackToPolicy": 3,
+    "PilotOverriddenByPolicy": 5,
+    "CoachRuleVeto": 0
+  },
+  "verifiedStepRate": 0.763,
+  "funnel": [
+    {
+      "milestone": "ReachedStarDock",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 20.18
+    },
+    {
+      "milestone": "DensityScanner",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 21.06
+    },
+    {
+      "milestone": "FirstProfitableTrade",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 5.87
+    },
+    {
+      "milestone": "HoloScanner",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 21.06
+    },
+    {
+      "milestone": "MaxHolds",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 479.32
+    },
+    {
+      "milestone": "MaxFighters",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 785.09
+    },
+    {
+      "milestone": "MaxShields",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 479.32
+    },
+    {
+      "milestone": "FullyUpgraded",
+      "episodesReached": 1,
+      "reachedRate": 0.333,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 5440.2
+    },
+    {
+      "milestone": "ShipPurchased",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 160.42
+    },
+    {
+      "milestone": "PlanetColonized",
+      "episodesReached": 1,
+      "reachedRate": 0.333,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 2151.56
+    },
+    {
+      "milestone": "TurnedEvil",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "SsmStarted",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    }
+  ],
+  "rows": [
+    {
+      "episodeId": "b20261219-0225-f8461c-01",
+      "agentId": "learner-f8461c-01",
+      "profileFileName": "twgs.exiled.org - Game X - learner-f8461c-01.json",
+      "state": "Error",
+      "segments": 89,
+      "steps": 15597,
+      "milestones": 9,
+      "totalReward": 31049.336,
+      "netWorthDelta": 17134373,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0,
+      "shipLost": false,
+      "endReason": "MTC exited with code -1."
+    },
+    {
+      "episodeId": "b20261219-0225-f8461c-02",
+      "agentId": "learner-f8461c-02",
+      "profileFileName": "twgs.exiled.org - Game X - learner-f8461c-02.json",
+      "state": "Error",
+      "segments": 89,
+      "steps": 9920,
+      "milestones": 9,
+      "totalReward": -48211.183,
+      "netWorthDelta": 22799270,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.037,
+      "shipLost": true,
+      "endReason": "MTC exited with code -1."
+    },
+    {
+      "episodeId": "b20261219-0225-f8461c-03",
+      "agentId": "learner-f8461c-03",
+      "profileFileName": "twgs.exiled.org - Game X - learner-f8461c-03.json",
+      "state": "Error",
+      "segments": 85,
+      "steps": 11165,
+      "milestones": 8,
+      "totalReward": -7912.064,
+      "netWorthDelta": 37627710,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.022,
+      "shipLost": false,
+      "endReason": "MTC exited with code -1."
+    }
+  ]
+}

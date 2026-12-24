@@ -1,0 +1,160 @@
+{
+  "batchId": "b20261219-0219-1cd627",
+  "generatedAt": "2026-12-24T18:17:05.3668304+00:00",
+  "baseProfile": "twgs.exiled.org - Game X.json",
+  "goal": "FullyUpgradedShip",
+  "parallel": 3,
+  "wallClockMinutes": 600,
+  "episodes": 3,
+  "stateCounts": {
+    "Error": 3
+  },
+  "completionRate": 0,
+  "shipLossRate": 0.333,
+  "medianNetWorthPerTurn": null,
+  "meanReward": 19168.468,
+  "decisionSources": {
+    "Policy": 35133,
+    "Pilot": 610,
+    "PilotFallbackToPolicy": 15,
+    "PilotOverriddenByPolicy": 31,
+    "CoachRuleVeto": 0
+  },
+  "verifiedStepRate": 0.494,
+  "funnel": [
+    {
+      "milestone": "ReachedStarDock",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 19.29
+    },
+    {
+      "milestone": "DensityScanner",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 20.28
+    },
+    {
+      "milestone": "FirstProfitableTrade",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 3.39
+    },
+    {
+      "milestone": "HoloScanner",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 20.28
+    },
+    {
+      "milestone": "MaxHolds",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 782.39
+    },
+    {
+      "milestone": "MaxFighters",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 930.96
+    },
+    {
+      "milestone": "MaxShields",
+      "episodesReached": 2,
+      "reachedRate": 0.667,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 783
+    },
+    {
+      "milestone": "FullyUpgraded",
+      "episodesReached": 1,
+      "reachedRate": 0.333,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 1374.11
+    },
+    {
+      "milestone": "ShipPurchased",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 419.41
+    },
+    {
+      "milestone": "PlanetColonized",
+      "episodesReached": 2,
+      "reachedRate": 0.667,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 1482.85
+    },
+    {
+      "milestone": "TurnedEvil",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "SsmStarted",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    }
+  ],
+  "rows": [
+    {
+      "episodeId": "b20261219-0219-1cd627-01",
+      "agentId": "learner-1cd627-01",
+      "profileFileName": "twgs.exiled.org - Game X - learner-1cd627-01.json",
+      "state": "Error",
+      "segments": 79,
+      "steps": 17183,
+      "milestones": 8,
+      "totalReward": -382.787,
+      "netWorthDelta": 14747004,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0,
+      "shipLost": false,
+      "endReason": "MTC exited with code -1."
+    },
+    {
+      "episodeId": "b20261219-0219-1cd627-02",
+      "agentId": "learner-1cd627-02",
+      "profileFileName": "twgs.exiled.org - Game X - learner-1cd627-02.json",
+      "state": "Error",
+      "segments": 79,
+      "steps": 10039,
+      "milestones": 9,
+      "totalReward": 11398.117,
+      "netWorthDelta": 25025114,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.026,
+      "shipLost": false,
+      "endReason": "MTC exited with code -1."
+    },
+    {
+      "episodeId": "b20261219-0219-1cd627-03",
+      "agentId": "learner-1cd627-03",
+      "profileFileName": "twgs.exiled.org - Game X - learner-1cd627-03.json",
+      "state": "Error",
+      "segments": 76,
+      "steps": 8567,
+      "milestones": 9,
+      "totalReward": 46490.074,
+      "netWorthDelta": 20635461,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.041,
+      "shipLost": true,
+      "endReason": "MTC exited with code -1."
+    }
+  ]
+}
