@@ -135,6 +135,66 @@ Examples:
 | `holdMinutes`, `holdSeconds` | Defaults for the maintenance hold before a stop. |
 | `keepStagedBuilds` | How many staged builds to keep. |
 
+### Running two corps at once
+
+Each corp is independent: its own team id (bus, journal, feedback and state are filtered by team id), its own corp console
+window (the launch hand-off folder is `console\<team id>`), and its own names in the game. Give each `corps.json` entry its
+own `corpName` and `shipPrefix` (the second corp might be `"Halcyon Syndicate"` / `"HS"`): the corporation, its ships
+("HS Nova 02") and its planets are then named differently, so neither corp can tell from names that the other is run by
+the same program. Entries without them keep "Meridian Collective" / "MC". The launcher passes the team id and names to the
+console, the harness and every member through `LLMCONTROL_TEAM_ID`, `LLMCONTROL_CORP_NAME` and `LLMCONTROL_CORP_PREFIX`.
+
+```powershell
+.\Corp.ps1 start -Corp corp-a
+.\Corp.ps1 start -Corp corp-b
+```
+
+What the two corps still share is the machine: one Ollama (twelve members queue for the same models, so expect slower
+turns), and the `memoryId` playbook (give each corp its own id if their lessons must not mix). Neither corp's agents are
+told about the other: another corp's ships are simply other players in the game.
+
+### Rival posture (how a corp treats the other corp)
+
+The other corporation is just another player. The CEO's strategist switches the corp between three postures (`rivalPosture`
+in its answer; the digest shows the one in force), and the choice goes on the corp bus as a `posture` post:
+
+| Posture | Rival ships | Rival planets / home sector |
+| --- | --- | --- |
+| `defensive` (start) | only one that attacked us or our planets, when we have 1.5x its fighters | never |
+| `opportunistic` | also one in our way when we have 3x its fighters | never |
+| `war` | at 1.5x its fighters | at 2x its defenses |
+
+Guardrails (`RivalDoctrine`): a change waits 30 minutes after the last; war is reached only from opportunistic and only with a
+treasury of 50,000,000 or more, and the corp drops back from war at once below that; no posture fights with under 1,000
+fighters. **Status:** ships and, under `war`, planets and guard fighters are built. `ReadSectorAliens` now also reads the sector display's "Traders" lines (name, `[corp]` tag,
+fighters, hull) as `Rivals`. At a Command prompt, outside FedSpace, a combat-role ship (not an earner or colonizer) asks
+`RivalDoctrine.MayEngage` about each rival that is not itself, not carrying our corp tag and not a corp mate; it must also pass the
+usual loss-per-kill odds check. A rival counts as provoking when the server text named it firing on us in the last ten minutes. The
+fight reuses the alien attack loop (`A`, answer `Y` to the target's "Attack <name>'s <ship>?" prompt only, kill-sized waves, no
+capture), retries the same rival no sooner than ten minutes later, and is journaled and posted as `rival-fight`. **War on planets and fighters (built from the archive, to be refined in play):** every sector display a member sees is
+checked for rival planets (names that are not ours) and rival guard fighters ("Fighters : N (belong to X)"); each sighting is a
+`RivalSite`, shared on the bus as `rival-site` and kept 24 hours. Under `war` only, a combat-role fleet ship that can commit
+20,000+ fighters (`PlanetAssaultMinimumFighters`, because a planet's own defenders are unknown until landing) takes one step per
+two minutes: in a site with rival planets and no guard left it lands (`L`, the planet's number from the landing list) and fights
+with the option/wave prompts, retreating (`R`) when our fighters drop under 2x theirs and leaving the planet if it lands
+(`AssaultPlanetAsync`); otherwise it travels to a neighbour of the weakest known site (guards first by size, planets only when
+`MayEngage` allows 2x the guard), arms an assault order (`ArmSectorAssault`) and steps in, and the fighter-encounter handler
+fights ("A", waves of up to 1.5x their fighters + 100, at most six rounds, while we hold the order's ratio) instead of paying a toll
+or retreating. The research behind it: `TW-MacroGuide.txt` (the attack order, "m <sector> z a <n>" lawnmowing, the Option
+(A,D,I,R) prompt), `combat-defense/ls-invader.ts` (land and attack with a wave on arrival) and `dny-citkilla.ts` (the planet's
+own cannon fires from the citadel, so a rival citadel can hit back). **Unverified guesses to check in play:** that the sector
+display lists a rival's planets by name, the prompt a hostile planet shows on landing, and whether a landed ship needs the Atomic
+Detonator "Z" to destroy a planet (it does not take one over; capturing a planet is not attempted). Watch the `rival-fight`
+journal lines and the `Assaulted the planet ...` entries, whose last server lines show what the game really said.
+
+**Planet Scanner (Hardware Emporium `F`, "Install Planet Scanner (Y/N)?"):** it shows a planet's creator, owner and military
+defenses from the sector, before landing, and the manual lists it for planet invasions. A planet assault needs it: a war ship
+without one travels to StarDock for it first, and the assault answers the scanner's "abort the landing?" question with yes when
+the defenders it shows are too strong. The scanner also helps every planet role (colonizers, the CEO, yard roles), so every
+ship buys it at StarDock once it has 150,000 credits to spare and no hull order waiting (50,000 for a war ship). It is
+remembered per ship, so a restart costs one more visit at which the Emporium says the ship already has it. The snapshot has no
+planet-scanner field yet (`ShipInfoParser` reads `PlanetScanner`; passing it into the snapshot would replace the memory).
+
 ### Adding a corp
 
 A corp is a harness batch whose members play under one team id. To create one, run the harness `run` command with
@@ -142,9 +202,17 @@ A corp is a harness batch whose members play under one team id. To create one, r
 
 ```powershell
 dotnet run --project LLMSurvivingProxyAgent\LLMSurvivingProxyAgent.Harness -- run `
-  --base-profile "LLMControlCenter\games\exiledTWGS  - Game X.json" --episodes 5 --parallel 5 `
-  --wall-clock-minutes 600 --cleanup false --team-id corp-y
+  --base-profile "LLMControlCenter\games\<game profile>.json" --episodes 6 --parallel 6 `
+  --wall-clock-minutes 600 --cleanup false --team-id <new team id>
 ```
+
+Use a team id no earlier game used (`corp-x` and `corp-y` are taken): state files, the bus and the journal are kept per team id.
+Before the first run, check that the server answers on the new host and port, and that the game letter in the base profile
+matches. Do not restart the game server while the corp plays without a backup of its player data: a reset removes every
+character, and the agents stop on login ("Login blocked: existing character not recognized") rather than create new ones.
+
+This first `run` opens each member in a window of its own. Once all members exist, run `.\Corp.ps1 stop` and then
+`.\Corp.ps1 start`, which docks them all in one corp console window.
 
 The batch id is printed at the start and appears in `harness status`.
 

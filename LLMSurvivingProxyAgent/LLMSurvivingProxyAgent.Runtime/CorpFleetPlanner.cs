@@ -226,21 +226,47 @@ public static class CorpFleetPlanner
 
     private static bool IsPod(string name) => name.Contains("Escape Pod", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The biggest-hold hull this member may fly (ties: TransWarp, then fewer turns per warp).</summary>
     /// <summary>
     /// A trade hull must defend its cargo (user, 2026-11-30: "Its getting more expensive to keep losing those holoships with
     /// full holds ... go back to trading in fully outfitted enterprise or better starships"; observed 05:00: 03's 188-fighter
     /// HoloShip died to 158 Breen offensive fighters at the port World Trade sent it to).
+    /// Lowered from 20,000 on 2026-12-17: on a fresh server it left only the Constellation affordable, the slowest trader per
+    /// warp, and ruled out the Daedalus (13,000 fighters, 2 turns a warp).
     /// </summary>
-    public const int TradeHullMinimumFighters = 20_000;
+    public const int TradeHullMinimumFighters = 10_000;
 
     /// <summary>
     /// Hulls StarDock sells only to Federation-commissioned players (observed 2026-11-30 06:00: "Hey! You're not commissioned by
     /// the Federation to fly the Enterprise StarShip!" for 03, reborn in a shuttle).
     /// </summary>
-    public static bool RequiresCommission(string hull) =>
-        hull.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) || hull.Contains("Imperial", StringComparison.OrdinalIgnoreCase);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> LearnedCommissionHulls = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Remembers a hull the Federation refused an uncommissioned member (Nebula, 2026-12-18: another StarDock hull behind the commission).</summary>
+    public static void LearnCommissionHull(string hull)
+    {
+        if (!string.IsNullOrWhiteSpace(hull))
+        {
+            LearnedCommissionHulls[hull.Trim()] = true;
+        }
+    }
+
+    public static bool RequiresCommission(string hull) =>
+        hull.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) || hull.Contains("Imperial", StringComparison.OrdinalIgnoreCase) ||
+        // Game X, 2026-12-18: "You're not commissioned by the Federation to fly the Nova StarShip" for 03, three orders and treasury draws.
+        hull.Contains("Nova", StringComparison.OrdinalIgnoreCase) || LearnedCommissionHulls.ContainsKey(hull.Trim());
+
+    /// <summary>Fighters plus shields at which a trade hull counts as fully defended: more adds nothing to its score.</summary>
+    public const int TradeDefenceCeiling = 50_000;
+
+    /// <summary>
+    /// Holds per turn of warping (what a trade hull earns for the time it spends), weighted up to double by the fighters and
+    /// shields it can carry to keep that cargo (user, 2026-12-17).
+    /// </summary>
+    public static double TradeScore(ShipSpec spec) =>
+        (double)spec.MaxHolds / Math.Max(1, spec.TurnsPerWarp) *
+        (1 + (double)Math.Min(spec.MaxFighters + spec.MaxShields, TradeDefenceCeiling) / TradeDefenceCeiling);
+
+    /// <summary>The best trade hull this member may fly (see <see cref="TradeScore"/>).</summary>
     public static ShipSpec? BestTradeHull(long experience, IReadOnlyList<ShipSpec> specs, bool commissioned = true, long budget = TradeHullBudget,
         IReadOnlyCollection<string>? ownedParked = null)
     {
@@ -250,7 +276,7 @@ public static class CorpFleetPlanner
                                                   OwnedCaptured(spec, ownedParked))
             .ToArray();
         ShipSpec[] armed = eligible.Where(spec => spec.MaxFighters >= TradeHullMinimumFighters).ToArray();
-        return BiggestHolds(armed.Length > 0 ? armed : eligible);
+        return BestTrader(armed.Length > 0 ? armed : eligible);
     }
 
     /// <summary>
@@ -282,16 +308,50 @@ public static class CorpFleetPlanner
             return owned.OrderByDescending(spec => spec.CombatScore).ThenByDescending(spec => spec.MaxHolds).FirstOrDefault();
         }
         ShipSpec[] armed = owned.Where(spec => spec.MaxFighters >= TradeHullMinimumFighters).ToArray();
-        return BiggestHolds(armed.Length > 0 ? armed : owned);
+        return BestTrader(armed.Length > 0 ? armed : owned);
     }
 
-    private static ShipSpec? BiggestHolds(IEnumerable<ShipSpec> specs) =>
+    private static ShipSpec? BestTrader(IEnumerable<ShipSpec> specs) =>
         specs
-            .OrderByDescending(spec => spec.MaxHolds)
+            .OrderByDescending(TradeScore)
             .ThenByDescending(spec => spec.TransWarp)
-            .ThenBy(spec => spec.TurnsPerWarp)
+            .ThenByDescending(spec => spec.MaxHolds)
             .ThenBy(spec => spec.Cost)
             .FirstOrDefault();
+
+    /// <summary>Credits the CEO keeps back when it buys its own flagship: the outfit (TransWarp drive, fighters) comes after the hull.</summary>
+    public const long CeoFlagshipReserve = 150_000;
+
+    /// <summary>
+    /// The FlagShip the CEO can pay for from its own credits, when it beats the hull it flies by the usual margin (the
+    /// Merced FlagShip is 235,000 with no experience requirement, long before the corp has a treasury).
+    /// </summary>
+    public static ShipSpec? EarlyFlagship(FleetMember member, IReadOnlyList<ShipSpec> specs, bool researchComplete, long budget,
+        IReadOnlyCollection<string>? parkedFree = null)
+    {
+        if (!researchComplete || IsCapturedTradeHull(member.ShipType) || FlownHullUnknown(member, specs))
+        {
+            return null;
+        }
+        ShipSpec? best = specs
+            .Where(spec => spec.Buyable && spec.TransWarp && !IsPod(spec.Name) && !IsCaptureOnly(spec) &&
+                           spec.Name.Contains("FlagShip", StringComparison.OrdinalIgnoreCase) &&
+                           spec.ExperienceRequired <= member.Experience && spec.Cost <= budget &&
+                           (member.Commissioned || !RequiresCommission(spec.Name)))
+            .OrderByDescending(spec => spec.CombatScore)
+            .ThenBy(spec => spec.Cost)
+            .FirstOrDefault();
+        if (best is null)
+        {
+            return null;
+        }
+        if (member.ShipType.Contains(best.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            return best;
+        }
+        double current = SpecFor(member.ShipType, specs)?.CombatScore ?? 0;
+        return best.CombatScore >= current * WarshipUpgradeFactor ? best : null;
+    }
 
     /// <summary>The strongest TransWarp warship this member may fly that can land (so never the Soyuz).</summary>
     public static ShipSpec? BestWarship(long experience, IReadOnlyList<ShipSpec> specs, long budget, bool commissioned = true,
@@ -319,7 +379,8 @@ public static class CorpFleetPlanner
         IReadOnlyCollection<string>? outOfStock = null,
         bool earnerMode = false,
         IReadOnlyCollection<string>? driveRefused = null,
-        string? currentDefender = null)
+        string? currentDefender = null,
+        long ceoCredits = 0)
     {
         var plan = new Dictionary<string, FleetAssignment>(StringComparer.OrdinalIgnoreCase);
         // Hulls the corp already owns, unmanned: boarding one costs nothing, so the warship budget does not apply to it.
@@ -369,7 +430,9 @@ public static class CorpFleetPlanner
 
         foreach (FleetMember member in members.Where(member => string.Equals(member.Id, ceo, StringComparison.OrdinalIgnoreCase)))
         {
-            ShipSpec? flagship = Upgrade(member);
+            // Before any treasury exists the CEO still gets a flagship it can pay for itself (user, 2026-12-18: the Merced and
+            // Defiant FlagShips are open to it early, and members can then fund the base through it).
+            ShipSpec? flagship = Upgrade(member) ?? EarlyFlagship(member, specs, researchComplete, Math.Max(warshipBudget, ceoCredits - CeoFlagshipReserve), parkedFree);
             plan[member.Id] = new FleetAssignment(RoleOps, flagship?.Name,
                 flagship is null
                     ? "operations center at home"
@@ -465,6 +528,7 @@ public static class CorpFleetPlanner
         }
 
         // Everyone else earns, in the biggest-hold hull they can fly; a captured trade hull is kept.
+        var earnerIds = members.Where(member => !plan.ContainsKey(member.Id)).Select(member => member.Id).ToList();
         foreach (FleetMember member in members.Where(member => !plan.ContainsKey(member.Id)))
         {
             if (IsCapturedTradeHull(member.ShipType))
@@ -478,20 +542,45 @@ public static class CorpFleetPlanner
             ShipSpec? hull = BestTradeHull(member.Experience, specs, member.Commissioned, Math.Max(TradeHullFloorBudget, corpFunds / 3), parkedFree);
             ShipSpec? current = SpecFor(member.ShipType, specs);
             int currentHolds = current?.MaxHolds ?? 0;
+            double currentScore = current is null ? 0 : TradeScore(current);
             // The best trade hull stays named once flown, so the earner is never moved back into a parked Enterprise; a hull
             // that cannot defend its cargo is replaced even by one with fewer holds.
             bool currentUnarmed = current is not null && current.MaxFighters < TradeHullMinimumFighters &&
                                   hull is { MaxFighters: >= TradeHullMinimumFighters };
             // A hull flown that the catalog has no sheet for is an alien or captured hull whose stats are not in hand (right after a restart, or
             // with the hangar out of reach): never order a purchase over it (user, 2026-12-08: the CEO recommended Nebulas to members already in better alien hulls).
-            string? order = hull is not null && (hull.MaxHolds >= currentHolds || currentUnarmed) && !FlownHullUnknown(member, specs) ? hull.Name : null;
+            string? order = hull is not null && (TradeScore(hull) >= currentScore || currentUnarmed) && !FlownHullUnknown(member, specs) ? hull.Name : null;
             bool flying = order is not null && member.ShipType.Contains(order, StringComparison.OrdinalIgnoreCase);
             plan[member.Id] = new FleetAssignment(RoleEarner, order,
                 order is null ? "earner: World Trade"
                 : flying ? $"earner: World Trade in its {hull!.Name} ({hull.MaxHolds} holds)"
                 : currentUnarmed
                     ? $"earner: the {hull!.Name} ({hull.MaxFighters:N0} fighters, {hull.MaxHolds} holds) defends its cargo, the {current!.Name} ({current.MaxFighters:N0}) cannot"
-                    : $"earner: the {hull!.Name} carries {hull.MaxHolds} holds against the current {currentHolds}");
+                    : $"earner: the {hull!.Name} scores {TradeScore(hull):0} for holds per warp turn and defence against the current {currentScore:0}");
+        }
+        // A colonizer is named as soon as colonists are wanted and nobody holds the role (user, 2026-12-18: the CEO was making
+        // the colonist runs while holding the corp's credits): the earner whose hull carries the most holds.
+        if (colonizingNeeded && !plan.Values.Any(assignment => assignment.Role == RoleColonizer))
+        {
+            FleetMember? colonizer = members
+                .Where(member => earnerIds.Contains(member.Id, StringComparer.OrdinalIgnoreCase) &&
+                                 plan.TryGetValue(member.Id, out FleetAssignment? assignment) && assignment.Role == RoleEarner)
+                .Select(member => (member, spec: SpecFor(plan[member.Id].Ship ?? member.ShipType, specs)))
+                .Where(pair => pair.spec is { MaxHolds: >= 100 })
+                .OrderByDescending(pair => pair.spec!.TransWarp)
+                .ThenByDescending(pair => pair.spec!.MaxHolds)
+                // Twins in the same hull swapped the role every few minutes as their experience moved (2026-12-19): the member
+                // already colonizing keeps it on a tie.
+                .ThenByDescending(pair => currentDefender is not null &&
+                                          string.Equals(pair.member.Id, currentDefender, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(pair => pair.member.Experience)
+                .Select(pair => pair.member)
+                .FirstOrDefault();
+            if (colonizer is not null)
+            {
+                FleetAssignment earner = plan[colonizer.Id];
+                plan[colonizer.Id] = earner with { Role = RoleColonizer, Reason = earner.Reason + "; colonizes while the farms take colonists" };
+            }
         }
         // One owned captured hull per pilot: the first planned (the CEO, then the defender) keeps it; a later order for the
         // same parked hull falls back to the ship flown now.

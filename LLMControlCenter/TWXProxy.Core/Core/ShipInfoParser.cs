@@ -874,7 +874,10 @@ public class ShipInfoParser
 
     private static void ParseCorpLine(ShipStatus target, string line)
     {
-        if (!line.Contains("Corp", StringComparison.Ordinal) || !line.Contains('#', StringComparison.Ordinal))
+        // Only the info screen's own line ("Corp           # 2, Halcyon Syndicate"). A sector's
+        // "Fighters: 1 (belong to Corp#1, Meridian Collective) [Toll]" set a corp-b member's corporation to
+        // the rival's, and it tried to leave its own corp as a stray one (2026-12-23 05:12 and 18:13).
+        if (!line.TrimStart().StartsWith("Corp", StringComparison.Ordinal) || !line.Contains('#', StringComparison.Ordinal))
             return;
 
         int hash = line.IndexOf('#');

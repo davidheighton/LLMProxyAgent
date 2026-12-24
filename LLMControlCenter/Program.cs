@@ -274,6 +274,15 @@ internal static class Program
         }
 
         args = applicationArgs;
+        // Two corps each have a console of their own: a console is single-instance and owns its local session per team, so a
+        // second corp's console is not refused for sharing the first one's names.
+        if (MTC.CorpConsoleHost.IsCorpConsole &&
+            Environment.GetEnvironmentVariable("LLMCONTROL_TEAM_ID") is { Length: > 0 } consoleTeam &&
+            IsValidIdentity(consoleTeam) && consoleTeam.Length <= 40)
+        {
+            mutexName += ".console." + consoleTeam;
+            agentId = DefaultAgentId + "-" + consoleTeam.ToLowerInvariant();
+        }
         using var instanceMutex = new Mutex(
             initiallyOwned: true,
             name: mutexName,
@@ -298,7 +307,9 @@ internal static class Program
         }
 
         Environment.SetEnvironmentVariable("LLMCONTROL_AGENT_ID", agentId);
-        Environment.SetEnvironmentVariable("LLMCONTROL_TEAM_ID", teamId);
+        // The corp console takes no --team-id; the launcher hands it the team in this variable, which must survive
+        // (2026-12-18: it was blanked here and the corp page fell back to the previous game's corp-x).
+        Environment.SetEnvironmentVariable("LLMCONTROL_TEAM_ID", teamId ?? Environment.GetEnvironmentVariable("LLMCONTROL_TEAM_ID"));
         Environment.SetEnvironmentVariable("LLMCONTROL_GAME_PROFILE", gameProfileFileName);
         Environment.SetEnvironmentVariable(
             "LLMCONTROL_CREATE_ACCOUNT_IF_NEEDED",

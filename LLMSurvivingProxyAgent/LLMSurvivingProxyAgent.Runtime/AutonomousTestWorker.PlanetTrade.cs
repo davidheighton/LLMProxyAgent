@@ -470,7 +470,10 @@ public sealed partial class AutonomousTestWorker
             sector != home &&
             DateTimeOffset.UtcNow >= _nextPlanetTradeHomeTripAt &&
             sessionState.Travel is null &&
-            Tunable("sell_off.go_home") > 0)
+            Tunable("sell_off.go_home") > 0 &&
+            // Not from Terra, as the sell-off: corp-b's CEO was sent home from its colonist trip (2026-12-22 18:27).
+            sector != 1 &&
+            DateTimeOffset.UtcNow >= _colonistFetchUntil)
         {
             _nextPlanetTradeHomeTripAt = DateTimeOffset.UtcNow.AddMinutes(10);
             if (await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, sector, home, "home",
@@ -621,6 +624,15 @@ public sealed partial class AutonomousTestWorker
                 fundsNote = $"Drew working funds (up to {PlanetTradeWorkingFunds:N0}) from the {TreasuryPlanetName} treasury for the planet trade, " +
                             $"{situation.Snapshot.SynchronizedCredits:N0} aboard: " +
                             string.Join(" | ", drawn.Where(line => line.Contains("Treasury has", StringComparison.OrdinalIgnoreCase)).TakeLast(1));
+            }
+            catch (InvalidDataException exception) when (exception.Message.Contains("no citadel", StringComparison.OrdinalIgnoreCase))
+            {
+                // No treasury on that planet: corp-a's CEO landed on its citadel-less Farm 1 for funds every minute (2026-12-22
+                // 06:24-10:39). Wait as the treasury deposit does; the trade goes on with the ship's own credits meanwhile.
+                _nextTradeFundsAt = DateTimeOffset.UtcNow.AddHours(3);
+                _nextPlanetTradeAt = DateTimeOffset.UtcNow;
+                GateBlocked("RunPlanetTrade", "treasury planet has no citadel");
+                return AutonomousTestActionResult.StatusRefreshPending;
             }
             catch (Exception exception) when (exception is InvalidOperationException or InvalidDataException or TimeoutException)
             {

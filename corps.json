@@ -1,6 +1,6 @@
 {
   "$comment": "Corps the Corp.ps1 launcher can start. See docs/CORP_LAUNCHER.md for every field.",
-  "defaultCorp": "corp-x",
+  "defaultCorp": "corp-a",
   "brains": {
     "ollama": {
       "endpoint": "http://127.0.0.1:11434",
@@ -20,6 +20,58 @@
     }
   },
   "corps": [
+    {
+      "name": "corp-a",
+      "description": "Three-member corp on the third Game X at twgs.exiled.org:2002 (CEO 01, members 02-03). Meridian Collective.",
+      "batch": "b20261219-0219-1cd627",
+      "baseProfile": "C:\\Projects\\TWBot\\LLMControlCenter\\games\\twgs.exiled.org - Game X.json",
+      "members": 3,
+      "teamId": "corp-a",
+      "parallel": 3,
+      "brains": "ollama",
+      "ollamaModels": [ "qwen3:1.7b", "qwen3:8b" ],
+      "memoryId": "veteran",
+      "corpName": "Meridian Collective",
+      "shipPrefix": "MC",
+      "scriptsDirectory": "C:\\Projects\\TWBot\\LLMProxyScripts",
+      "holdMinutes": 3,
+      "holdSeconds": 90,
+      "keepStagedBuilds": 3
+    },
+    {
+      "name": "corp-b",
+      "description": "Three-member corp on the third Game X at twgs.exiled.org:2002 (CEO 01, members 02-03). Halcyon Syndicate.",
+      "batch": "b20261219-0225-f8461c",
+      "baseProfile": "C:\\Projects\\TWBot\\LLMControlCenter\\games\\twgs.exiled.org - Game X.json",
+      "members": 3,
+      "teamId": "corp-b",
+      "parallel": 3,
+      "brains": "ollama",
+      "ollamaModels": [ "qwen3:1.7b", "qwen3:8b" ],
+      "memoryId": "veteran-b",
+      "corpName": "Halcyon Syndicate",
+      "shipPrefix": "HS",
+      "scriptsDirectory": "C:\\Projects\\TWBot\\LLMProxyScripts",
+      "holdMinutes": 3,
+      "holdSeconds": 90,
+      "keepStagedBuilds": 3
+    },
+    {
+      "name": "corp-y",
+      "description": "Six-member corp on the second Game X at 192.168.7.68 (CEO 01, members 02-06). Ended 2026-12-19 when a server error removed the characters.",
+      "batch": "b20261216-2351-e3467b",
+      "teamId": "corp-y",
+      "parallel": 6,
+      "brains": "ollama",
+      "ollamaModels": [ "qwen3:1.7b", "qwen3:8b" ],
+      "memoryId": "veteran",
+      "corpName": "Meridian Collective",
+      "shipPrefix": "MC",
+      "scriptsDirectory": "C:\\Projects\\TWBot\\LLMProxyScripts",
+      "holdMinutes": 3,
+      "holdSeconds": 90,
+      "keepStagedBuilds": 3
+    },
     {
       "name": "corp-x",
       "description": "Game X five-member corp (CEO 01, members 02-05).",

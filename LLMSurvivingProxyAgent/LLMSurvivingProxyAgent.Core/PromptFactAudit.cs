@@ -87,9 +87,10 @@ public static class PromptFactAudit
     public static Action<DeveloperFeedbackEntry>? Sink { get; set; }
 
     private static readonly Dictionary<string, DateTimeOffset> LastLogged = new(StringComparer.Ordinal);
-    private static readonly TimeSpan LogEvery = TimeSpan.FromMinutes(30);
+    // The same removal repeats every round for a veteran (455 entries in two days, 2026-12-18): once per six hours is enough.
+    private static readonly TimeSpan LogEvery = TimeSpan.FromHours(6);
 
-    /// <summary>Writes each contradiction to the developer feedback file, once per rule per agent per half hour.</summary>
+    /// <summary>Writes each contradiction to the developer feedback file, once per rule per agent per six hours.</summary>
     public static void Log(string agentId, string promptName, IReadOnlyList<PromptContradiction> removed)
     {
         foreach (IGrouping<string, PromptContradiction> group in removed.GroupBy(item => item.RuleId))

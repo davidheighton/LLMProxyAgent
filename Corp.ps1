@@ -34,7 +34,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("menu", "start", "stop", "restart", "status", "logs", "hold", "callhome", "shutdown", "resume", "brains", "list")]
+    [ValidateSet("menu", "start", "stop", "restart", "status", "logs", "hold", "callhome", "shutdown", "resume", "brains", "list", "create")]
     [string] $Action = "menu",
     [string] $Corp,
     [string[]] $Members,
@@ -119,12 +119,16 @@ function Read-CorpConfig {
         File             = $file
         Name             = $entry[0].name
         Description      = Get-Property $entry[0] "description" ""
-        Batch            = $entry[0].batch
+        Batch            = Get-Property $entry[0] "batch" ""
+        BaseProfile      = Expand (Get-Property $entry[0] "baseProfile" "")
+        MemberCount      = [int](Get-Property $entry[0] "members" 6)
         TeamId           = Get-Property $entry[0] "teamId" $entry[0].name
         Parallel         = [int](Get-Property $entry[0] "parallel" 5)
         Brains           = Get-Property $entry[0] "brains" "ollama"
         OllamaModels     = @(Get-Property $entry[0] "ollamaModels" @())
         MemoryId         = Get-Property $entry[0] "memoryId" ""
+        CorpName         = Get-Property $entry[0] "corpName" ""
+        ShipPrefix       = Get-Property $entry[0] "shipPrefix" ""
         ScriptsDirectory = Expand (Get-Property $entry[0] "scriptsDirectory" "")
         HoldMinutes      = [int](Get-Property $entry[0] "holdMinutes" 3)
         HoldSeconds      = [int](Get-Property $entry[0] "holdSeconds" 90)
@@ -192,8 +196,17 @@ function Get-MtcProcesses {
 }
 
 # The corp console: one MTC window that hosts every member's session docked in it. The harness hands it each member's launch.
-function Start-CorpConsole([string] $MtcPath) {
-    $readyFile = Join-Path $env:LOCALAPPDATA "LLMSurvivingProxyAgent\console\ready.json"
+# Everything a corp starts (its console, the harness and every member) inherits these, so two corps on one machine stay
+# apart: each has its own console folder, and each names its corporation, ships and planets differently in the game.
+function Set-CorpEnvironment($CorpConfig) {
+    $env:LLMCONTROL_TEAM_ID = $CorpConfig.TeamId
+    $env:LLMCONTROL_CORP_NAME = $CorpConfig.CorpName
+    $env:LLMCONTROL_CORP_PREFIX = $CorpConfig.ShipPrefix
+}
+
+function Start-CorpConsole([string] $MtcPath, [string] $TeamId = "") {
+    $teamFolder = if ($TeamId) { ($TeamId -replace '[^A-Za-z0-9_-]', '_') } else { "" }
+    $readyFile = Join-Path (Join-Path $env:LOCALAPPDATA "LLMSurvivingProxyAgent\console") (Join-Path $teamFolder "ready.json")
     if (Test-Path $readyFile) {
         try {
             $ready = Get-Content $readyFile -Raw | ConvertFrom-Json
@@ -211,6 +224,9 @@ function Start-CorpConsole([string] $MtcPath) {
     }
     Write-Step "Corp console"
     $launchedAt = (Get-Date).ToUniversalTime()
+    # The console hosts the corp status page (/corp), which reads its team from this variable and otherwise shows the
+    # previous game's corp-x (user, 2026-12-18: the page showed the last game's stats).
+    if ($TeamId) { $env:LLMCONTROL_TEAM_ID = $TeamId }
     $null = Start-Process -FilePath $MtcPath -ArgumentList "--corp-console" -WorkingDirectory (Split-Path $MtcPath)
     # The console announces itself in ready.json: take the newest announcement that is still a running process. (The pid
     # Start-Process returns is not always the window's own process, so it is not matched exactly.)
@@ -480,6 +496,65 @@ function Watch-Logins($CorpConfig, [string[]] $AgentIds, [hashtable] $Offsets) {
 # Actions
 # ---------------------------------------------------------------------------------------------------------------------
 
+# Creates a corp's batch: stages a build, opens the corp's own console window, and runs the harness `run` command so the
+# members log in (and create their characters) docked in that console. The batch id the harness prints is written into
+# corps.json, so `start`, `stop` and `status` work afterwards. The entry needs baseProfile and members, and no batch.
+function New-Corp($CorpConfig) {
+    Write-Host "Creating corp $($CorpConfig.Name): $($CorpConfig.Description)" -ForegroundColor White
+    if ($CorpConfig.Batch) { throw "Corp '$($CorpConfig.Name)' already has batch $($CorpConfig.Batch); use start." }
+    if (-not $CorpConfig.BaseProfile -or -not (Test-Path $CorpConfig.BaseProfile)) { throw "baseProfile is missing or not found: '$($CorpConfig.BaseProfile)'." }
+    if (-not $SkipBrains) {
+        if (-not (Confirm-Brains $CorpConfig)) { throw "The brains are not ready; fix them or pass -SkipBrains." }
+    }
+    $stage = if ($ReuseStaged) { Get-NewestStage $CorpConfig } else { New-StagedBuild $CorpConfig }
+    if (-not $stage) { throw "No staged build to reuse for $($CorpConfig.Name)." }
+    $mtc = Join-Path $stage "MTC.exe"
+    $harness = Join-Path $stage "harness\$HarnessExeName"
+    Confirm-SharedConfig $CorpConfig
+    Start-CorpConsole $mtc $CorpConfig.TeamId
+
+    Write-Step "Harness"
+    $arguments = @("run", "--base-profile", "`"$($CorpConfig.BaseProfile)`"", "--episodes", $CorpConfig.MemberCount,
+        "--parallel", [Math]::Min($CorpConfig.Parallel, $CorpConfig.MemberCount), "--wall-clock-minutes", 600,
+        "--cleanup", "false", "--team-id", $CorpConfig.TeamId, "--console", "true", "--mtc", "`"$mtc`"")
+    if ($CorpConfig.MemoryId) { $arguments += @("--memory-id", $CorpConfig.MemoryId) }
+    $logBase = Join-Path $LauncherLogDir ("harness-{0}-{1:yyyyMMdd-HHmmss}" -f $CorpConfig.Name, (Get-Date))
+    Write-Note "$harness $($arguments -join ' ')"
+    if ($DryRun) { Write-Note "[dry run] would start the harness"; return }
+    New-Item -ItemType Directory -Force -Path $LauncherLogDir | Out-Null
+    $process = Start-Process -FilePath $harness -ArgumentList $arguments -WorkingDirectory $RepoRoot -PassThru `
+        -WindowStyle Hidden -RedirectStandardOutput "$logBase.log" -RedirectStandardError "$logBase.err.log"
+    Write-Ok "Harness started (pid $($process.Id)); log: $logBase.log"
+
+    $batch = $null
+    $deadline = (Get-Date).AddSeconds(90)
+    while ((Get-Date) -lt $deadline -and -not $batch) {
+        Start-Sleep -Seconds 2
+        if (Test-Path "$logBase.log") {
+            $found = Select-String -Path "$logBase.log" -Pattern 'Prepared (b\d{8}-\d{4}-[0-9a-f]+)-\d+:' | Select-Object -First 1
+            if ($found) { $batch = $found.Matches[0].Groups[1].Value }
+        }
+    }
+    if (-not $batch) { throw "The harness did not report a batch id within 90 seconds; see $logBase.log and $logBase.err.log." }
+    Write-Ok "Batch $batch."
+
+    # Record it: a targeted edit keeps the rest of corps.json as written.
+    $text = Get-Content $Config -Raw
+    $pattern = '("name"\s*:\s*"' + [regex]::Escape($CorpConfig.Name) + '"[\s\S]*?"batch"\s*:\s*)"[^"]*"'
+    if ($text -notmatch $pattern) { throw "Could not find the batch line of '$($CorpConfig.Name)' in $Config; set it to $batch by hand." }
+    [System.IO.File]::WriteAllText($Config, [regex]::Replace($text, $pattern, ('${1}"' + $batch + '"'), 1))
+    Write-Ok "Recorded the batch in $Config."
+    if ($NoWait) { return }
+    $updated = Read-CorpConfig
+    $members = @(Get-MemberStatus $updated | ForEach-Object { $_.AgentId })
+    $offsets = @{}
+    foreach ($day in @([datetime]::UtcNow, [datetime]::UtcNow.AddDays(1))) {
+        $path = Get-ActivityLogPath $day
+        $offsets[$path] = if (Test-Path $path) { (Get-Item $path).Length } else { [long]0 }
+    }
+    $null = Watch-Logins $updated $members $offsets
+}
+
 function Start-Corp($CorpConfig) {
     Write-Host "Starting corp $($CorpConfig.Name): $($CorpConfig.Description)" -ForegroundColor White
     Write-Step "Members"
@@ -523,7 +598,7 @@ function Start-Corp($CorpConfig) {
         if ($reset.ExitCode -ne 0) { throw "corp-reset failed." }
     } | Out-Null
 
-    Start-CorpConsole $mtc
+    Start-CorpConsole $mtc $CorpConfig.TeamId
 
     Write-Step "Harness"
     $arguments = @("resume", "--batch", $CorpConfig.Batch, "--team-id", $CorpConfig.TeamId, "--agents", $agentList,
@@ -762,8 +837,10 @@ function Show-Menu($CorpConfig) {
 try {
     if ($Action -eq "list") { Show-Corps; return }
     $corpConfig = Read-CorpConfig
+    Set-CorpEnvironment $corpConfig
     switch ($Action) {
         "menu" { Show-Menu $corpConfig }
+        "create" { New-Corp $corpConfig }
         "start" { Start-Corp $corpConfig }
         "stop" { Stop-Corp $corpConfig }
         "restart" { Stop-Corp $corpConfig; Start-Corp $corpConfig }

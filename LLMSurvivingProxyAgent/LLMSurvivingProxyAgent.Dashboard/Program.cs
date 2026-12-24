@@ -315,6 +315,9 @@ public static class DashboardApplication
         // The CEO strategist (Phase 2) uses the same larger model in the background.
         builder.Services.AddHttpClient<ICorpStrategyProvider, OllamaCorpStrategyProvider>(
             client => client.Timeout = TimeSpan.FromMinutes(5));
+        // Federation comm-link banter: each member's own model writes its lines in the background.
+        builder.Services.AddHttpClient<IFedBanterProvider, OllamaFedBanterProvider>(
+            client => client.Timeout = TimeSpan.FromMinutes(3));
         if (autonomousTestingEnabled)
         {
         if (!pilotBrain.Endpoint.IsLoopback || !strategicBrain.Endpoint.IsLoopback || !reactiveBrain.Endpoint.IsLoopback)
@@ -400,7 +403,8 @@ public static class DashboardApplication
                 playbookGuidanceProvider: serviceProvider.GetRequiredService<IPlaybookGuidanceProvider>(),
                 playbookMemoryId: playbookMemoryId,
                 pilotModelTemplate: pilotBrain,
-                identityModelTemplate: reactiveBrain);
+                identityModelTemplate: reactiveBrain,
+                fedBanterProvider: serviceProvider.GetService<IFedBanterProvider>());
         }
 
         if (autonomousTestingAutoStart)

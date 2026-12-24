@@ -79,7 +79,7 @@ public partial class MainWindow
                         (await ListMtcRpcScriptsAsync().ConfigureAwait(false)).Any(script =>
                             script.Name.Contains(name, StringComparison.OrdinalIgnoreCase) ||
                             script.Reference.Contains(name, StringComparison.OrdinalIgnoreCase)),
-                    stopScriptByName: name => StopMtcRpcScriptAsync(null, name),
+                    stopScriptByName: StopRunningScriptByNameAsync,
                     getRecentServerLines: GetRecentAgentServerLines,
                     getCurrentScriptInputPrompt: _gameAgent.GetCurrentScriptInputPrompt,
                     setNativeHaggleEnabled: enabled =>
@@ -689,6 +689,27 @@ public partial class MainWindow
             script.Reference.Replace('\\', '/').EndsWith(
                 "planet-citadel/2-masscolonise--twx30-scripts-pack2.ts",
                 StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Stops a running script by its file name. The interpreter matches names against the script's full reference, and a bare
+    /// file name missed it: corp-b's CEO kept running Mass Upgrade 46 minutes after its 15-minute limit "stopped" it, the script's
+    /// moves and fighter drops mixing with the agent's own (2026-12-22 22:41-23:12). The running script is found here and
+    /// stopped by its id.
+    /// </summary>
+    private async Task<MtcRpcActionResult> StopRunningScriptByNameAsync(string name)
+    {
+        MtcRpcActionResult byName = await StopMtcRpcScriptAsync(null, name).ConfigureAwait(false);
+        string file = System.IO.Path.GetFileName(name.Replace('\\', '/'));
+        IReadOnlyList<GameAgentRunningScriptSnapshot> scripts = await ListMtcRpcScriptsAsync().ConfigureAwait(false);
+        MtcRpcActionResult result = byName;
+        foreach (GameAgentRunningScriptSnapshot script in scripts.Where(script =>
+                     string.Equals(script.Name, file, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(System.IO.Path.GetFileName(script.Reference.Replace('\\', '/')), file, StringComparison.OrdinalIgnoreCase)))
+        {
+            result = await StopMtcRpcScriptAsync(script.Id, null).ConfigureAwait(false);
+        }
+        return result;
     }
 
     private async Task<bool> IsMassUpgradeRunningAsync()

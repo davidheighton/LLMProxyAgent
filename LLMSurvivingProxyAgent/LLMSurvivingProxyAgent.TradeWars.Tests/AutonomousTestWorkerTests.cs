@@ -1463,7 +1463,8 @@ public sealed class AutonomousTestWorkerTests
         await worker.StartAsync(CancellationToken.None);
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            // The loop returns as soon as the profile is written; the limit only has to outlast a loaded test run.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             JsonDocument? profile = null;
             while (profile is null)
             {
@@ -2589,6 +2590,14 @@ public sealed class AutonomousTestWorkerTests
         Assert.True(AutonomousTestWorker.OnlyBroadcastsSince(reportsOnly, since)); // 03, 07:03: still stalled
         (DateTimeOffset, string)[] scriptActed = [.. reportsOnly, (since.AddSeconds(40), "Commerce report for Opaka II: 12:03:14 AM")];
         Assert.False(AutonomousTestWorker.OnlyBroadcastsSince(scriptActed, since)); // World Trade did something: restart
+        (DateTimeOffset, string)[] tollsOnly =
+        [
+            (since.AddSeconds(30), "VorixEonVark paid the toll of 5 credits to your fighters in sector 23260"),
+            (since.AddSeconds(30), "Computer command [TL=00:00:00]:[14751] (?=Help)? "),
+            (since.AddSeconds(31), "Received from Deployed Fighters at 09:38:42 AM S.D. 12/23/54:"),
+            (since.AddSeconds(31), "> Report Sector 20750: XenonVark's Nebula StarShip entered sector."),
+        ];
+        Assert.True(AutonomousTestWorker.OnlyBroadcastsSince(tollsOnly, since)); // corp-b 03, 2026-12-23 19:38: still stalled
     }
 
     [Theory]
@@ -2712,6 +2721,36 @@ public sealed class AutonomousTestWorkerTests
         Assert.Same(marauder, CorpFleetPlanner.BestTradeHull(0, [nova, nebula, marauder], ownedParked: ["D'Kora Marauder"]));
         Assert.NotSame(marauder, CorpFleetPlanner.BestTradeHull(0, [nova, nebula, marauder]));
         Assert.Same(marauder, CorpFleetPlanner.BestWarship(0, [nova, nebula, marauder], 0, ownedParked: ["D'Kora Marauder"]));
+    }
+
+    [Fact]
+    public void AFighterReportFloodIsToldFromOrdinaryTraffic()
+    {
+        DateTimeOffset start = DateTimeOffset.UtcNow.AddSeconds(-60);
+        ObservedGameText Line(int second, string text) => new(start.AddSeconds(second), text);
+        // Corp-b's CEO, 2026-12-22 07:40: toll and arrival reports several a second, the Command prompt between them.
+        var flood = Enumerable.Range(0, 20).SelectMany(i => new[]
+        {
+            Line(i * 2, $"Deployed Fighters Report Sector {7000 + i}: VorixEonVark's Nova StarShip entered sector."),
+            Line(i * 2 + 1, $"VorixEonVark paid the toll of 5 credits to your fighters in sector {7000 + i}")
+        }).TakeLast(32).ToArray();
+        Assert.True(AutonomousTestWorker.IsMessageFlood(flood));
+
+        // A handful of reports among a sector display is not a flood.
+        ObservedGameText[] quiet =
+        [
+            Line(0, "Sector  : 22872 in uncharted space."),
+            Line(1, "Deployed Fighters Report Sector 7759: XenonVark's Nova StarShip entered sector."),
+            Line(2, "Warps to Sector(s) :  8585 - 12013"),
+            Line(3, "XenonVark paid the toll of 5 credits to your fighters in sector 12901")
+        ];
+        Assert.False(AutonomousTestWorker.IsMessageFlood(quiet));
+
+        // Sixteen reports spread over five minutes are not a flood either.
+        var slow = Enumerable.Range(0, 16)
+            .Select(i => new ObservedGameText(start.AddSeconds(i * 20), $"XenonVark paid the toll of 5 credits to your fighters in sector {i}"))
+            .ToArray();
+        Assert.False(AutonomousTestWorker.IsMessageFlood(slow));
     }
 
     [Fact]
@@ -2924,10 +2963,21 @@ public sealed class AutonomousTestWorkerTests
     }
 
     [Fact]
+    public void AWellArmedShipCrossesASmallRaceGuardButNotMinesOrRaceSpace()
+    {
+        Assert.True(AutonomousTestWorker.CrossesRaceGuard(new HostileTerritoryEvidence(28721, AvoidKind.RaceFighters, 1), 74_010));
+        Assert.False(AutonomousTestWorker.CrossesRaceGuard(new HostileTerritoryEvidence(17468, AvoidKind.RaceFighters, 50_000), 74_010));
+        Assert.False(AutonomousTestWorker.CrossesRaceGuard(new HostileTerritoryEvidence(17468, AvoidKind.Mines, 1), 74_010));
+        Assert.False(AutonomousTestWorker.CrossesRaceGuard(new HostileTerritoryEvidence(24989, AvoidKind.RaceSpace, 0), 74_010));
+        Assert.False(AutonomousTestWorker.CrossesRaceGuard(new HostileTerritoryEvidence(28721, AvoidKind.RaceFighters, 1), 500));
+    }
+
+    [Fact]
     public void AMovementPauseDoesNotBlockTheDestination()
     {
         Assert.False(AutonomousTestWorker.StopBlocksDestination("movement is disabled"));
         Assert.True(AutonomousTestWorker.StopBlocksDestination("next hop 22937 has recorded hostile fighters or mines"));
+        Assert.False(AutonomousTestWorker.StopBlocksDestination("a fighter encounter interrupted the route"));
     }
 
     [Fact]

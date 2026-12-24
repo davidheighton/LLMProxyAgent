@@ -24,7 +24,7 @@ public sealed record CorpStrategySettings(
     double HuntBudgetShare,
     /// <summary>Whether colonist runs continue (false holds them).</summary>
     bool Colonizing,
-    /// <summary>Credits the Farm 2 treasury keeps for rebuilding lost ships; draws stop above it.</summary>
+    /// <summary>Credits the corp treasury keeps for rebuilding lost ships; draws stop above it.</summary>
     long TreasuryReserve);
 
 /// <summary>
@@ -44,7 +44,9 @@ public sealed record CorpStrategyDigest(
     CorpStrategySettings Current,
     IReadOnlyList<string> DutiesNotYetAvailable,
     // Refusals by reason and watchdog stalls over the last hour (P3, 2026-12-06): evidence the digest was missing.
-    IReadOnlyList<string>? Signals = null);
+    IReadOnlyList<string>? Signals = null,
+    // How the corp treats other corporations now: defensive, opportunistic or war (the CEO switches it).
+    string? RivalPosture = null);
 
 /// <summary>
 /// A role or duty change the strategist directs for one member (step 4 of docs/POLICY_PRIORITY_GAP_ANALYSIS.md): the CEO validates it
@@ -74,6 +76,8 @@ public sealed record CorpStrategyDirectives(
     IReadOnlyList<CorpRoleRecommendation> RoleRecommendations)
 {
     public string? InteractionId { get; init; }
+    /// <summary>The posture toward other corporations the strategist asks for (defensive, opportunistic, war); null keeps the current one.</summary>
+    public string? RivalPosture { get; init; }
     /// <summary>Optional note for the developers (2026-12-06): what the strategist wanted the rules to allow.</summary>
     public string? DeveloperFeedback { get; init; }
     /// <summary>Rule levels for the next few hours (step 3 of docs/POLICY_PRIORITY_GAP_ANALYSIS.md).</summary>

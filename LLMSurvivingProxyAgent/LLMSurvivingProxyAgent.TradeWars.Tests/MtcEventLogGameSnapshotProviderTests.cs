@@ -329,6 +329,34 @@ public sealed class EventLogGameSnapshotProviderTests
     }
 
     [Fact]
+    public async Task ReadsOnlyTheNewestEventsOfAHugeConnectionAndStaysConnected()
+    {
+        var directory = CreateEventLogDirectory();
+        try
+        {
+            var observedAt = DateTimeOffset.UtcNow;
+            // Over 4 MB of fighter-report filler after the login, then the current prompt.
+            string filler = PromptEvent("Deployed Fighters Report Sector 1909: a ship entered sector.", observedAt.AddMinutes(-30));
+            var events = new List<string> { ConnectionEvent(3, observedAt.AddHours(-2)) };
+            events.AddRange(Enumerable.Repeat(filler, (int)(5L * 1024 * 1024 / filler.Length) + 1));
+            events.Add(HeartbeatEvent(observedAt.AddSeconds(-1)));
+            events.Add(PromptEvent("Command [TL=20]", observedAt));
+            WriteEvents(directory, [.. events]);
+            var provider = CreateProvider(directory);
+
+            var situation = await provider.CaptureSituationAsync("meridian");
+
+            Assert.Equal(GamePresenceState.Connected, situation.Presence);
+            Assert.Equal(GameAuthenticationState.Authenticated, situation.Authentication);
+            Assert.Equal("Command", situation.CurrentPrompt);
+        }
+        finally
+        {
+            TestDirectoryCleanup.Delete(directory);
+        }
+    }
+
+    [Fact]
     public async Task ClassifiesRawMtcCommandPromptAsAuthenticated()
     {
         var directory = CreateEventLogDirectory();

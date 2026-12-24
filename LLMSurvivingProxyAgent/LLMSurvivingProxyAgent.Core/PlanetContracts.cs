@@ -114,6 +114,12 @@ public interface IAutonomousPlanetOperations
     IReadOnlyList<string> GetPlanetsInCurrentSector(string agentId, int sector);
 
     /// <summary>
+    /// The planets with a citadel, highest level first, from the most recent landing list ("Land on which planet") shown in
+    /// <paramref name="sector"/>; empty when no such list was seen. Not every operations host can: the default knows none.
+    /// </summary>
+    IReadOnlyList<(string Name, int Level)> GetCitadelPlanetsFromLandingList(string agentId, int sector) => [];
+
+    /// <summary>
     /// At StarDock's Command prompt: applies for a Federal Commission at the FedPolice desk (accepting only a Y/N
     /// confirmation) and returns the server's reply lines.
     /// </summary>
@@ -354,6 +360,22 @@ public interface IAutonomousPlanetOperations
         string agentId,
         int channel,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// At a Command prompt: sets Computer, Personal Settings, Silence ALL messages (C N 7) on or off. Returns the state the
+    /// menu last showed, or null when unknown. Not every operations host can: the default does nothing.
+    /// </summary>
+    Task<bool?> SetMessageSilenceAsync(
+        string agentId,
+        bool silenced,
+        CancellationToken cancellationToken = default) => Task.FromResult<bool?>(null);
+
+    /// <summary>At a Command prompt: sends one line on the public Federation comm-link (`). Not every host can.</summary>
+    Task SendFederationMessageAsync(
+        string agentId,
+        string message,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This host cannot send on the Federation comm-link.");
 
     /// <summary>At a Command prompt: sends one line on the current sub-space radio channel (').</summary>
     Task SendSubspaceMessageAsync(

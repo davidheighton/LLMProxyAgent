@@ -22,7 +22,7 @@ internal static class CorpConsoleHost
 
     /// <summary>The console's own local meridian session: it is not a corp member and stays out of the console's tabs.</summary>
     public static bool HidesSession(string agentId) =>
-        IsCorpConsole && string.Equals(agentId, "meridian", StringComparison.OrdinalIgnoreCase);
+        IsCorpConsole && agentId.StartsWith("meridian", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Starts answering the harness's requests in this window, and marks the console ready for it.</summary>
     public static void Attach(MtcSessionWindowHost host, Window window)

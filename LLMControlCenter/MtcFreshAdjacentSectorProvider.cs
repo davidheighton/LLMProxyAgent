@@ -287,6 +287,9 @@ internal sealed class MtcFreshAdjacentSectorProvider(
     private const int FederationSpaceLastSector = 10;
     private const int MinimumHomeBubbleSize = 5;
     private const int MaximumHomeBubbleSize = 150;
+    // A young map shows few large pockets: rather than farm planets in the open, take a small one (user, 2026-12-17).
+    private const int MinimumEarlyHomeBubbleSize = 2;
+    private const int UnknownHomeHops = 20;
 
     public Task<IReadOnlyList<AutonomousHomeCandidate>> GetHomeCandidatesAsync(
         CancellationToken cancellationToken = default)
@@ -300,12 +303,14 @@ internal sealed class MtcFreshAdjacentSectorProvider(
 
         int starDockSector = database.DBHeader.StarDock;
         var candidates = new List<AutonomousHomeCandidate>();
-        foreach (Core.BubbleInfo bubble in Core.ProxyGameOperations.GetBubbles(database, MaximumHomeBubbleSize))
+        IReadOnlyList<Core.BubbleInfo> bubbles = Core.ProxyGameOperations.GetBubbles(database, MaximumHomeBubbleSize);
+        int minimumSize = MinimumHomeBubbleSize;
+        foreach (Core.BubbleInfo bubble in bubbles.OrderByDescending(bubble => bubble.Size))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (bubble.Gapped ||
                 bubble.GateCount != 1 ||
-                bubble.Size < MinimumHomeBubbleSize ||
+                bubble.Size < minimumSize && (candidates.Count > 0 || bubble.Size < MinimumEarlyHomeBubbleSize) ||
                 bubble.Sectors.Any(sector =>
                     sector <= FederationSpaceLastSector ||
                     sector == starDockSector ||
@@ -320,11 +325,6 @@ internal sealed class MtcFreshAdjacentSectorProvider(
             IReadOnlyList<int> fromDock = starDockSector > 0
                 ? database.CalculateShortestPath(starDockSector, home)
                 : [];
-            if (fromTerra.Count < 2 || fromDock.Count < 2 && starDockSector > 0)
-            {
-                continue;
-            }
-
             int portsInside = bubble.Sectors.Count(sector =>
                 database.GetSector(sector)?.SectorPort is { Dead: false, ClassIndex: > 0 });
             // Planet-farm markets (user guidance): SBB ports first (sell planet Organics and Equipment, buy out Fuel
@@ -333,8 +333,10 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                 database.GetSector(sector)?.SectorPort is { Dead: false, ClassIndex: 3 });
             int goodPorts = bubble.Sectors.Count(sector =>
                 database.GetSector(sector)?.SectorPort is { Dead: false, ClassIndex: 4 or 8 });
-            int terraHops = fromTerra.Count - 1;
-            int dockHops = fromDock.Count > 1 ? fromDock.Count - 1 : 0;
+            // A partial map often records no path in; the game plots the course itself, so an unknown distance only costs
+            // score (2026-12-17: an 11-sector pocket with corp fighters in it was rejected for it).
+            int terraHops = fromTerra.Count > 1 ? fromTerra.Count - 1 : UnknownHomeHops;
+            int dockHops = fromDock.Count > 1 ? fromDock.Count - 1 : starDockSector > 0 ? UnknownHomeHops : 0;
             // Deeper and larger bubbles are harder to reach for raiders; every hop to Terra is paid twice per
             // colonist run, the StarDock trip only per Genesis restock.
             double score =

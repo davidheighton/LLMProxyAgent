@@ -365,4 +365,110 @@ public sealed class CorpFleetPlannerTests
             AutonomousTestWorker.FleetShipName("Nova StarShip", "learner-e109e0-05"));
         Assert.True(AutonomousTestWorker.FleetShipName("Interdictor Cruiser", "learner-e109e0-05").Length <= 15);
     }
+
+    [Fact]
+    public void AFreshCorpTradesInTheFastestEarnerItCanAfford()
+    {
+        // The hulls of the 2026-12-17 server: the Constellation (100 holds, 3 turns) was ordered for every earner.
+        ShipSpec Hull(string name, long cost, int holds, int fighters, int shields, int turns, bool transWarp) =>
+            new(name, cost, holds, fighters, shields, turns, transWarp, 1.0, 0, 1.0, ShipSpec.CatalogSource, false);
+        ShipSpec[] specs =
+        [
+            Hull("Constellation StarShip", 151_000, 100, 30_000, 2_000, 3, true),
+            Hull("Daedalus GunStar", 96_500, 100, 13_000, 4_000, 2, true),
+            Hull("Oberth Courier", 117_000, 180, 15_000, 1_500, 4, false),
+            Hull("Yorkshire Freighter", 72_000, 150, 4_000, 8_000, 3, false),
+            Hull("Colonial HoloShip", 71_000, 250, 500, 1_000, 5, false),
+        ];
+
+        Assert.Equal("Daedalus GunStar",
+            CorpFleetPlanner.BestTradeHull(0, specs, budget: CorpFleetPlanner.TradeHullFloorBudget)?.Name);
+    }
+
+    [Theory]
+    [InlineData(100_000, null, false, false)]
+    [InlineData(100_000, null, true, true)]
+    [InlineData(100_000, 400_000L, false, true)]
+    [InlineData(500_000, 0L, false, true)]
+    public void AHullOrderWaitsUntilItCanBePaidFor(long credits, long? savings, bool hasHome, bool progresses) =>
+        Assert.Equal(progresses, AutonomousTestWorker.OrderCanProgress(credits, 496_500, savings, hasHome));
+
+    [Theory]
+    [InlineData("Peregrine Courier", false, true)]
+    [InlineData("Peregrine Courier", true, false)]
+    [InlineData("Sydney Shuttle", true, true)]
+    [InlineData("", false, false)]
+    public void WithNoHomeTheOldHullIsTradedIn(string hull, bool hasHome, bool tradesIn) =>
+        Assert.Equal(tradesIn, AutonomousTestWorker.TradesInForOrder(hull, hasHome));
+
+    [Theory]
+    [InlineData("Enterprise StarShip")]
+    [InlineData("Imperial StarShip")]
+    [InlineData("Nova StarShip")]
+    public void TheseHullsNeedAFederationCommission(string hull) => Assert.True(CorpFleetPlanner.RequiresCommission(hull));
+
+    [Fact]
+    public void AHullTheFederationRefusedIsLearnedAsCommissionOnly()
+    {
+        // Game Y, 2026-12-18: 03 was refused the Nebula StarShip after the CEO had ordered it and a treasury draw paid for it.
+        Assert.False(CorpFleetPlanner.RequiresCommission("Learned Test Hull"));
+        CorpFleetPlanner.LearnCommissionHull("Learned Test Hull");
+        Assert.True(CorpFleetPlanner.RequiresCommission("learned test hull"));
+    }
+
+    private static ShipSpec[] EarlyCatalog()
+    {
+        ShipSpec Hull(string name, long cost, int holds, int fighters, int shields, int turns, bool transWarp) =>
+            new(name, cost, holds, fighters, shields, turns, transWarp, 1.0, 0, 1.0, ShipSpec.CatalogSource, false);
+        // The research counts as complete only past the first catalog page: pad it with hulls nobody can afford.
+        IEnumerable<ShipSpec> filler = Enumerable.Range(1, CorpFleetPlanner.FirstPageHulls)
+            .Select(index => Hull($"Filler Hull {index}", 90_000_000, 10, 100, 100, 9, false));
+        return
+        [
+            ..filler,
+            Hull("Peregrine Courier", 56_000, 125, 5_000, 1_000, 3, false),
+            Hull("Daedalus GunStar", 96_500, 100, 13_000, 4_000, 2, true),
+            Hull("Merced FlagShip", 235_000, 90, 35_000, 1_750, 3, true),
+            Hull("Defiant FlagShip", 2_330_000, 175, 65_000, 4_500, 4, true),
+            Hull("Enterprise StarShip", 329_000, 160, 55_000, 2_500, 4, true) with { ExperienceRequired = 4_096 },
+        ];
+    }
+
+    [Fact]
+    public void TheCeoOrdersTheMercedFlagshipItCanPayForBeforeAnyTreasuryExists()
+    {
+        ShipSpec[] specs = EarlyCatalog();
+        FleetMember[] members =
+        [
+            new("ceo", "Peregrine Courier", 0),
+            new("m2", "Peregrine Courier", 0),
+            new("m3", "Peregrine Courier", 0),
+        ];
+
+        var withCash = CorpFleetPlanner.PlanCorpFleet("ceo", members, specs, false, null, 0, ceoCredits: 600_000);
+        var broke = CorpFleetPlanner.PlanCorpFleet("ceo", members, specs, false, null, 0, ceoCredits: 100_000);
+
+        Assert.Equal("Merced FlagShip", withCash["ceo"].Ship);
+        Assert.Null(broke["ceo"].Ship);
+    }
+
+    [Fact]
+    public void AColonizerIsNamedEarlyFromTheEarnersAndTheCeoKeepsItsCash()
+    {
+        ShipSpec[] specs = EarlyCatalog();
+        FleetMember[] members =
+        [
+            new("ceo", "Peregrine Courier", 0),
+            new("m2", "Peregrine Courier", 0),
+            new("m3", "Daedalus GunStar", 0),
+        ];
+
+        var plan = CorpFleetPlanner.PlanCorpFleet("ceo", members, specs, true, null, 0);
+
+        // Both earners end up in the Daedalus (TransWarp, 100 holds); one of them colonizes.
+        Assert.Equal(CorpFleetPlanner.RoleColonizer, plan["m2"].Role);
+        Assert.Equal(CorpFleetPlanner.RoleEarner, plan["m3"].Role);
+        Assert.Equal(1, plan.Values.Count(assignment => assignment.Role == CorpFleetPlanner.RoleColonizer));
+        Assert.Equal(CorpFleetPlanner.RoleOps, plan["ceo"].Role);
+    }
 }
