@@ -21,6 +21,9 @@ public static class ServerDataLines
         // "Claimed by:" on a Farm 1 landing (corp-a 2026-12-23 04:54), and the whole line caught before the next one
         // ("Owned by: Meridian Collective [1]", corp-a's CEO landing on Farm 1, 2026-12-23 19:01).
         @"^\s*(?:Owned|Claimed) by:(?:\s+[^?]*)?$|" +
+        // The port upgrade menu's heading ("<Construct Starbase>" then "(Upgrade StarPort)"): the port upgrade dialog stopped
+        // on it and corp-a's CEO sat at the menu's "Choice ?" for 12+ minutes (2026-12-24 10:28).
+        @"^\s*\(Upgrade StarPort\)\s*$|" +
         // A planet's citadel upgrade in progress, often caught part-way ("Planetary TransWarp Drive under construction, 1 day(s)",
         // corp-a's CEO landing on Farm 1, 2026-12-24 05:05).
         @"^\s*[A-Za-z][A-Za-z ]* under construction,[\sA-Za-z\d().]*$|" +

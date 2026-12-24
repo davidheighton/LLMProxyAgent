@@ -600,6 +600,20 @@ internal sealed class MtcGameCommandSender(
                 }
                 return;
             }
+            if (stalled is not null && Regex.IsMatch(stalled.Text, @"^\s*Choice \?\s*$", RegexOptions.IgnoreCase) &&
+                (getRecentServerLines?.Invoke() ?? []).TakeLast(12).Any(line =>
+                    line.Text.Contains("or Q to quit", StringComparison.OrdinalIgnoreCase)))
+            {
+                // A boxed menu whose quit key is on the line above its "Choice ?" ("Choose 1, 2, 3 or Q to quit", the port
+                // upgrade menu): corp-a's CEO sat there 12+ minutes while the watchdog saw no quit key (2026-12-24 10:28).
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Leaving stalled boxed menu '{stalled.Text.Trim()}' with Q.\n");
+                MtcRpcActionResult leaveBox = await submitCommand("Q", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!leaveBox.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the boxed menu quit: {leaveBox.Message}");
+                }
+                return;
+            }
             if (stalled is not null && StarDockAreaPrompt.IsMatch(stalled.Text))
             {
                 // StarDock's own menus (Shipyards, Hardware, StarDock "Where to?") take Q without listing it on the
