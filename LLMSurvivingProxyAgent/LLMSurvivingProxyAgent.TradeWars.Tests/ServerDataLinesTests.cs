@@ -7,6 +7,7 @@ public sealed class ServerDataLinesTests
     [Theory]
     [InlineData("Traders : Captain VORTEXCLIMB [1]")] // 17 holo scans, 2026-11-30
     [InlineData("Breen   :")]
+    [InlineData("Active Combat Control system detected:")] // planet trade landings, 2026-12-24
     [InlineData("Deployed Fighters Report Sector 19848:")] // Farm 22199-2 landing, 16:09
     [InlineData("Fighters: 1,200 (belong to your Corp) [Defensive]")]
     [InlineData("---   (9M)")]
