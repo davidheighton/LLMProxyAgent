@@ -23177,7 +23177,11 @@ public sealed partial class AutonomousTestWorker(
                 // The yard's target is judged by the post-scan entry rule instead (observed 2026-11-29 08:39: "no allowed
                 // exit from this sector (filtered: 20343 game avoid list)" next to MC Spare 2).
                 .Where(sector => !sessionState.HostileSectors.Contains(sector) && !_team.AvoidSectors.Contains(sector) ||
-                                 IsYardTarget(sector) || IsDeadEndExit(sector))
+                                 IsYardTarget(sector) || IsDeadEndExit(sector) ||
+                                 // The travel routine already judged its next hop (a well-armed ship goes through fighter-held
+                                 // sectors); removing it here left corp-a's 74,000-fighter earner with "no allowed exit" toward
+                                 // home through 28721, one Cardassian fighter, every minute for over half an hour (2026-12-24).
+                                 sector == travelNextHop)
                 .ToArray();
         }
         IReadOnlyList<AutonomousTravelDestination> travelDestinations =
