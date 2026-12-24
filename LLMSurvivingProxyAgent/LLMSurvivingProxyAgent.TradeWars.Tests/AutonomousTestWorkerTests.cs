@@ -2967,6 +2967,7 @@ public sealed class AutonomousTestWorkerTests
     {
         Assert.False(AutonomousTestWorker.StopBlocksDestination("movement is disabled"));
         Assert.True(AutonomousTestWorker.StopBlocksDestination("next hop 22937 has recorded hostile fighters or mines"));
+        Assert.False(AutonomousTestWorker.StopBlocksDestination("a fighter encounter interrupted the route"));
     }
 
     [Fact]

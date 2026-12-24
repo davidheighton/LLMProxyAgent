@@ -23542,10 +23542,12 @@ public sealed partial class AutonomousTestWorker(
                 DateTimeOffset.UtcNow >= _nextDutyHomeTripAt &&
                 currentSector is { } dutyOrigin)
             {
-                _nextDutyHomeTripAt = DateTimeOffset.UtcNow.AddMinutes(10);
+                // A trip that could not start (home briefly blocked, no route yet) is tried again in two minutes, not ten.
+                _nextDutyHomeTripAt = DateTimeOffset.UtcNow.AddMinutes(2);
                 if (await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, dutyOrigin, dutyHome, "home",
                         "Nothing is due: wait on duty at home.", cancellationToken).ConfigureAwait(false) is { } dutyTrip)
                 {
+                    _nextDutyHomeTripAt = DateTimeOffset.UtcNow.AddMinutes(10);
                     return dutyTrip;
                 }
             }
@@ -24716,7 +24718,11 @@ public sealed partial class AutonomousTestWorker(
     /// port one hop away, "no safe route" 128 times, because the pause had stopped that trip).
     /// </summary>
     public static bool StopBlocksDestination(string reason) =>
-        !string.Equals(reason, "movement is disabled", StringComparison.OrdinalIgnoreCase);
+        !string.Equals(reason, "movement is disabled", StringComparison.OrdinalIgnoreCase) &&
+        // A fighter encounter is answered (toll paid, or fought) and the route is planned afresh: it says nothing against the
+        // destination (observed 2026-12-24 11:54: one toll fighter on corp-a's CEO's way home blocked home for 10 minutes,
+        // and the CEO held away from home for 20).
+        !string.Equals(reason, "a fighter encounter interrupted the route", StringComparison.OrdinalIgnoreCase);
 
     private async Task<AutonomousTravelDestination?> TryCreateTravelDestinationAsync(
         int currentSector,
