@@ -37,7 +37,7 @@ TWXP/
 
 ### Prerequisites
 
-- .NET 8.0 SDK
+- .NET 10 SDK
 - Visual Studio 2022 (Windows) or Visual Studio for Mac
 - macOS 14.0+ or Windows 10.0.19041.0+
 
