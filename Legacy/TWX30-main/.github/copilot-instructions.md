@@ -156,7 +156,7 @@ GameServer  → [AutoRecorder] → [trigger firing] → LocalClient
 
 
 Key types:
-- `InputMode` enum — current interactive state: `None`, `MainMenu`, `DataMenu`, `ScriptMenu`, `DataResetConfirm`, `Input`, `Auth`
+- `InputMode` enum — collected-input state; `None` means no pending input.
 - `HandleDataMenuAsync` — processes keystrokes in the data sub-menu
 - `ProcessCollectedInputAsync` — dispatches multi-char confirmation inputs (e.g., "YES" to reset)
 
