@@ -296,7 +296,7 @@ Connection modes:
 
 **Key decompiler design decisions (bugs fixed):**
 
-**ELSEIF / ConLabel tracking:** Pascal emits a `ConLabel` at two positions for ELSEIF: once at the else-start and again at the END position. When `ELSEIF` processing removes `ConLabel_outer` from `branchLabels`, it reappears at end position unmatched — which made the decompiler think the next `if` was a `while`. Fix: `HashSet<string> elseifConsumedLabels` tracks and silently consumes the reappearing outer ConLabel.
+**ELSEIF / ConLabel tracking:** Pascal emits a `ConLabel` at two positions for ELSEIF: once at the else-start and again at the END position. When `ELSEIF` processing removes `ConLabel_outer` from `branchLabels`, it reappears at end position unmatched — which made the decompiler think the next `if` was a `while`.
 
 **MERGETEXT decompilation:** The decompiler builds a SETVAR expression by joining parts. Must use `&` as separator — **not** a space — to produce valid `.ts` source: `tempVars[dest] = $"{exp1}&{exp2}"`.
 
