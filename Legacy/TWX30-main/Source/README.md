@@ -133,12 +133,11 @@ From `Source/`:
 # Standalone proxy local release binaries: ../bin/<rid>/twxp
 ./build-twxp.sh
 
-# Build all standalone binaries into ../bin/<rid>, package
-# ../bin/twx30-osx-*.pkg, ../bin/twx30-win-x64.zip,
-# ../bin/twx30-linux-x64.{deb,rpm}, plus split Linux
-# twx30-{mtc,twxp,tools,scripts}-linux-x64.{deb,rpm},
-# upload to SourceForge, and post Discord.
-./publish-sourceforge-bundles.sh --rebuild
+# Build macOS/Linux binaries into ../bin/<rid> and package
+# ../bin/twx30-osx-*.pkg and ../bin/twx30-linux-x64.{deb,rpm}.
+# Use externally built ../bin/twx30-win-{x64,arm64}.msi.
+# Upload platform packages to SourceForge, and post Discord when configured.
+SOURCEFORGE_API_KEY=<key> ./publish-sourceforge-bundles.sh --rebuild
 ```
 
 The top-level `bin/` directory is local/generated output and is not committed to GitHub. SourceForge is the
