@@ -444,7 +444,7 @@ offset = 24 + desc_size + code_size
 params, after = parse_params(data, offset)
 nvars = sum(1 for p in params if p[0]=='var')
 nconsts = sum(1 for p in params if p[0]=='const')
-xk = 0x51  # XOR key 113
+xk = 0x71  # XOR key 113
 for p in params[:10]:  # decode first 10
     val = bytes(b ^ xk for b in p[1]).decode('latin-1')
     name = bytes(b ^ xk for b in p[2]).decode('latin-1') if p[2] else ''
