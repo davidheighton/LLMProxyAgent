@@ -403,7 +403,7 @@ All triggers registered by a script must be cleaned up when that script stops. `
 
 For destructive menu operations (e.g., resetting all sector data), use the `InputMode.DataResetConfirm` pattern:
 1. Set `_inputMode = InputMode.DataResetConfirm` and send the prompt
-2. Accumulate keystrokes in `_collectedInput`
+2. Accumulate keystrokes in `_inputBuffer`
 3. In `ProcessCollectedInputAsync`, compare against `"YES"` (case-insensitive) and execute or cancel
 
 ### AutoRecorder Warp Recording
