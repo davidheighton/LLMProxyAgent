@@ -303,7 +303,6 @@ Connection modes:
 **`NeedsQuotes()` quoting rules:**
 - `#N` (character literal) — only unquoted when `#` is followed immediately by digits; standalone `#` must be quoted
 - String with embedded spaces, operators, or special chars → quote it
-- Already-quoted strings (`"..."`) → leave alone
 
 ---
 
