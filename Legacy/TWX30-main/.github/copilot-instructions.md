@@ -10,7 +10,7 @@ TWX30 is a **C#/.NET 8+ rewrite of TWXProxy**, originally a Delphi/Pascal proxy 
 
 ```
 Source/
-  Core/           → Class library (TWXProxy.csproj, net10.0) — no UI dependencies
+  Core/           → Shared Core sources; ../TWXProxy.csproj targets net8.0 and net10.0 — no UI dependencies
   MTC/            → Avalonia terminal UI client (MAUI target; macOS/Windows Catalyst)
   TWXC/           → CLI compiler: .ts source → .cts bytecode
   TWXD/           → CLI decompiler: .cts bytecode → .ts source
