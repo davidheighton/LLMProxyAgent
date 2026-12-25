@@ -1,26 +1,26 @@
 {
   "batchId": "b20261219-0225-f8461c",
-  "generatedAt": "2026-12-24T18:10:39.9031509+00:00",
+  "generatedAt": "2026-12-25T21:15:03.1049549+00:00",
   "baseProfile": "twgs.exiled.org - Game X.json",
   "goal": "FullyUpgradedShip",
   "parallel": 3,
   "wallClockMinutes": 600,
   "episodes": 3,
   "stateCounts": {
-    "Error": 3
+    "Stopped": 3
   },
   "completionRate": 0,
   "shipLossRate": 0.333,
   "medianNetWorthPerTurn": null,
-  "meanReward": -8357.97,
+  "meanReward": -14351.731,
   "decisionSources": {
-    "Policy": 36068,
-    "Pilot": 606,
-    "PilotFallbackToPolicy": 3,
-    "PilotOverriddenByPolicy": 5,
+    "Policy": 40020,
+    "Pilot": 628,
+    "PilotFallbackToPolicy": 20,
+    "PilotOverriddenByPolicy": 6,
     "CoachRuleVeto": 0
   },
-  "verifiedStepRate": 0.763,
+  "verifiedStepRate": 0.766,
   "funnel": [
     {
       "milestone": "ReachedStarDock",
@@ -87,17 +87,17 @@
     },
     {
       "milestone": "PlanetColonized",
-      "episodesReached": 1,
-      "reachedRate": 0.333,
+      "episodesReached": 3,
+      "reachedRate": 1,
       "medianTurnsUsed": 0,
-      "medianMinutes": 2151.56
+      "medianMinutes": 8485.04
     },
     {
       "milestone": "TurnedEvil",
-      "episodesReached": 0,
-      "reachedRate": 0,
-      "medianTurnsUsed": null,
-      "medianMinutes": null
+      "episodesReached": 1,
+      "reachedRate": 0.333,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 8867.4
     },
     {
       "milestone": "SsmStarted",
@@ -112,49 +112,49 @@
       "episodeId": "b20261219-0225-f8461c-01",
       "agentId": "learner-f8461c-01",
       "profileFileName": "twgs.exiled.org - Game X - learner-f8461c-01.json",
-      "state": "Error",
-      "segments": 89,
-      "steps": 15597,
+      "state": "Stopped",
+      "segments": 92,
+      "steps": 17033,
       "milestones": 9,
-      "totalReward": 31049.336,
-      "netWorthDelta": 17134373,
+      "totalReward": 30776.953,
+      "netWorthDelta": 16860290,
       "turnsUsed": 0,
       "netWorthPerTurn": null,
       "pilotShare": 0,
       "shipLost": false,
-      "endReason": "MTC exited with code -1."
+      "endReason": "MTC exited with code 0."
     },
     {
       "episodeId": "b20261219-0225-f8461c-02",
       "agentId": "learner-f8461c-02",
       "profileFileName": "twgs.exiled.org - Game X - learner-f8461c-02.json",
-      "state": "Error",
-      "segments": 89,
-      "steps": 9920,
-      "milestones": 9,
-      "totalReward": -48211.183,
-      "netWorthDelta": 22799270,
+      "state": "Stopped",
+      "segments": 92,
+      "steps": 11163,
+      "milestones": 10,
+      "totalReward": -35212.338,
+      "netWorthDelta": 31706457,
       "turnsUsed": 0,
       "netWorthPerTurn": null,
-      "pilotShare": 0.037,
+      "pilotShare": 0.033,
       "shipLost": true,
-      "endReason": "MTC exited with code -1."
+      "endReason": "MTC exited with code 0."
     },
     {
       "episodeId": "b20261219-0225-f8461c-03",
       "agentId": "learner-f8461c-03",
       "profileFileName": "twgs.exiled.org - Game X - learner-f8461c-03.json",
-      "state": "Error",
-      "segments": 85,
-      "steps": 11165,
-      "milestones": 8,
-      "totalReward": -7912.064,
-      "netWorthDelta": 37627710,
+      "state": "Stopped",
+      "segments": 88,
+      "steps": 12478,
+      "milestones": 10,
+      "totalReward": -38619.808,
+      "netWorthDelta": 529043,
       "turnsUsed": 0,
       "netWorthPerTurn": null,
-      "pilotShare": 0.022,
+      "pilotShare": 0.021,
       "shipLost": false,
-      "endReason": "MTC exited with code -1."
+      "endReason": "MTC exited with code 0."
     }
   ]
 }
