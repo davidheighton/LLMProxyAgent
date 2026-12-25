@@ -118,7 +118,7 @@ Key classes:
 
 ### Script Variable Persistence (`Core/ScriptCmdImpl_VarPersistence.cs`)
 
-`_scriptVars` is a **static dictionary** (`Dictionary<string, Dictionary<string, string>>`) keyed by script name, surviving individual script restarts. This means variables saved with `SAVEGLOBAL` / `LOADGLOBAL` persist across runs in the same proxy session.
+Variables saved with `SAVEGLOBAL` / `LOADGLOBAL` persist across runs in the same proxy session.
 
 Lifecycle cleanup:
 - `ClearVarsForScript(string scriptId)` — called from `Script.Dispose()` to clear one script's entries on `HALT`/`STOP`
