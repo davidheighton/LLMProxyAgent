@@ -220,7 +220,7 @@ killalltriggers
 | `return` | Return from subroutine |
 | `pause` | Suspend until trigger fires |
 | `halt` | Stop this script |
-| `stop` | Stop all scripts |
+| `stop "script"` | Stop the named script |
 | `delay N` | Sleep N milliseconds |
 | `getinput $var` | Pause for user keyboard input |
 
