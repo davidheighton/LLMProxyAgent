@@ -48,7 +48,7 @@ TWXP/
 dotnet build
 
 # Build for macOS
-dotnet build -f net8.0-maccatalyst
+dotnet build -f net10.0
 
 # Build for Windows
 dotnet build -f net8.0-windows10.0.19041.0
