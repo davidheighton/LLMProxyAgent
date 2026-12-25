@@ -1,6 +1,6 @@
 # TWX Proxy UI (TWXP)
 
-Cross-platform UI and proxy server for TWX Proxy 3.0 using .NET MAUI.
+Cross-platform UI and proxy server for TWX Proxy 3.0 using Avalonia.
 
 ## Features
 
