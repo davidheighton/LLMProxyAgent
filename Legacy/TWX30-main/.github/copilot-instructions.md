@@ -32,7 +32,6 @@ Source/
 - `Script` — individual runtime instance with a compiler, instruction pointer (`_codePos`), parameter table, and trigger lists.
 - `Trigger` — event handler; types: `Text`, `TextLine`, `TextOut`, `Delay`, `Event`, `TextAuto`
 - `PauseReason` enum — why a script is paused: `Command`, `OpenMenu`, `Input`, `Auth`
-- Scripts are compiled from `.ts` → `.cts` on first load if the source is newer
 
 ### Compiler (`Core/ScriptCmp.cs`)
 
