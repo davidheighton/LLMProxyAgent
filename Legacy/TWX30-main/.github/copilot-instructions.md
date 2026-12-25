@@ -108,7 +108,6 @@ Key classes:
 
 ### Command Set (`Core/ScriptCmdImpl*.cs`)
 
-153 total commands, split across implementation files:
 - **ScriptCmdImpl.cs** — arithmetic, comparison, logic, string ops, control flow, I/O
 - **ScriptCmdImpl_Arrays.cs** — `SETARRAY`, `SORT` and array indexing
 - **ScriptCmdImpl_Database.cs** — `GETSECTOR`, `GETSECTORPARAMETER`, `GETPORT`, `LOADGLOBAL`, `SAVEGLOBAL`, `CLEARGLOBALS`
