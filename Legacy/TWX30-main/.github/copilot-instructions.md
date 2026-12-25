@@ -160,7 +160,6 @@ Key types:
 - `HandleDataMenuAsync` — processes keystrokes in the data sub-menu
 - `ProcessCollectedInputAsync` — dispatches collected multi-character inputs.
 
-**Data menu 'R' (Reset sectors):** Prompts for "YES" confirmation, then calls `GlobalModules.Database.ResetSectors()`. Implemented via `InputMode.DataResetConfirm`.
 
 ### Database (`Core/Database.cs`)
 
