@@ -205,7 +205,7 @@ halt
 settexttrigger     myT :label "match text"      // anywhere in input
 settextlinetrigger myT :label "match text"      // on a complete line
 settextouttrigger  myT :label "text to output"  // on outgoing text
-setdelaytrigger    myT 5000   :label            // after N milliseconds
+setdelaytrigger    myT :label 5000              // after N milliseconds
 seteventtrigger    myT "TIME HIT" :label        // on game event string
 killtrigger myT
 killalltriggers
