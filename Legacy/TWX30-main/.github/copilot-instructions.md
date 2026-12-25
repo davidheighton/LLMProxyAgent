@@ -221,7 +221,6 @@ killalltriggers
 | `pause` | Suspend until trigger fires |
 | `halt` | Stop this script |
 | `stop "script"` | Stop the named script |
-| `delay N` | Sleep N milliseconds |
 | `getinput $var` | Pause for user keyboard input |
 
 ### String Commands
