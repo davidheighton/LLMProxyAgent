@@ -154,7 +154,6 @@ GameServer  → [AutoRecorder] → [trigger firing] → LocalClient
 
 ### Menu System (`Core/Menu.cs`)
 
-`ModMenu` handles the in-proxy `**COMMAND**` mode UI: data display, script management, and user prompts.
 
 Key types:
 - `InputMode` enum — current interactive state: `None`, `MainMenu`, `DataMenu`, `ScriptMenu`, `DataResetConfirm`, `Input`, `Auth`
