@@ -293,7 +293,6 @@ Connection modes:
 3. Parse bytecode: command ID → name lookup → format parameters
 4. Emit readable `.ts` source
 
-`OriginalCommandNames[]` — 153 entries mapping command byte → name string.
 
 **Key decompiler design decisions (bugs fixed):**
 
