@@ -79,7 +79,7 @@ twxd --output-dir /tmp/twxd-out myscript.cts
 
 ### TWXP
 
-- MAUI-based UI shell still included in the repository
+- Avalonia-based proxy UI
 - currently targets `net10.0-maccatalyst`
 
 ## Building
