@@ -30,7 +30,7 @@ Source/
 ├── MTC/                     # Avalonia desktop client
 ├── TWXC/                    # Command-line compiler
 ├── TWXD/                    # Command-line decompiler
-├── TWXP/                    # MAUI app shell
+├── TWXP/                    # Avalonia proxy UI
 ├── Test/                    # Focused regression / probe harnesses
 └── TWXProxy.csproj          # Shared Core library project
 ```
