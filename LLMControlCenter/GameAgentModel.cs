@@ -51,11 +51,6 @@ internal static class GameAgentProviders
     public const string DefaultOllamaModel = "qwen3:1.7b";
     public static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(120);
 
-    private static readonly HttpClient SharedHttpClient = new()
-    {
-        Timeout = RequestTimeout,
-    };
-
     public static IReadOnlyList<GameAgentProviderChoice> Choices { get; } =
     [
         new("lmstudio", "LM Studio", UsesPort: true, UsesApiKey: false, DefaultPort: 1234),
@@ -255,7 +250,7 @@ internal static class GameAgentProviders
         if (!string.IsNullOrWhiteSpace(apiKey))
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
 
-        using HttpResponseMessage response = await SharedHttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        using HttpResponseMessage response = await GameAgentModelTransport.SharedHttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
         string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException($"{providerName} returned {(int)response.StatusCode}: {Trim(body, 240)}");
@@ -271,7 +266,7 @@ internal static class GameAgentProviders
 
     private static async Task<IReadOnlyList<string>> GetOllamaModelsAsync(string endpoint, CancellationToken cancellationToken)
     {
-        using HttpResponseMessage response = await SharedHttpClient.GetAsync(endpoint, cancellationToken).ConfigureAwait(false);
+        using HttpResponseMessage response = await GameAgentModelTransport.SharedHttpClient.GetAsync(endpoint, cancellationToken).ConfigureAwait(false);
         string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException($"Ollama returned {(int)response.StatusCode}: {Trim(body, 240)}");
@@ -294,7 +289,7 @@ internal static class GameAgentProviders
         request.Headers.Add("x-api-key", apiKey.Trim());
         request.Headers.Add("anthropic-version", "2023-06-01");
 
-        using HttpResponseMessage response = await SharedHttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        using HttpResponseMessage response = await GameAgentModelTransport.SharedHttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
         string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException($"Anthropic returned {(int)response.StatusCode}: {Trim(body, 240)}");
@@ -380,233 +375,165 @@ internal sealed record GameAgentProviderChoice(string Id, string Label, bool Use
     public override string ToString() => Label;
 }
 
-internal sealed class OpenAiCompatibleGameAgentModel : IGameAgentModel
+internal sealed class OpenAiCompatibleGameAgentModel : FallbackGameAgentModel
 {
-    private static readonly HttpClient SharedHttpClient = new() { Timeout = GameAgentProviders.RequestTimeout };
-    private readonly string _providerName;
     private readonly string _endpoint;
     private readonly string _model;
     private readonly string _apiKey;
-    private readonly IGameAgentModel _fallback;
 
     public OpenAiCompatibleGameAgentModel(string providerName, string endpoint, string model, string apiKey, IGameAgentModel fallback)
+        : base(providerName, fallback)
     {
-        _providerName = providerName;
         _endpoint = endpoint;
         _model = string.IsNullOrWhiteSpace(model) ? "local-model" : model.Trim();
         _apiKey = apiKey;
-        _fallback = fallback;
     }
 
-    public async Task<GameAgentModelReply> AskAsync(GameAgentModelRequest request, CancellationToken cancellationToken)
+    protected override async Task<GameAgentModelReply> SendAsync(GameAgentModelRequest request, CancellationToken cancellationToken)
     {
-        try
+        var payload = new OpenAiChatRequest
         {
-            var payload = new OpenAiChatRequest
-            {
-                Model = _model,
-                Messages =
-                [
-                    new ChatMessage { Role = "system", Content = GameAgentProviders.BuildSystemPrompt() },
-                    new ChatMessage { Role = "user", Content = GameAgentProviders.BuildUserPrompt(request) },
-                ],
-                Temperature = 0.2,
-                MaxTokens = 900,
-                Stream = false,
-            };
+            Model = _model,
+            Messages =
+            [
+                new ChatMessage { Role = "system", Content = GameAgentProviders.BuildSystemPrompt() },
+                new ChatMessage { Role = "user", Content = GameAgentProviders.BuildUserPrompt(request) },
+            ],
+            Temperature = 0.2,
+            MaxTokens = 900,
+            Stream = false,
+        };
 
-            string requestJson = JsonSerializer.Serialize(payload);
-            using var httpRequest = new HttpRequestMessage(HttpMethod.Post, _endpoint)
-            {
-                Content = new StringContent(requestJson, Encoding.UTF8, "application/json"),
-            };
-            if (!string.IsNullOrWhiteSpace(_apiKey))
-                httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey.Trim());
-
-            using HttpResponseMessage response = await SharedHttpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
-            string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-                throw new InvalidOperationException($"{_providerName} returned {(int)response.StatusCode}: {GameAgentProviders.Trim(body, 240)}");
-
-            string content = GameAgentProviders.ExtractOpenAiAssistantContent(body);
-            if (string.IsNullOrWhiteSpace(content))
-                throw new InvalidOperationException($"{_providerName} returned an empty assistant message: {GameAgentProviders.Trim(body, 360)}");
-
-            return new GameAgentModelReply
-            {
-                Content = content,
-                UsedExternalModel = true,
-                Status = $"{_providerName}: {_model}",
-                Usage = GameAgentProviders.ExtractOpenAiUsage(body),
-            };
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, _endpoint)
         {
-            GameAgentModelReply fallback = await _fallback.AskAsync(request, cancellationToken).ConfigureAwait(false);
-            return new GameAgentModelReply
-            {
-                Content = fallback.Content + $"\n\n[{_providerName} unavailable: {BuildTransportErrorMessage(ex)}]",
-                UsedExternalModel = false,
-                Status = "local-observer fallback",
-            };
-        }
-    }
+            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+        };
+        if (!string.IsNullOrWhiteSpace(_apiKey))
+            httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey.Trim());
 
-    private static string BuildTransportErrorMessage(Exception ex)
-    {
-        Exception root = ex.GetBaseException();
-        return ReferenceEquals(root, ex) ? ex.Message : $"{ex.Message} ({root.GetType().Name}: {root.Message})";
+        (string body, string content) = await GameAgentModelTransport.PostAndReadContentAsync(
+            ProviderName, httpRequest, GameAgentProviders.ExtractOpenAiAssistantContent, cancellationToken).ConfigureAwait(false);
+
+        return new GameAgentModelReply
+        {
+            Content = content,
+            UsedExternalModel = true,
+            Status = $"{ProviderName}: {_model}",
+            Usage = GameAgentProviders.ExtractOpenAiUsage(body),
+        };
     }
 }
 
-internal sealed class OllamaGameAgentModel : IGameAgentModel
+internal sealed class OllamaGameAgentModel : FallbackGameAgentModel
 {
-    private static readonly HttpClient SharedHttpClient = new() { Timeout = GameAgentProviders.RequestTimeout };
     private readonly string _endpoint;
     private readonly string _model;
-    private readonly IGameAgentModel _fallback;
 
     public OllamaGameAgentModel(string endpoint, string model, IGameAgentModel fallback)
+        : base("Ollama", fallback)
     {
         _endpoint = endpoint;
         _model = string.IsNullOrWhiteSpace(model) ? GameAgentProviders.DefaultOllamaModel : model.Trim();
-        _fallback = fallback;
     }
 
-    public async Task<GameAgentModelReply> AskAsync(GameAgentModelRequest request, CancellationToken cancellationToken)
+    protected override async Task<GameAgentModelReply> SendAsync(GameAgentModelRequest request, CancellationToken cancellationToken)
     {
-        try
+        var payload = new OllamaChatRequest
         {
-            var payload = new OllamaChatRequest
+            Model = _model,
+            Stream = false,
+            Think = false,
+            Options = new OllamaGenerationOptions
             {
-                Model = _model,
-                Stream = false,
-                Think = false,
-                Options = new OllamaGenerationOptions
-                {
-                    Temperature = 0.2,
-                    NumPredict = 384,
-                },
-                Messages =
-                [
-                    new ChatMessage { Role = "system", Content = GameAgentProviders.BuildSystemPrompt() },
-                    new ChatMessage { Role = "user", Content = GameAgentProviders.BuildUserPrompt(request) },
-                ],
-            };
+                Temperature = 0.2,
+                NumPredict = 384,
+            },
+            Messages =
+            [
+                new ChatMessage { Role = "system", Content = GameAgentProviders.BuildSystemPrompt() },
+                new ChatMessage { Role = "user", Content = GameAgentProviders.BuildUserPrompt(request) },
+            ],
+        };
 
-            using HttpResponseMessage response = await SharedHttpClient.PostAsJsonAsync(_endpoint, payload, cancellationToken).ConfigureAwait(false);
-            string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-                throw new InvalidOperationException($"Ollama returned {(int)response.StatusCode}: {GameAgentProviders.Trim(body, 240)}");
-
-            using JsonDocument document = JsonDocument.Parse(body);
-            string content = document.RootElement.TryGetProperty("message", out JsonElement message)
-                ? (message.TryGetProperty("content", out JsonElement contentElement) ? contentElement.GetString() ?? string.Empty : string.Empty)
-                : string.Empty;
-            if (string.IsNullOrWhiteSpace(content))
-                throw new InvalidOperationException($"Ollama returned an empty assistant message: {GameAgentProviders.Trim(body, 360)}");
-
-            return new GameAgentModelReply
-            {
-                Content = content.Trim(),
-                UsedExternalModel = true,
-                Status = $"Ollama: {_model}",
-                Usage = ExtractOllamaUsage(document.RootElement),
-            };
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, _endpoint)
         {
-            GameAgentModelReply fallback = await _fallback.AskAsync(request, cancellationToken).ConfigureAwait(false);
-            return new GameAgentModelReply
-            {
-                Content = fallback.Content + $"\n\n[Ollama unavailable: {ex.Message}]",
-                UsedExternalModel = false,
-                Status = "local-observer fallback",
-            };
-        }
+            Content = JsonContent.Create(payload),
+        };
+
+        (string body, string content) = await GameAgentModelTransport.PostAndReadContentAsync(
+            ProviderName, httpRequest, ExtractOllamaContent, cancellationToken).ConfigureAwait(false);
+
+        return new GameAgentModelReply
+        {
+            Content = content.Trim(),
+            UsedExternalModel = true,
+            Status = $"Ollama: {_model}",
+            Usage = ExtractOllamaUsage(body),
+        };
     }
 
-    private static GameAgentModelUsage? ExtractOllamaUsage(JsonElement root)
+    private static string ExtractOllamaContent(string body)
     {
-        long? inputTokens = ReadInt64(root, "prompt_eval_count");
-        long? outputTokens = ReadInt64(root, "eval_count");
+        using JsonDocument document = JsonDocument.Parse(body);
+        return document.RootElement.TryGetProperty("message", out JsonElement message)
+            ? (message.TryGetProperty("content", out JsonElement contentElement) ? contentElement.GetString() ?? string.Empty : string.Empty)
+            : string.Empty;
+    }
+
+    private static GameAgentModelUsage? ExtractOllamaUsage(string body)
+    {
+        using JsonDocument document = JsonDocument.Parse(body);
+        long? inputTokens = GameAgentModelTransport.ReadInt64(document.RootElement, "prompt_eval_count");
+        long? outputTokens = GameAgentModelTransport.ReadInt64(document.RootElement, "eval_count");
         return inputTokens is null && outputTokens is null
             ? null
             : new GameAgentModelUsage(inputTokens, outputTokens, null);
     }
-
-    private static long? ReadInt64(JsonElement element, string propertyName)
-        => element.TryGetProperty(propertyName, out JsonElement value) &&
-           value.ValueKind == JsonValueKind.Number &&
-           value.TryGetInt64(out long count)
-            ? count
-            : null;
 }
 
-internal sealed class AnthropicGameAgentModel : IGameAgentModel
+internal sealed class AnthropicGameAgentModel : FallbackGameAgentModel
 {
-    private static readonly HttpClient SharedHttpClient = new() { Timeout = GameAgentProviders.RequestTimeout };
     private readonly string _model;
     private readonly string _apiKey;
-    private readonly IGameAgentModel _fallback;
 
     public AnthropicGameAgentModel(string model, string apiKey, IGameAgentModel fallback)
+        : base("Anthropic", fallback)
     {
         _model = string.IsNullOrWhiteSpace(model) ? "claude-sonnet-4-5" : model.Trim();
         _apiKey = apiKey;
-        _fallback = fallback;
     }
 
-    public async Task<GameAgentModelReply> AskAsync(GameAgentModelRequest request, CancellationToken cancellationToken)
+    protected override async Task<GameAgentModelReply> SendAsync(GameAgentModelRequest request, CancellationToken cancellationToken)
     {
-        try
+        if (string.IsNullOrWhiteSpace(_apiKey))
+            throw new InvalidOperationException("Anthropic API key is not configured.");
+
+        var payload = new AnthropicMessageRequest
         {
-            if (string.IsNullOrWhiteSpace(_apiKey))
-                throw new InvalidOperationException("Anthropic API key is not configured.");
+            Model = _model,
+            System = GameAgentProviders.BuildSystemPrompt(),
+            MaxTokens = 900,
+            Temperature = 0.2,
+            Messages = [new ChatMessage { Role = "user", Content = GameAgentProviders.BuildUserPrompt(request) }],
+        };
 
-            var payload = new AnthropicMessageRequest
-            {
-                Model = _model,
-                System = GameAgentProviders.BuildSystemPrompt(),
-                MaxTokens = 900,
-                Temperature = 0.2,
-                Messages = [new ChatMessage { Role = "user", Content = GameAgentProviders.BuildUserPrompt(request) }],
-            };
-
-            using var httpRequest = new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages")
-            {
-                Content = JsonContent.Create(payload),
-            };
-            httpRequest.Headers.Add("x-api-key", _apiKey.Trim());
-            httpRequest.Headers.Add("anthropic-version", "2023-06-01");
-
-            using HttpResponseMessage response = await SharedHttpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
-            string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-                throw new InvalidOperationException($"Anthropic returned {(int)response.StatusCode}: {GameAgentProviders.Trim(body, 240)}");
-
-            string content = ExtractAnthropicContent(body);
-            if (string.IsNullOrWhiteSpace(content))
-                throw new InvalidOperationException($"Anthropic returned an empty assistant message: {GameAgentProviders.Trim(body, 360)}");
-
-            return new GameAgentModelReply
-            {
-                Content = content,
-                UsedExternalModel = true,
-                Status = $"Anthropic: {_model}",
-                Usage = ExtractAnthropicUsage(body),
-            };
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages")
         {
-            GameAgentModelReply fallback = await _fallback.AskAsync(request, cancellationToken).ConfigureAwait(false);
-            return new GameAgentModelReply
-            {
-                Content = fallback.Content + $"\n\n[Anthropic unavailable: {ex.Message}]",
-                UsedExternalModel = false,
-                Status = "local-observer fallback",
-            };
-        }
+            Content = JsonContent.Create(payload),
+        };
+        httpRequest.Headers.Add("x-api-key", _apiKey.Trim());
+        httpRequest.Headers.Add("anthropic-version", "2023-06-01");
+
+        (string body, string content) = await GameAgentModelTransport.PostAndReadContentAsync(
+            ProviderName, httpRequest, ExtractAnthropicContent, cancellationToken).ConfigureAwait(false);
+
+        return new GameAgentModelReply
+        {
+            Content = content,
+            UsedExternalModel = true,
+            Status = $"Anthropic: {_model}",
+            Usage = ExtractAnthropicUsage(body),
+        };
     }
 
     private static string ExtractAnthropicContent(string body)
@@ -630,20 +557,13 @@ internal sealed class AnthropicGameAgentModel : IGameAgentModel
             return null;
         }
 
-        long? inputTokens = ReadInt64(usage, "input_tokens");
-        long? outputTokens = ReadInt64(usage, "output_tokens");
-        long? reasoningTokens = ReadInt64(usage, "thinking_tokens");
+        long? inputTokens = GameAgentModelTransport.ReadInt64(usage, "input_tokens");
+        long? outputTokens = GameAgentModelTransport.ReadInt64(usage, "output_tokens");
+        long? reasoningTokens = GameAgentModelTransport.ReadInt64(usage, "thinking_tokens");
         return inputTokens is null && outputTokens is null && reasoningTokens is null
             ? null
             : new GameAgentModelUsage(inputTokens, outputTokens, reasoningTokens);
     }
-
-    private static long? ReadInt64(JsonElement element, string propertyName)
-        => element.TryGetProperty(propertyName, out JsonElement value) &&
-           value.ValueKind == JsonValueKind.Number &&
-           value.TryGetInt64(out long count)
-            ? count
-            : null;
 }
 
 internal sealed class OpenAiChatRequest
