@@ -182,7 +182,7 @@ setvar $count 0
 setvar $result ($a + $b)
 
 setarray $grid 10 20           // 10×20 2-D array
-setvar $grid(2,3) "hello"
+setvar $grid[2][3] "hello"
 setvar $x $grid(2,3)
 
 :loop
