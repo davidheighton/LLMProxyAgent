@@ -80,7 +80,7 @@ twxd --output-dir /tmp/twxd-out myscript.cts
 ### TWXP
 
 - Avalonia-based proxy UI
-- currently targets `net10.0-maccatalyst`
+- currently targets `net10.0`
 
 ## Building
 
