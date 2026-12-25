@@ -158,7 +158,7 @@ GameServer  → [AutoRecorder] → [trigger firing] → LocalClient
 Key types:
 - `InputMode` enum — collected-input state; `None` means no pending input.
 - `HandleDataMenuAsync` — processes keystrokes in the data sub-menu
-- `ProcessCollectedInputAsync` — dispatches multi-char confirmation inputs (e.g., "YES" to reset)
+- `ProcessCollectedInputAsync` — dispatches collected multi-character inputs.
 
 **Data menu 'R' (Reset sectors):** Prompts for "YES" confirmation, then calls `GlobalModules.Database.ResetSectors()`. Implemented via `InputMode.DataResetConfirm`.
 
