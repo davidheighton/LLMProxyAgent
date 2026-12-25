@@ -21,7 +21,7 @@ Source/
 
 - **TWXProxy.sln** — master solution
 - **TWXProxy.csproj** — Core class library (compiled into MTC, TWXC, TWXD, TWXP)
-- Build: `./build-mtc.sh` produces `Source/MTC/publish/osx-arm64/MTC`
+- Build: `Source/build-mtc.sh` publishes the LLM Control Center as `bin/<rid>/MTC` (`MTC.exe` on Windows).
 
 ---
 
