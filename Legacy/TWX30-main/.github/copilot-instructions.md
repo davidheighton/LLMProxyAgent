@@ -59,7 +59,6 @@ Includes       (repeated until int32 length == 0):
 Labels         (until EOF):
   int32 location + int32 length + raw ASCII name bytes
 ```
-Current version = 6.
 
 **Param list (`_paramList`) and deduplication:**
 - `List<CmdParam> _paramList` — global table for the whole script file
