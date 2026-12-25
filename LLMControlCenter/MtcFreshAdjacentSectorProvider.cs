@@ -9,6 +9,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
     IAutonomousMoveTargetProvider,
     IAutonomousGameWorldProvider,
     IAutonomousPortTradeOpportunityProvider,
+    ITacticalMarketSource,
     IAutonomousPortCimFreshnessProvider,
     IAutonomousFedSpaceFastStartProvider
 {
@@ -16,6 +17,8 @@ internal sealed class MtcFreshAdjacentSectorProvider(
     private const int MaximumPortPairTradeHops = 3;
 
     public bool RequiresCurrentSectorDisplayBeforeMovement => true;
+    public BuyerObservation? LastBuyer { get; private set; }
+    public IReadOnlyList<int>? LastClearDirectRoute { get; private set; }
 
     public bool IsPortCimFresh()
     {
@@ -241,20 +244,27 @@ internal sealed class MtcFreshAdjacentSectorProvider(
         }
 
         var avoids = new HashSet<int>(avoidSectors);
+        bool targetFresh = false;
         // Recorded hostile fighters or mines (Ferrengi toll sectors, enemy grids) are routed around too; the travel
         // routine refused such a hop only after the route was already chosen through it.
         for (int sector = 1; sector <= database.SectorCount; sector++)
         {
-            if (IsHostileSector(database, sector))
+            var data = database.GetSector(sector);
+            if (sector == targetSector)
+                targetFresh = IsFresh(data);
+            if (IsHostileSector(data))
             {
                 avoids.Add(sector);
             }
         }
+        // The route planner permits a hostile endpoint. An observed economic alternative must not.
+        bool clearEndpoint = targetFresh && !avoids.Contains(targetSector);
         avoids.Remove(currentSector);
         avoids.Remove(targetSector);
         IReadOnlyList<int> path = database.CalculateShortestPath(currentSector, targetSector, avoids);
-        return Task.FromResult<IReadOnlyList<int>>(
-            path.Count > 1 ? path.ToArray() : Array.Empty<int>());
+        int[] result = path.Count > 1 ? path.ToArray() : [];
+        LastClearDirectRoute = clearEndpoint && result.Length == 2 ? result : null;
+        return Task.FromResult<IReadOnlyList<int>>(result);
     }
 
     public Task<IReadOnlyList<int>> GetRouteThroughHostilesAsync(
@@ -619,15 +629,22 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                     preferredProduct,
                     snapshot,
                     carriedProduct);
-            return Task.FromResult<AutonomousPortTradeOpportunity?>(
-                new AutonomousPortTradeOpportunity(
-                    currentSector,
-                    carriedProduct,
-                    SellingExistingCargo: true)
-                {
-                    FollowUpBuyProduct = followUpProduct,
-                    FollowUpPartnerSector = followUpPartnerSector
-                });
+            var sale = new AutonomousPortTradeOpportunity(currentSector, carriedProduct, SellingExistingCargo: true)
+            {
+                FollowUpBuyProduct = followUpProduct,
+                FollowUpPartnerSector = followUpPartnerSector
+            };
+            var productType = carriedProduct switch
+            {
+                TradeProduct.FuelOre => Core.ProductType.FuelOre,
+                TradeProduct.Organics => Core.ProductType.Organics,
+                _ => Core.ProductType.Equipment
+            };
+            LastBuyer = IsFresh(currentPort.Update) &&
+                currentPort.ProductAmount.TryGetValue(productType, out ushort demand) && demand > 0
+                ? new BuyerObservation(sale, demand, new DateTimeOffset(currentPort.Update.ToUniversalTime()))
+                : null;
+            return Task.FromResult<AutonomousPortTradeOpportunity?>(sale);
         }
 
         if (HasCarriedCargo(snapshot))
@@ -1270,9 +1287,11 @@ internal sealed class MtcFreshAdjacentSectorProvider(
     private const int MinimumTradeStock = 10;
 
     /// <summary>A sector holding another player's or an alien's fighters or mines (toll, combat, or damage).</summary>
-    private static bool IsHostileSector(Core.ModDatabase database, int sector)
+    private static bool IsHostileSector(Core.ModDatabase database, int sector) =>
+        IsHostileSector(database.GetSector(sector));
+
+    private static bool IsHostileSector(Core.SectorData? data)
     {
-        Core.SectorData? data = database.GetSector(sector);
         return IsHostileObject(data?.Fighters) || IsHostileObject(data?.MinesArmid);
 
         static bool IsHostileObject(Core.SpaceObject? spaceObject) =>

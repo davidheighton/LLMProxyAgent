@@ -2657,10 +2657,21 @@ internal sealed partial class MtcGameCommandSender
         return null;
     }
 
-    public async Task<PlanetReport> LandOnPlanetAsync(
+    public Task<PlanetReport> LandOnPlanetAsync(
         string agentId,
         string planetName,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        LandOnPlanetCoreAsync(agentId, planetName, null, cancellationToken);
+
+    public Task<PlanetReport> LandOnListedPlanetAsync(
+        string agentId, string planetName, int planetNumber, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(planetNumber);
+        return LandOnPlanetCoreAsync(agentId, planetName, planetNumber, cancellationToken);
+    }
+
+    private async Task<PlanetReport> LandOnPlanetCoreAsync(
+        string agentId, string planetName, int? expectedNumber, CancellationToken cancellationToken)
     {
         ValidateAgentId(agentId);
         await EnsureAtCommandPromptForAsync("Landing on a planet", cancellationToken).ConfigureAwait(false);
@@ -2678,7 +2689,11 @@ internal sealed partial class MtcGameCommandSender
                 new(new Regex(@"Land on which planet", RegexOptions.IgnoreCase), (_, _) =>
                     {
                         MtcServerPrompt[] listed = (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= startedAt).ToArray();
-                        if (FindPlanetNumber(listed, planetName) is { } number)
+                        int? choice = expectedNumber is { } expected
+                            ? listed.Any(line => PlanetListingLine.Match(line.Text) is { Success: true } row &&
+                                int.TryParse(row.Groups["number"].Value, out int id) && id == expected) ? expected : null
+                            : FindPlanetNumber(listed, planetName);
+                        if (choice is { } number)
                         {
                             return number.ToString(CultureInfo.InvariantCulture);
                         }

@@ -181,14 +181,18 @@ public sealed class StrategicReviewService(
         var recentReactiveEvents = await reactiveEventStore.GetRecentAsync(agentId, limit: 100, cancellationToken);
         var query = activeObjectives.SingleOrDefault()?.Goal ?? "TradeWars strategy and objectives";
         var knowledgeNodes = new List<KnowledgeNode>();
+        ExperienceWindow? recentExperience = null;
         foreach (var layer in ReviewKnowledgeLayers)
         {
-            knowledgeNodes.AddRange(await knowledgeStore.SearchLayerForAgentAsync(
+            var nodes = await knowledgeStore.SearchLayerForAgentAsync(
                 agentId,
                 layer == KnowledgeLayer.Experience ? null : query,
                 layer,
-                limit: KnowledgeItemsPerLayer,
-                cancellationToken));
+                limit: layer == KnowledgeLayer.Experience ? 32 : KnowledgeItemsPerLayer,
+                cancellationToken);
+            if (layer == KnowledgeLayer.Experience)
+                recentExperience = ConsolidateExperience(agentId, nodes, snapshot.ObservedAt);
+            knowledgeNodes.AddRange(nodes.Take(KnowledgeItemsPerLayer));
         }
         (IReadOnlyList<ReviewKnowledgeItem> playbookKnowledge, StrategicVeteranMemory? veteranMemory) =
             await LoadVeteranMemoryAsync(agentId, snapshot, cancellationToken).ConfigureAwait(false);
@@ -235,6 +239,7 @@ public sealed class StrategicReviewService(
             }).Concat(playbookKnowledge).ToArray())
         {
             VeteranMemory = veteranMemory,
+            RecentExperience = recentExperience,
             AgentId = agentId,
             ReactiveActivity = AnalyzeReactiveActivity(recentReactiveEvents, previousReviews, now),
             ReviewReason = reviewReason,
@@ -255,7 +260,7 @@ public sealed class StrategicReviewService(
         string outcome;
         try
         {
-            ValidateAssessment(assessment, context);
+            ValidateAssessment(assessment, context, knowledgeNodes);
             outcome = await ApplyObjectiveDecisionAsync(
                 agentId,
                 snapshot,
@@ -438,7 +443,8 @@ public sealed class StrategicReviewService(
 
     private static void ValidateAssessment(
         StrategicAssessment assessment,
-        StrategicReviewContext context)
+        StrategicReviewContext context,
+        IReadOnlyList<KnowledgeNode> knowledgeNodes)
     {
         if (assessment is null ||
             !Enum.IsDefined(assessment.Progress) ||
@@ -508,7 +514,9 @@ public sealed class StrategicReviewService(
                     throw new StrategicAssessmentValidationException(
                         "The assessment included objective data inconsistent with its decision.");
                 }
-                ValidateNewObjective(assessment.NewObjective, availableKnowledgeIds);
+                // Playbook tips can explain a decision but have no KnowledgeNode for GoalEvidence.
+                ValidateNewObjective(assessment.NewObjective,
+                    knowledgeNodes.Select(node => node.Id).ToHashSet(StringComparer.Ordinal));
                 break;
             default:
                 if (assessment.SelectedProposalId is not null || assessment.NewObjective is not null)
@@ -607,6 +615,38 @@ public sealed class StrategicReviewService(
 
     private static string Truncate(string value, int maximum) =>
         value.Length <= maximum ? value : value[..maximum];
+
+    private static ExperienceWindow? ConsolidateExperience(
+        string agentId, IReadOnlyList<KnowledgeNode> nodes, DateTimeOffset asOf)
+    {
+        var observations = nodes
+            .Where(node => node.Category == KnowledgeCategory.AgentExperience &&
+                node.Basis == ExtractionBasis.RuntimeObservation)
+            .SelectMany(node => node.Evidence)
+            .Select(item => item.Details?.AgentExperience)
+            .OfType<AgentExperienceEvidence>()
+            .Where(item => item.AgentId == agentId && !string.IsNullOrWhiteSpace(item.SessionId) &&
+                item.EventKind is "TurnObservation" or "SituationObservation" && item.EndedAt <= asOf)
+            .OrderByDescending(item => item.EndedAt)
+            .ToArray();
+        if (observations.Length == 0)
+            return null;
+
+        // Consecutive turn records can share a boundary snapshot. Count each instant once.
+        var samples = observations.Where(item => item.SessionId == observations[0].SessionId)
+            .SelectMany(item => new[] { item.BeforeSnapshot, item.AfterSnapshot })
+            .OfType<GameSnapshot>()
+            .Where(sample => sample.ObservedAt <= asOf && GameSnapshotValidation.IsValid(sample))
+            .DistinctBy(sample => sample.ObservedAt)
+            .OrderBy(sample => sample.ObservedAt)
+            .ToArray();
+        if (samples.Length < 2)
+            return null;
+
+        return new ExperienceWindow(samples[0].ObservedAt, samples[^1].ObservedAt, samples.Length,
+            samples.Select(sample => sample.CurrentSector).OfType<int>().Distinct().Count(),
+            samples[^1].CurrentSector, ObservationDelta.Between(samples[0], samples[^1]));
+    }
 
     private static string FormatKnowledgeEvidence(KnowledgeNode node, KnowledgeEvidence evidence)
     {

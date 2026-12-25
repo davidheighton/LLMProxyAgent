@@ -192,7 +192,7 @@ else if (_activeTab == "history")
             </div>
             <p class="small text-secondary">
                 @HistoryPageDescription
-                Up to @LlmInteractionHistoryStore.MaximumInteractionsPerAgent interactions per role are kept in memory per agent; history clears when the client restarts.
+                Showing up to @LlmInteractionHistoryStore.MaximumInteractionsPerAgent recent interactions per role for this agent. Recorded history is stored in SQLite.
             </p>
             <div class="nav nav-pills mb-3" role="tablist" aria-label="LLM review pages">
                 <button class="nav-link @HistoryTabClass("Pilot")" id="monitor-pilot-history-tab" role="tab"
@@ -204,6 +204,11 @@ else if (_activeTab == "history")
                         aria-selected="@HistoryTabSelected("Strategic Review")" aria-controls="monitor-history-content"
                         @onclick="ShowStrategicHistory">
                     Strategic Review (@HistoryCount("Strategic Review"))
+                </button>
+                <button class="nav-link @HistoryTabClass("Corp Strategist")" id="monitor-corp-history-tab" role="tab"
+                        aria-selected="@HistoryTabSelected("Corp Strategist")" aria-controls="monitor-history-content"
+                        @onclick="ShowCorpHistory">
+                    Corp Strategist (@HistoryCount("Corp Strategist"))
                 </button>
                 <button class="nav-link @HistoryTabClass("Reflex")" id="monitor-reflex-history-tab" role="tab"
                         aria-selected="@HistoryTabSelected("Reflex")" aria-controls="monitor-history-content"
@@ -265,7 +270,7 @@ else if (_activeTab == "history")
                             </p>
                             @if (!string.IsNullOrWhiteSpace(selectedInteraction.AppliedOutcome))
                             {
-                                <p class="alert alert-info py-2"><strong>Applied strategy outcome:</strong> @selectedInteraction.AppliedOutcome</p>
+                                <p class="alert alert-info py-2"><strong>Harness outcome:</strong> @selectedInteraction.AppliedOutcome</p>
                             }
                             @if (!string.IsNullOrWhiteSpace(selectedInteraction.Error))
                             {
@@ -392,6 +397,7 @@ else
     {
         "Pilot" => "Pilot prompt and response review",
         "Strategic Review" => "Strategic review prompts and outcomes",
+        "Corp Strategist" => "Corporation strategy prompts and outcomes",
         "Reflex" => "Reactive reflex prompt and response review",
         _ => "LLM interaction review"
     };
@@ -399,6 +405,7 @@ else
     {
         "Pilot" => "Inspect Pilot action-selection prompts, model replies, retries, and validation results. ",
         "Strategic Review" => "Inspect objective-review prompts, model assessments, and whether each recommendation was applied. ",
+        "Corp Strategist" => "Compare proposed priorities and budgets against the settings accepted by the worker. ",
         "Reflex" => "Inspect reactive-classification prompts, assessments, and errors. ",
         _ => "Inspect captured prompts and model responses. "
     };
@@ -446,6 +453,7 @@ else
     private string ActiveHistoryTabId => _activeHistoryRole switch
     {
         "Strategic Review" => "monitor-strategy-history-tab",
+        "Corp Strategist" => "monitor-corp-history-tab",
         "Reflex" => "monitor-reflex-history-tab",
         _ => "monitor-pilot-history-tab"
     };
@@ -598,7 +606,7 @@ else
     {
         _workerStatus = AutonomousStatusStore.GetStatus(AgentId);
         _runtimeStatus = RuntimeService.GetStatus();
-        _interactionHistory = new[] { "Pilot", "Strategic Review", "Reflex" }
+        _interactionHistory = new[] { "Pilot", "Strategic Review", "Corp Strategist", "Reflex" }
             .SelectMany(role => InteractionHistoryStore.GetRecentByRole(
                 AgentId,
                 role,
@@ -649,6 +657,7 @@ else
     private void ShowTimers() => _activeTab = "timers";
     private void ShowPilotHistory() => ShowHistoryRole("Pilot");
     private void ShowStrategicHistory() => ShowHistoryRole("Strategic Review");
+    private void ShowCorpHistory() => ShowHistoryRole("Corp Strategist");
     private void ShowReflexHistory() => ShowHistoryRole("Reflex");
     private void ShowHistoryRole(string role)
     {

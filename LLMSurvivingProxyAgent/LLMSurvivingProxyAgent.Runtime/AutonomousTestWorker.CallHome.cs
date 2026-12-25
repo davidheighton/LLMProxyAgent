@@ -90,7 +90,8 @@ public sealed partial class AutonomousTestWorker
         }
 
         int? here = LatestPromptSector(situation) ?? situation.Snapshot?.CurrentSector;
-        int? home = _team.HomeSector ?? _home?.HomeSector;
+        // A planet's temporary trade or search sector is not a safe shutdown destination.
+        int? home = _team.BaseHomeSector ?? _home?.HomeSector;
         if (home is null)
         {
             // The home is loaded on demand (the first call home found no member with one: all five waited "to find out where the ship is").

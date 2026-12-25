@@ -495,6 +495,11 @@ public interface IAutonomousPlanetOperations
         string planetName,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Recovery requires a specific planet number, even when multiple planets share a name.</summary>
+    Task<PlanetReport> LandOnListedPlanetAsync(string agentId, string planetName, int planetNumber,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Numbered planet recovery is not supported by this session.");
+
     /// <summary>From Planet command: lifts off back to the Command prompt.</summary>
     Task LeavePlanetAsync(string agentId, CancellationToken cancellationToken = default);
 

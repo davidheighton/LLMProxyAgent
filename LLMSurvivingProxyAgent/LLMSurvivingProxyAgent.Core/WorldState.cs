@@ -250,6 +250,25 @@ public static class IntegratedGameClientLocationPolicy
     }
 }
 
+public sealed record ObservationDelta(int? FromSector, long? CreditsChange, int? TurnsChange, int? FightersChange, int? ShieldsChange)
+{
+    public static ObservationDelta? Between(GameSnapshot? before, GameSnapshot? after)
+    {
+        if (before is null || after is null || before.ObservedAt >= after.ObservedAt ||
+            !GameSnapshotValidation.IsValid(before) || !GameSnapshotValidation.IsValid(after))
+            return null;
+
+        var delta = new ObservationDelta(
+            after.CurrentSector is not null && before.CurrentSector != after.CurrentSector ? before.CurrentSector : null,
+            after.SynchronizedCredits - before.SynchronizedCredits,
+            after.Turns - before.Turns,
+            after.Ship?.Fighters - before.Ship?.Fighters,
+            after.Shields - before.Shields);
+        return delta.FromSector is null && delta.CreditsChange is null or 0 && delta.TurnsChange is null or 0 &&
+            delta.FightersChange is null or 0 && delta.ShieldsChange is null or 0 ? null : delta;
+    }
+}
+
 public sealed record ObservedGameText(DateTimeOffset ObservedAt, string Text);
 
 public sealed record GameScriptInputPrompt(

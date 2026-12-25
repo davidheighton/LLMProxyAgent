@@ -413,6 +413,81 @@ FROM trajectory_steps WHERE reward_verified = 1 GROUP BY action ORDER BY avg_rew
 
 ## Episode harness
 
+### Tactical observation and offline comparison
+
+When exploration is mandatory, the worker holds if all exits are filtered
+out, uses the sole eligible hop without inference, or asks the Pilot to
+choose among multiple adjacent exits. Approval, hazard checks and arrival
+verification still apply. Managed movement receipts retain exploration
+options in policy order. A non-first choice shows a different route
+selection, not better gameplay. In `tactical-report`, `Control` counts
+movement decisions separately from confirmed arrivals at the proposed
+target. `ConfirmedNonDefault` counts only confirmed Pilot choices among
+multiple exploration exits that differed from the first eligible exit.
+Older records and non-exploration moves lack this evidence and are counted
+under `WithoutExplorationOptions`, not as single-exit moves.
+
+The model history shows the final selection source and, where available,
+the movement result. The Corp Strategist receives member-specific role
+choices; the CEO cannot be reassigned. Its history shows accepted settings
+and counts of adjustments applied. Strategic review prompts for Qwen3 4B
+collapse duplicate assessments while retaining aggregate counts and stored
+history. Three consecutive flat or declining continuations for the same
+objective prompt reassessment when current stall evidence is available.
+
+Managed episodes record movement and economic decision observations in `trajectories.db`
+on the next launch with a fresh build. Set `Tactical__Observe=false` in the launch
+environment to disable this journal. Existing sessions do not hot-reload the worker.
+There is no automatic shadow call and no delegated live action path.
+
+From `LLMSurvivingProxyAgent`:
+
+```powershell
+dotnet run --project .\LLMSurvivingProxyAgent.Harness -- baseline --batch b20261219-0219-1cd627 --through 2026-12-25T00:00:00Z
+dotnet run --project .\LLMSurvivingProxyAgent.Harness -- tactical-report --episode b20261219-0219-1cd627-01
+```
+
+The first command reports [historical measurements](../docs/tactical-autonomy/M0-baseline.md).
+The second reads a journal without launching MTC, creating tables or contacting a model.
+An absent recording is an error, not zero opportunities. Movement traces cover the shared
+adjacent-move path only. `Confirmed` requires sender evidence and a matching newer observed
+sector. `SaleObserved` uses the existing cargo/credit check; `TravelPlanned` is **not**
+arrival. A sequence gap, `Unresolved`, `Unknown` or a journal loss warning limits analysis.
+The observer does not alter historical reward or infer the result of an unchosen tactic.
+
+The economic sample covers existing carried-cargo offers. A work claim before route
+evidence is available is not proof of a missed alternative. `Multiple` requires a
+simple local sale and a supported, funded one-hop upgrade option; it is an observation
+at issue time, never dispatch authorization. Unclassified goals, unknown port demand,
+stale observations and routes using relaxed avoids cannot establish that fork.
+
+For an **explicit offline** comparison only, append `--shadow-model qwen3:0.6b --samples 10`
+to `tactical-report`. This contacts a loopback model for up to 100 selected recordings
+with a three-second deadline per case. It never sends the recorded selection or outcome
+to the model, issues game input, saves lessons or changes the recording. The model
+can request the cached buyer quantity once; both calls share that same deadline.
+Stale or missing buyer observations return unknown. The comparison is restricted
+to recorded sale/travel options; the separate WAIT contract has no live executor.
+A valid
+disagreement means the model named a different recorded option with its matching proof,
+not that it played better. Review the [release gates](../docs/tactical-autonomy/F-validation.md)
+before any live delegation.
+
+From `LLMSurvivingProxyAgent`, replay a finished trajectory without starting
+MTC or a model, opening an existing `trajectories.db` read-only:
+
+```powershell
+dotnet run --project .\LLMSurvivingProxyAgent.Harness -- replay --episode <id> --data-dir <directory> --min-reward 0
+```
+
+The JSON report re-scores verified transitions and recorded milestones using
+default reward weights and recorded new-sector flags. It reports verified coverage,
+ship loss, net credits/hour and seconds to the first observed scanner installation
+(known absent to present). Timing starts at the first verified observation and
+includes pauses. Unknown metrics are null. Exit 3 means below the optional
+reward threshold; exit 2 indicates invalid input or unavailable evidence.
+This evaluates recorded outcomes, not how a different model would have played.
+
 > To start, stop or watch a corp, use the launcher at the repository root (`.\Corp.ps1`). It does the whole
 > sequence below for you; see [docs/CORP_LAUNCHER.md](../docs/CORP_LAUNCHER.md).
 
@@ -423,14 +498,14 @@ its own MTC process, scored automatically from the trajectory data above.
 # From the repository root. Builds must be current: build LLMControlCenter first.
 dotnet run --project LLMSurvivingProxyAgent\LLMSurvivingProxyAgent.Harness -- run `
   --base-profile "LLMControlCenter\games\exiledTWGS  - Game E.json" --episodes 4 --parallel 2 `
-  --pilot-model qwen3:1.7b
+  --pilot-model qwen3:0.6b
 dotnet run --project LLMSurvivingProxyAgent\LLMSurvivingProxyAgent.Harness -- status
 dotnet run --project LLMSurvivingProxyAgent\LLMSurvivingProxyAgent.Harness -- resume
 dotnet run --project LLMSurvivingProxyAgent\LLMSurvivingProxyAgent.Harness -- report --batch <id>
 dotnet run --project LLMSurvivingProxyAgent\LLMSurvivingProxyAgent.Harness -- cleanup
 ```
 
-- **Models.** `--pilot-model` defaults to `qwen3:1.7b`. New-character naming always uses the fast reactive model
+- **Models.** `--pilot-model` defaults to `qwen3:0.6b`. New-character naming always uses the fast reactive model
   (`Brains:Reactive:Model`, default `qwen3:1.7b`) with thinking off, and only receives the game letter. Model replies
   are reduced to their leading letters, retried, and replaced by a random callsign or alias-based name if still
   invalid.
@@ -674,8 +749,19 @@ reviews, and included in that agent's export. Their status is
 the macro engine's status (including Planned or Blocked), not proof that the
 intended game outcome occurred. When an `ISynchronizedGameSnapshotProvider` is
 supplied, an experience may also preserve the before/after `GameSnapshot`
-observations with their timestamps. They are recorded as observations only;
-no deltas or causal conclusions are derived. The dashboard can host an
+observations with their timestamps. Strategic Review examines up to 32 recent
+experience nodes while keeping four raw items available for citation. It summarizes
+the latest observed session's turn and situation snapshots in `RecentExperience`,
+counting shared timestamps once and comparing the first and last known states.
+Macro status is excluded. These are historical observations, not causal conclusions.
+
+The Pilot receives `observationDelta` for changes between healthy, ordered decision
+snapshots at most one minute apart. Missing values are not treated as zero.
+The current snapshot and prompt remain authoritative. Consecutive identical
+terminal lines in the last 12 are represented by their latest timestamp and
+`occurrences` count; live command validation still sees the original input.
+
+The dashboard can host an
 optional loopback-only Telnet proxy, so a normal game client connects to the
 LLM proxy and the proxy forwards bytes to the configured TradeWars server:
 
@@ -866,12 +952,22 @@ full-forum crawl should never be the default.
 `http://localhost:11434/`). Brain model settings are independent:
 
 - `Brains:Pilot:Model` selects the action model; it falls back to the legacy
-  `AutonomousTesting:Model` setting.
+  `AutonomousTesting:Model` setting (default `qwen3:0.6b`). This Pilot answers
+  directly for low latency unless `Brains:Pilot:Thinking` is explicitly enabled.
 - `Brains:Reactive:Model` selects the fast reflex model (default `qwen3:1.7b`).
   Deterministic fast-path rules bypass the model; ambiguous events use it for
   audited classification and escalation only.
 - `Brains:Strategic:Model` selects the larger objective/review model (default
-  `qwen3:8b`).
+  `qwen3:4b`).
+
+For Ollama, the `qwen3:0.6b` Pilot uses the current action list to select
+short status or routine instructions. Script, shopping and upgrade actions
+retain the detailed instructions. The direct-answer Pilot defaults to 512
+output tokens and temperature 0.2. The `qwen3:4b` strategic reviewer defaults
+to direct answers, 2,048 output tokens and temperature 0.3. Set the role's
+`Thinking`, `MaxTokens` or `Temperature` to override these settings. Thinking
+needs a larger output budget. The `bench` command uses the same role defaults
+but replays the original recorded instructions, not regenerated prompts.
 
 The Agent Settings page can override each role per agent; those values take
 precedence over the controller-wide defaults above.

@@ -149,6 +149,8 @@ public sealed record AutonomousTestActionDecision(
     string Rationale,
     int TargetSector = 0)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? TraceStepId { get; init; }
     public string CitedKnowledgeNodeId { get; init; } = string.Empty;
     /// <summary>
     /// Optional note for the developers (2026-12-06): what the pilot wanted that the rules or the information withheld
@@ -176,6 +178,7 @@ public sealed record AutonomousTestActionContext(
     GameSituationReport Situation,
     IReadOnlyList<int> AvailableAdjacentSectors)
 {
+    public ObservationDelta? ObservationDelta { get; init; }
     public string AgentId { get; init; } = string.Empty;
     public string TeamId { get; init; } = string.Empty;
     public IReadOnlyList<AgentTeamStatus> TeamMembers { get; init; } = [];
@@ -242,12 +245,18 @@ public sealed record AutonomousTestActionContext(
 public sealed record AutonomousTravelDestination(
     int Sector,
     string Label,
-    int Hops);
+    int Hops)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool VerifiedDirectRoute { get; init; }
+}
 
 public sealed record AutonomousActionObjective(
     string Goal,
     string Rationale)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool AllowsFundedUpgrade { get; init; }
     public IReadOnlyList<AutonomousScriptPlan> PlannedScripts { get; init; } = [];
 }
 
@@ -312,11 +321,19 @@ public enum GameCommand
     BackOutOfStalledMenu
 }
 
+public enum MovementPhase
+{
+    MoveKeyAttempted, MoveKeyRejected, MoveKeyAccepted, SectorPromptObserved,
+    TargetAttempted, TargetRejected, TargetAccepted
+}
+
 public sealed record GameCommandRequest(
     GameCommand Command,
     int? TargetSector = null,
     TradeProduct? Product = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Action<MovementPhase>? ObserveMovement { get; init; }
     public bool SellingExistingCargo { get; init; }
     public TradeProduct? FollowUpBuyProduct { get; init; }
     public long? AvailableCredits { get; init; }

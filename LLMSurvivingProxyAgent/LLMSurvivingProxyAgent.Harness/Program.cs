@@ -10,7 +10,7 @@ return await HarnessCli.RunAsync(args);
 
 internal static class HarnessCli
 {
-    private const string DefaultPilotModel = "qwen3:1.7b";
+    private const string DefaultPilotModel = LlmBackends.FastPilotModel;
 
     /// <summary>All learners share this playbook memory unless --memory-id says otherwise.</summary>
     private const string DefaultMemoryId = "veteran";
@@ -19,9 +19,15 @@ internal static class HarnessCli
         LLMSurvivingProxyAgent.Harness — runs repeatable TradeWars learning episodes in MTC.
 
         Commands:
+          tactical-report --episode <id> [--data-dir <directory>] [--shadow-model <local tag>] [--samples 10]
+                  Read movement receipts and economic opportunities. Only --shadow-model invokes local inference.
+          baseline --batch <id> [--through <UTC timestamp>] [--data-dir <directory>]
+                   Print the read-only M0 cohort manifest and descriptive baseline as JSON.
+          replay  --episode <id> [--data-dir <directory>] [--min-reward <number>]
+                  Re-score a finished episode offline. Prints JSON; exits 3 below the requested threshold.
           run     --base-profile <path.json> --episodes <n> [--parallel 2] [--goal FullyUpgradedShip]
                   [--wall-clock-minutes 480] [--map copy|empty] [--game-day-reset HH:mm]
-                  [--pilot-model qwen3:1.7b]   Pilot model for every agent in the batch (default: agent default).
+                  [--pilot-model qwen3:0.6b]   Pilot model for every agent in the batch (default: qwen3:0.6b).
           loop    --base-profile <path.json> [--parallel 2] [--max-episodes <n>] [--hours <h>] [--stop-file <path>]
                   [and the run options]   Unattended rolling run: keeps --parallel episodes going with new learners,
                   resumes its own paused episodes after the game-day reset, rebuilds the report after every episode,
@@ -82,12 +88,81 @@ internal static class HarnessCli
             {
                 eventArgs.Cancel = true;
                 cancellation.Cancel();
-                Console.WriteLine("Stopping: running MTC sessions will be closed.");
+                if (!args[0].Equals("baseline", StringComparison.OrdinalIgnoreCase) &&
+                    !args[0].Equals("tactical-report", StringComparison.OrdinalIgnoreCase))
+                    Console.WriteLine("Stopping: running MTC sessions will be closed.");
             };
 
             string dataDirectory = Path.GetFullPath(Get(options, "data-dir") ?? Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "LLMSurvivingProxyAgent"));
+            if (args[0].Equals("tactical-report", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    string? model = Get(options, "shadow-model");
+                    var profile = model is null ? null : BenchModelSpec.Parse(model, BrainConfiguration.Pilot);
+                    using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
+                    var report = await TacticalReport.ReadAsync(dataDirectory, Require(options, "episode"),
+                        profile?.Configuration, ParseInt(options, "samples", 10, minimum: 1), client, cancellation.Token);
+                    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(report));
+                    return 0;
+                }
+                catch (Exception ex) when (ex is SqliteException or System.Text.Json.JsonException or InvalidDataException)
+                {
+                    Console.Error.WriteLine($"Cannot read tactical evidence: {ex.Message}");
+                    return 2;
+                }
+            }
+            if (args[0].Equals("baseline", StringComparison.OrdinalIgnoreCase))
+            {
+                DateTimeOffset? through = null;
+                if (Get(options, "through") is { } cutoff)
+                {
+                    if (!cutoff.EndsWith('Z') || !DateTimeOffset.TryParseExact(cutoff,
+                            ["yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'"],
+                            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed))
+                        throw new ArgumentException("--through requires a UTC timestamp such as 2026-12-25T00:00:00Z.");
+                    through = parsed.ToUniversalTime();
+                }
+                try
+                {
+                    Console.WriteLine(await TacticalBaseline.ReadAsync(dataDirectory, Require(options, "batch"),
+                        through, cancellation.Token));
+                    return 0;
+                }
+                catch (Exception error) when (error is SqliteException or System.Text.Json.JsonException or FormatException)
+                {
+                    Console.Error.WriteLine("Cannot read baseline: missing or incompatible recording.");
+                    return 2;
+                }
+            }
+            if (args[0].Equals("replay", StringComparison.OrdinalIgnoreCase))
+            {
+                string episodeId = Require(options, "episode");
+                double minimum = double.NegativeInfinity;
+                if (Get(options, "min-reward") is { } threshold &&
+                    (!double.TryParse(threshold, NumberStyles.Float, CultureInfo.InvariantCulture, out minimum) ||
+                     !double.IsFinite(minimum)))
+                    throw new ArgumentException("--min-reward requires a finite number.");
+                var source = new SqliteConnectionStringBuilder
+                {
+                    DataSource = Path.Combine(dataDirectory, "trajectories.db"),
+                    Mode = SqliteOpenMode.ReadOnly
+                };
+                try
+                {
+                    var result = await EpisodeReplay.EvaluateAsync(
+                        new SqliteTrajectoryStore(source.ToString()), episodeId, cancellation.Token);
+                    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result));
+                    return result.Reward < minimum ? 3 : 0;
+                }
+                catch (SqliteException error)
+                {
+                    Console.Error.WriteLine($"Cannot read trajectory database: {error.Message}");
+                    return 2;
+                }
+            }
             Directory.CreateDirectory(dataDirectory);
             string connectionString = new SqliteConnectionStringBuilder
             {

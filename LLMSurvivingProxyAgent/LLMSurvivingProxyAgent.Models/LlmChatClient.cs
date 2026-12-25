@@ -37,6 +37,10 @@ public sealed record LlmChatResult(
         CompletionTokens is > 0 and var tokens && Elapsed.TotalSeconds > 0
             ? Math.Round(tokens / Elapsed.TotalSeconds, 1)
             : null;
+
+    public long? DecodeNanoseconds { get; init; }
+    public long? PromptNanoseconds { get; init; }
+    public long? LoadNanoseconds { get; init; }
 }
 
 /// <summary>
@@ -129,7 +133,12 @@ public sealed class LlmChatClient(HttpClient httpClient)
             payload?.PromptEvalCount,
             payload?.EvalCount,
             stopwatch.Elapsed,
-            responseBody);
+            responseBody)
+        {
+            DecodeNanoseconds = payload?.EvalDuration,
+            PromptNanoseconds = payload?.PromptEvalDuration,
+            LoadNanoseconds = payload?.LoadDuration
+        };
     }
 
     private async Task<LlmChatResult> DeliberateLlamaCppAsync(
@@ -311,7 +320,10 @@ public sealed class LlmChatClient(HttpClient httpClient)
         OllamaMessage? Message,
         [property: JsonPropertyName("done_reason")] string? DoneReason,
         [property: JsonPropertyName("eval_count")] int? EvalCount,
-        [property: JsonPropertyName("prompt_eval_count")] int? PromptEvalCount);
+        [property: JsonPropertyName("prompt_eval_count")] int? PromptEvalCount,
+        [property: JsonPropertyName("eval_duration")] long? EvalDuration,
+        [property: JsonPropertyName("prompt_eval_duration")] long? PromptEvalDuration,
+        [property: JsonPropertyName("load_duration")] long? LoadDuration);
 
     private sealed record OpenAiChatResponse(
         IReadOnlyList<OpenAiChoice>? Choices,

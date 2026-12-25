@@ -60,7 +60,8 @@ public sealed class OllamaReasoningProvider(
         in-game outcome, profitability, or causal explanation was observed.
         Synchronized before/after snapshots are timestamped observations, not proof that a macro
         caused any change; do not promote a single observed change into a lesson or doctrine.
-        Reactive activity is bounded historical telemetry, not proof of live game state.
+        RecentExperience summarizes one historical session window. NetChange compares endpoints only;
+        neither the summary nor reactive activity proves causality or live game state.
         The synchronized ship snapshot is authoritative for current location. If IntegratedGameClient.CurrentSector
         conflicts with Snapshot.CurrentSector, ignore its current/adjacent sector details. Claim the ship is at
         StarDock only when Snapshot.CurrentSector equals the verified StarDockSector.
@@ -102,7 +103,8 @@ public sealed class OllamaReasoningProvider(
         You may choose Continue only when an active objective exists. Complete is allowed only when
         an active objective exists and its learning criterion is evidenced. SelectProposal must name
         exactly one supplied pending objective. ProposeAndSelect must provide a learning objective
-        and cite one or more supplied knowledge node IDs. Hold means do not change objectives and is
+        and cite supplied source knowledge in supportingKnowledgeNodeIds when available. Playbook IDs
+        belong only in citedKnowledgeNodeIds, never supportingKnowledgeNodeIds. Hold means do not change objectives and is
         invalid when no active objective exists.
         Objective fields are mutually exclusive: Continue, Complete, and Hold require both
         selectedProposalId and newObjective to be null; SelectProposal requires exactly one supplied
@@ -147,10 +149,40 @@ public sealed class OllamaReasoningProvider(
         }
         ArgumentException.ThrowIfNullOrWhiteSpace(configuration.Model);
 
+        configuration = LlmBackends.ForStrategicReview(configuration);
+        string instructions = AuditedPrompt(context);
+        var promptContext = context;
+        if (LlmBackends.IsOllamaModel(configuration, LlmBackends.StrategicModel))
+        {
+            var history = context.ReviewHistory;
+            var recent = history.RecentReviews;
+            bool repeated = context.ActiveObjective is { } objective &&
+                !context.FailureDetection.SnapshotPredatesHistory && context.FailureDetection.IsStalled &&
+                recent.TakeWhile(item => item.ActiveObjective?.ProposalId == objective.ProposalId &&
+                    item.ObjectiveDecision == ObjectiveDecision.Continue &&
+                    item.Progress is ProgressAssessment.Flat or ProgressAssessment.Declining).Take(3).Count() == 3;
+            instructions += context.ActiveObjective is null
+                ? "\nNo active objective exists. Select a suitable pending proposal or propose and select one objective. Keep each field concise."
+                : repeated
+                    ? "\nAn active objective exists. The last three reviews continued it without reporting progress. " +
+                      "Reassess its prerequisites against the current ship and sector, not earlier recommendations. " +
+                      "If blocked, identify the blocker and choose a feasible pending proposal or proposeAndSelect a supported replacement with exact knowledge IDs. " +
+                      "AlternativeObjectives alone does not change the goal. Continue only with specific evidence or a different measurable next step. " +
+                      "An unchanged objective alone is not proof of failure. Do not claim completion without evidence."
+                    : "\nAn active objective exists. Assess activeObjective.goal first. Missing ship data is not a missing objective. With insufficient evidence, continue or hold the existing objective rather than inventing a replacement. Keep each field concise.";
+            // Preserve the full review record and aggregate counts; avoid prompting with duplicate advice.
+            var distinct = recent.DistinctBy(item => (item.ActiveObjective?.ProposalId, item.Progress,
+                item.ObjectiveDecision, item.Summary, item.Recommendation, item.DecisionOutcome, item.StallDetected)).ToArray();
+            if (distinct.Length != recent.Count)
+            {
+                instructions += "\nRecentReviews shows only the newest instance of each distinct assessment; counts cover the full review window.";
+                promptContext = context with { ReviewHistory = history with { RecentReviews = distinct } };
+            }
+        }
         var messages = new[]
         {
-            new OllamaMessage("system", AuditedPrompt(context)),
-            new OllamaMessage("user", JsonSerializer.Serialize(context, JsonOptions))
+            new OllamaMessage("system", instructions),
+            new OllamaMessage("user", JsonSerializer.Serialize(promptContext, JsonOptions))
         };
         JsonElement assessmentSchema = BuildAssessmentSchema(context);
         string interactionId = Guid.NewGuid().ToString("N");
@@ -371,6 +403,13 @@ public sealed class OllamaReasoningProvider(
             ?? throw new InvalidDataException("The strategic assessment schema is invalid.");
         var properties = root["properties"]?.AsObject()
             ?? throw new InvalidDataException("The strategic assessment schema has no properties.");
+        var backingIds = context.Knowledge.Where(item => item.DocumentId != "playbook")
+            .Select(item => item.NodeId).Distinct(StringComparer.Ordinal).ToArray();
+        var support = properties["newObjective"]!["anyOf"]![0]!["properties"]!["supportingKnowledgeNodeIds"]!;
+        if (backingIds.Length == 0)
+            support["maxItems"] = 0;
+        else
+            support["items"]!["enum"] = JsonSerializer.SerializeToNode(backingIds, JsonOptions);
         string[] pendingProposalIds = context.PendingObjectives
             .Select(objective => objective.ProposalId)
             .Where(proposalId => !string.IsNullOrWhiteSpace(proposalId))
@@ -402,8 +441,7 @@ public sealed class OllamaReasoningProvider(
         // No root anyOf of objective-only branches: Ollama's grammar follows one branch, so the model wrote only
         // objectiveDecision/selectedProposalId/newObjective and every review failed validation (148 of 148 on
         // 2026-11-30). The decision's field consistency is checked after parsing (ValidateObjectiveFields).
-        using var document = JsonDocument.Parse(root.ToJsonString(JsonOptions));
-        return document.RootElement.Clone();
+        return JsonSerializer.SerializeToElement(root, JsonOptions);
     }
 
 

@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using LLMSurvivingProxyAgent.Core;
 
@@ -60,6 +61,7 @@ public sealed class OllamaCorpStrategyProvider(
         expansion, capture, colonize, outfit), up to three short lessons that would help future decisions (only new ones, drawn
         from the evidence, each quoting a figure from the digest or naming a tunable; a lesson without one is dropped), an optional one-line corpMessage the CEO says on the corp channel (plain words, under 150
         characters, no game commands), and optional roleRecommendations (member id, a role, addDuties, removeDuties and why).
+        Use only the member IDs and roles in roleOptions. Return [] for roleRecommendations when no change is needed.
         Role directives are applied for three hours, then wear off unless you renew them. Only earner and colonizer can be
         directed (use keep to leave the role and change duties only); the CEO stays ops, the capture pilot follows earner mode,
         and the fleet plan chooses defender and capturer from hulls and experience. Duties you may add or remove: Trader,
@@ -119,6 +121,7 @@ public sealed class OllamaCorpStrategyProvider(
         ArgumentException.ThrowIfNullOrWhiteSpace(configuration.Model);
 
         var endpoint = new Uri(configuration.Endpoint.ToString().TrimEnd('/') + "/api/chat");
+        JsonElement requestSchema = SchemaFor(digest);
         var messages = new[]
         {
             new OllamaMessage("system", SystemPrompt + RuleBrief()),
@@ -128,7 +131,7 @@ public sealed class OllamaCorpStrategyProvider(
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
         string prompt = string.Join(Environment.NewLine + Environment.NewLine,
             messages.Select(message => $"[{message.Role}]{Environment.NewLine}{message.Content}"));
-        string agentId = digest.Members.FirstOrDefault()?.AgentId ?? "unknown";
+        string agentId = digest.RequestingAgentId ?? digest.Members.FirstOrDefault()?.AgentId ?? "unknown";
         string responseBody = string.Empty;
         string? error = null;
         bool succeeded = false;
@@ -138,7 +141,8 @@ public sealed class OllamaCorpStrategyProvider(
         {
             using var response = await httpClient.PostAsJsonAsync(
                 endpoint,
-                new OllamaChatRequest(configuration.Model, false, Schema, messages,
+                new OllamaChatRequest(configuration.Model, false, requestSchema, messages,
+                    LlmBackends.ForStrategicReview(configuration).Think,
                     new OllamaContextOptions(OllamaContextWindow.For(configuration.Model))),
                 JsonOptions,
                 cancellationToken).ConfigureAwait(false);
@@ -165,8 +169,11 @@ public sealed class OllamaCorpStrategyProvider(
         }
         finally
         {
-            interactionHistory?.Record(new LlmInteractionRecord(interactionId, agentId, "Corp Strategist", configuration.Provider,
-                configuration.Model, 1, startedAt, DateTimeOffset.UtcNow, prompt, responseBody, succeeded, error));
+            interactionHistory?.Record(new LlmInteractionRecord(            interactionId, agentId, "Corp Strategist", configuration.Provider,
+            configuration.Model, 1, startedAt, DateTimeOffset.UtcNow, prompt, responseBody, succeeded, error)
+            {
+            RequestSchema = requestSchema.GetRawText()
+            });
         }
     }
 
@@ -232,6 +239,26 @@ public sealed class OllamaCorpStrategyProvider(
     private sealed record WireRecommendation(string? Member, string? Role, string? Why,
         IReadOnlyList<string>? AddDuties, IReadOnlyList<string>? RemoveDuties);
 
+    private static JsonElement SchemaFor(CorpStrategyDigest digest)
+    {
+        var root = JsonNode.Parse(Schema.GetRawText())!.AsObject();
+        var roles = root["properties"]!["roleRecommendations"]!;
+        var choices = new JsonArray();
+        foreach (var (member, allowed) in digest.RoleOptions)
+        {
+            if (digest.Solo || allowed.Length == 0 || string.Equals(member, digest.RequestingAgentId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var item = roles["items"]!.DeepClone();
+            item["properties"]!["member"]!["enum"] = new JsonArray(member);
+            item["properties"]!["role"]!["enum"] = JsonSerializer.SerializeToNode(allowed);
+            choices.Add(item);
+        }
+        roles["maxItems"] = Math.Min(5, choices.Count);
+        if (choices.Count > 0)
+            roles["items"] = new JsonObject { ["anyOf"] = choices };
+        return JsonSerializer.SerializeToElement(root);
+    }
+
     private static readonly JsonElement Schema = JsonDocument.Parse("""
         {
           "type": "object",
@@ -275,7 +302,7 @@ public sealed class OllamaCorpStrategyProvider(
                 "type": "object",
                 "properties": {
                   "member": { "type": "string" },
-                  "role": { "type": "string", "enum": ["keep", "ops", "earner", "colonizer", "defender", "capturer"] },
+                  "role": { "type": "string" },
                   "addDuties": { "type": "array", "items": { "type": "string", "enum": ["Trader", "Gridder", "Explorer", "Colonizer", "Builder", "Hunter", "Killer"] } },
                   "removeDuties": { "type": "array", "items": { "type": "string", "enum": ["Trader", "Gridder", "Explorer", "Colonizer", "Builder", "Hunter", "Killer"] } },
                   "why": { "type": "string" }
@@ -293,6 +320,7 @@ public sealed class OllamaCorpStrategyProvider(
         bool Stream,
         JsonElement Format,
         IReadOnlyList<OllamaMessage> Messages,
+        bool? Think,
         OllamaContextOptions Options);
 
     private sealed record OllamaMessage(string Role, string Content);

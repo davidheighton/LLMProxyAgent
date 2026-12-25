@@ -46,7 +46,12 @@ public sealed record CorpStrategyDigest(
     // Refusals by reason and watchdog stalls over the last hour (P3, 2026-12-06): evidence the digest was missing.
     IReadOnlyList<string>? Signals = null,
     // How the corp treats other corporations now: defensive, opportunistic or war (the CEO switches it).
-    string? RivalPosture = null);
+    string? RivalPosture = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? RequestingAgentId { get; init; }
+    public IReadOnlyDictionary<string, string[]> RoleOptions { get; init; } = new Dictionary<string, string[]>();
+}
 
 /// <summary>
 /// A role or duty change the strategist directs for one member (step 4 of docs/POLICY_PRIORITY_GAP_ANALYSIS.md): the CEO validates it

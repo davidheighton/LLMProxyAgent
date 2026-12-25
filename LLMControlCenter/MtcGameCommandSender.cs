@@ -290,7 +290,7 @@ internal sealed partial class MtcGameCommandSender(
                 throw new ArgumentOutOfRangeException(nameof(request));
             }
 
-            await MoveToSectorAsync(request.TargetSector.Value, cancellationToken)
+            await MoveToSectorAsync(request.TargetSector.Value, cancellationToken, request.ObserveMovement)
                 .ConfigureAwait(false);
             return;
         }
@@ -1091,7 +1091,8 @@ internal sealed partial class MtcGameCommandSender(
 
     private async Task MoveToSectorAsync(
         int targetSector,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<MovementPhase>? observe = null)
     {
         if (!isAtCommandPrompt())
         {
@@ -1100,20 +1101,25 @@ internal sealed partial class MtcGameCommandSender(
         }
 
         DateTimeOffset moveCommandSubmittedAt = DateTimeOffset.UtcNow;
+        observe?.Invoke(MovementPhase.MoveKeyAttempted);
         MtcRpcActionResult moveResult = await submitCommand("M", false)
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
         if (!moveResult.Success)
         {
+            observe?.Invoke(MovementPhase.MoveKeyRejected);
             throw new InvalidOperationException(
                 $"MTC rejected the move command: {moveResult.Message}");
         }
 
+        observe?.Invoke(MovementPhase.MoveKeyAccepted);
         await WaitForMoveSectorPromptAsync(
             moveCommandSubmittedAt,
             cancellationToken).ConfigureAwait(false);
 
+        observe?.Invoke(MovementPhase.SectorPromptObserved);
         DateTimeOffset targetSubmittedAt = DateTimeOffset.UtcNow;
+        observe?.Invoke(MovementPhase.TargetAttempted);
         MtcRpcActionResult targetResult = await submitCommand(
                 targetSector.ToString(CultureInfo.InvariantCulture),
                 true)
@@ -1121,10 +1127,12 @@ internal sealed partial class MtcGameCommandSender(
             .ConfigureAwait(false);
         if (!targetResult.Success)
         {
+            observe?.Invoke(MovementPhase.TargetRejected);
             throw new InvalidOperationException(
                 $"MTC rejected the movement destination: {targetResult.Message}");
         }
 
+        observe?.Invoke(MovementPhase.TargetAccepted);
         await PreventMultiHopMovementAsync(
             targetSubmittedAt,
             cancellationToken).ConfigureAwait(false);

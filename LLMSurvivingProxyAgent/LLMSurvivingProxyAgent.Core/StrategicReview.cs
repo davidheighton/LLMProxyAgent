@@ -114,6 +114,14 @@ public sealed record ReviewHistoryAnalysis(
     bool? NoRecordedMacroActivitySinceLastReview,
     string MacroTelemetryLimitations);
 
+public sealed record ExperienceWindow(
+    DateTimeOffset FirstObservedAt,
+    DateTimeOffset LastObservedAt,
+    int SnapshotCount,
+    int DistinctSectors,
+    int? LastSector,
+    ObservationDelta? NetChange);
+
 public sealed record StrategicReviewContext(
     GameSnapshot Snapshot,
     IReadOnlyList<GameSnapshot> ProgressHistory,
@@ -127,6 +135,8 @@ public sealed record StrategicReviewContext(
     [JsonIgnore]
     public string AgentId { get; init; } = string.Empty;
     public ReactiveActivityAnalysis ReactiveActivity { get; init; } = ReactiveActivityAnalysis.Empty;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ExperienceWindow? RecentExperience { get; init; }
     public string ReviewReason { get; init; } = "Operator-requested review.";
     public IntegratedGameClientSnapshot? IntegratedGameClient { get; init; }
 

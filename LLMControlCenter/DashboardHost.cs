@@ -232,10 +232,7 @@ internal sealed class DashboardHost : IAsyncDisposable
             .GetAgentAsync(agentId, cancellationToken)
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Agent '{agentId}' is not configured.");
-        string modelName = agent.Configuration.TryGetValue("Brains:Pilot:Model", out string? configuredModel) &&
-            !string.IsNullOrWhiteSpace(configuredModel)
-                ? configuredModel.Trim()
-                : agent.PreferredModel.Trim();
+        string modelName = application.Services.GetRequiredService<BrainModels>().PilotFor(agent);
         ArgumentException.ThrowIfNullOrWhiteSpace(modelName);
 
         IConfiguration configuration = application.Services.GetRequiredService<IConfiguration>();
@@ -468,6 +465,7 @@ internal sealed class DashboardHost : IAsyncDisposable
                     services.AddSingleton<IAgentSessionController>(serviceProvider =>
                         new EmbeddedMtcAgentSessionController(
                             agentId,
+                            serviceProvider.GetRequiredService<BrainModels>(),
                             serviceProvider.GetRequiredService<IAgentStore>(),
                             serviceProvider.GetRequiredService<IAutonomousTestWorkerController>(),
                             serviceProvider.GetRequiredService<IAgentLearningSessionController>(),
@@ -529,7 +527,7 @@ internal sealed class DashboardHost : IAsyncDisposable
         }
 
         return _application.Services.GetRequiredService<ProxyGameEventHub>()
-            .TryPublish(new ProxySessionEvent(agentId, gameEvent));
+            .TryPublishEmbedded(new ProxySessionEvent(agentId, gameEvent));
     }
 
     public Task<ReactiveEventRecord> SubmitReactiveEventAsync(

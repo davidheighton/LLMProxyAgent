@@ -170,9 +170,31 @@ public sealed class CorpStrategistTests
             .Select(value => value.GetString()).ToArray();
         Assert.Contains("treasuryReserve", required);
         Assert.False(request.RootElement.GetProperty("format").TryGetProperty("anyOf", out _));
+        Assert.Equal(0, request.RootElement.GetProperty("format").GetProperty("properties")
+            .GetProperty("roleRecommendations").GetProperty("maxItems").GetInt32());
         Assert.Contains("\"solo\":true", request.RootElement.GetProperty("messages")[1].GetProperty("content").GetString());
         LlmInteractionRecord logged = Assert.Single(history.GetRecentByRole("solo-01", "Corp Strategist"));
         Assert.True(logged.Succeeded);
+        Assert.Equal(advice.InteractionId, logged.InteractionId);
+        Assert.Contains("treasuryReserve", logged.RequestSchema);
+        await provider.AdviseAsync(new ModelConfiguration("Ollama", "qwen3:4b", new Uri("http://localhost:11434/")),
+            digest with
+            {
+                Solo = false, RequestingAgentId = "ceo-02",
+                RoleOptions = CorpDirectives.RoleOptions("ceo-02", "capture-03", ["solo-01", "ceo-02", "capture-03"])
+            });
+        using var team = JsonDocument.Parse(handler.Body);
+        var choices = team.RootElement.GetProperty("format").GetProperty("properties")
+            .GetProperty("roleRecommendations").GetProperty("items").GetProperty("anyOf")
+            .EnumerateArray().Select(item => item.GetProperty("properties")).ToDictionary(
+                item => item.GetProperty("member").GetProperty("enum")[0].GetString()!,
+                item => item.GetProperty("role").GetProperty("enum").EnumerateArray()
+                    .Select(role => Assert.IsType<string>(role.GetString())).ToArray());
+        Assert.DoesNotContain("ceo-02", choices.Keys);
+        Assert.Equal(["keep", "colonizer", "earner"], choices["solo-01"]);
+        Assert.Equal(["earner", "capturer"], choices["capture-03"]);
+        Assert.Single(history.GetRecentByRole("ceo-02", "Corp Strategist"));
+        Assert.Single(history.GetRecentByRole("solo-01", "Corp Strategist"));
     }
 
     private sealed class FakeOllama(string content) : HttpMessageHandler

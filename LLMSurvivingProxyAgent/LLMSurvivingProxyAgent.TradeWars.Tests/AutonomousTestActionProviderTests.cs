@@ -765,6 +765,7 @@ public sealed class AutonomousTestActionProviderTests
         {
             RecentServerText =
             [
+                new ObservedGameText(now.AddSeconds(-1), "A  Cargo holds     : 20"),
                 new ObservedGameText(now, "A  Cargo holds     : 20"),
                 new ObservedGameText(now, "B  Fighters        : 500")
             ]
@@ -774,6 +775,8 @@ public sealed class AutonomousTestActionProviderTests
             new ModelConfiguration("Ollama", "qwen3:8b", new Uri("http://localhost:11434/")),
             new AutonomousTestActionContext(situation, [])
             {
+                ObservationDelta = ObservationDelta.Between(
+                    new GameSnapshot(172, 6_500, 301, null, now.AddSeconds(-1)), situation.Snapshot),
                 GameActionsEnabled = true,
                 ActiveObjective = new AutonomousActionObjective(
                     "Reach StarDock and begin world trading.",
@@ -802,6 +805,15 @@ public sealed class AutonomousTestActionProviderTests
         using var context = JsonDocument.Parse(userContext);
         Assert.Equal(551, context.RootElement.GetProperty("starDockSector").GetInt32());
         Assert.False(context.RootElement.GetProperty("worldTradeModeAttemptedAtCurrentSector").GetBoolean());
+        var changes = context.RootElement.GetProperty("observationDelta");
+        Assert.Equal(-97, changes.GetProperty("creditsChange").GetInt64());
+        Assert.Equal(172, changes.GetProperty("fromSector").GetInt32());
+        Assert.False(changes.TryGetProperty("fightersChange", out _));
+        var lines = context.RootElement.GetProperty("recentServerText");
+        Assert.Equal(2, lines.GetArrayLength());
+        Assert.Equal(2, lines[0].GetProperty("occurrences").GetInt32());
+        Assert.Equal(now, lines[0].GetProperty("observedAt").GetDateTimeOffset());
+        Assert.Equal("B  Fighters        : 500", lines[1].GetProperty("text").GetString());
         Assert.Equal(
             "A  Cargo holds     : 20",
             context.RootElement.GetProperty("recentServerText")[0].GetProperty("text").GetString());
@@ -969,6 +981,54 @@ public sealed class AutonomousTestActionProviderTests
             actionContext);
 
         Assert.Equal(AutonomousTestAction.RunStarDockShopper, result.Action);
+    }
+
+    [Fact]
+    public async Task RequiredExplorationOnlyOffersAdjacentHopsAndRejectsAHold()
+    {
+        var handler = new RecordingHttpHandler(
+            """{"message":{"content":"{\"action\":\"none\",\"targetSector\":0,\"rationale\":\"Hold.\",\"citedKnowledgeNodeId\":\"\"}"}}""",
+            """{"message":{"content":"{\"action\":\"moveToAdjacentSector\",\"targetSector\":552,\"rationale\":\"A new port.\",\"citedKnowledgeNodeId\":\"\"}"}}""");
+        using var client = new HttpClient(handler);
+        var provider = new OllamaAutonomousTestActionProvider(client);
+        var context = new AutonomousTestActionContext(CreateTradeSituation(551), [172, 552])
+        {
+            GameActionsEnabled = true,
+            ExplorationRequired = true,
+            ActiveObjective = new("Explore.", "No known route."),
+            TravelDestinations = [new(901, "StarDock", 4)]
+        };
+        var decision = await provider.DecideAsync(new ModelConfiguration("Ollama", "qwen3:0.6b", new Uri("http://localhost:11434/")), context);
+        Assert.Equal(552, decision.TargetSector);
+        Assert.Equal(2, handler.RequestBodies.Count);
+        using var request = JsonDocument.Parse(handler.RequestBodies[0]);
+        var properties = request.RootElement.GetProperty("format").GetProperty("properties");
+        Assert.Equal("[\"moveToAdjacentSector\"]", properties.GetProperty("action").GetProperty("enum").GetRawText());
+        Assert.Equal("[172,552]", properties.GetProperty("targetSector").GetProperty("enum").GetRawText());
+    }
+
+    [Fact]
+    public async Task FastPilotKeepsHoldAdjacentAndTravelTargetsSeparate()
+    {
+        var handler = new RecordingHttpHandler(
+            """{"message":{"content":"{\"action\":\"none\",\"targetSector\":0,\"rationale\":\"Hold position.\",\"citedKnowledgeNodeId\":\"\"}"}}""");
+        using var client = new HttpClient(handler);
+        var provider = new OllamaAutonomousTestActionProvider(client);
+        var context = new AutonomousTestActionContext(CreateTradeSituation(551), [172, 552])
+        {
+            GameActionsEnabled = true,
+            ActiveObjective = new("Reach StarDock safely.", "Use a verified route."),
+            TravelDestinations = [new(901, "StarDock", 4)]
+        };
+        await provider.DecideAsync(new ModelConfiguration("Ollama", "qwen3:0.6b", new Uri("http://localhost:11434/")), context);
+        using var request = JsonDocument.Parse(Assert.Single(handler.RequestBodies));
+        string prompt = Assert.IsType<string>(request.RootElement.GetProperty("messages")[0].GetProperty("content").GetString());
+        Assert.Contains("\"action\":\"none\",\"targetSector\":0", prompt);
+        Assert.Contains("[\"moveToAdjacentSector\"] targetSector: [172,552]", prompt);
+        Assert.Contains("[\"travelToSector\"] targetSector: [901]", prompt);
+        var movement = Assert.Single(request.RootElement.GetProperty("format").GetProperty("oneOf").EnumerateArray(),
+            branch => branch.GetProperty("properties").GetProperty("action").GetProperty("enum")[0].GetString() == "moveToAdjacentSector");
+        Assert.Equal("[172,552]", movement.GetProperty("properties").GetProperty("targetSector").GetProperty("enum").GetRawText());
     }
 
     [Fact]
@@ -1503,6 +1563,29 @@ public sealed class AutonomousTestActionProviderTests
             now,
             new GameSnapshot(currentSector, 300, 100, null, now),
             []);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(true, true)]
+    public async Task FastPilotSendsExplicitThinkingMode(bool? configured, bool expected)
+    {
+        var handler = new RecordingHttpHandler("""
+            {"message":{"content":"{\"action\":\"requestShipInformation\",\"targetSector\":0,\"rationale\":\"Missing snapshot.\",\"citedKnowledgeNodeId\":\"\"}"},"done":true}
+            """);
+        using var client = new HttpClient(handler);
+        var provider = new OllamaAutonomousTestActionProvider(client);
+        await provider.DecideAsync(
+            new ModelConfiguration("Ollama", "qwen3:0.6b", new Uri("http://localhost:11434/")) { Think = configured },
+            new AutonomousTestActionContext(CreateEligibleSituation(), []));
+        using var request = JsonDocument.Parse(Assert.Single(handler.RequestBodies));
+        Assert.Equal(expected, request.RootElement.GetProperty("think").GetBoolean());
+        var options = request.RootElement.GetProperty("options");
+        Assert.Equal(expected ? 2048 : 512, options.GetProperty("num_predict").GetInt32());
+        string instructions = Assert.IsType<string>(request.RootElement.GetProperty("messages")[0].GetProperty("content").GetString());
+        Assert.Contains("requestShipInformation", instructions);
+        Assert.DoesNotContain("runStarDockShopper", instructions, StringComparison.OrdinalIgnoreCase);
+        Assert.True(instructions.Length < 1_000);
     }
 
     private static GameSituationReport CreateEligibleSituation() =>

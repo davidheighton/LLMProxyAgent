@@ -447,6 +447,8 @@ internal sealed class OllamaGameAgentModel : FallbackGameAgentModel
             {
                 Temperature = 0.2,
                 NumPredict = 384,
+                NumCtx = _model.StartsWith("qwen3:", StringComparison.OrdinalIgnoreCase)
+                    ? LLMSurvivingProxyAgent.Models.OllamaContextWindow.For(_model) : null,
             },
             Messages =
             [
@@ -596,6 +598,9 @@ internal sealed class OllamaChatRequest
 
 internal sealed class OllamaGenerationOptions
 {
+    [JsonPropertyName("num_ctx")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? NumCtx { get; init; }
     [JsonPropertyName("temperature")]
     public double Temperature { get; init; } = 0.2;
     [JsonPropertyName("num_predict")]

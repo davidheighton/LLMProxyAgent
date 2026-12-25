@@ -144,7 +144,12 @@ public sealed partial class AutonomousTestWorker
             Strategy,
             CorpDuties.NotYetAvailable.Select(CorpDuties.Name).ToArray(),
             RecentSignals().Concat(ReflexSignals()).Concat(LedgerSignals()).Concat(ProposalSignals()).ToArray(),
-            _team.RivalPosture.ToString().ToLowerInvariant());
+            _team.RivalPosture.ToString().ToLowerInvariant())
+        {
+            RequestingAgentId = currentAgentId,
+            RoleOptions = CorpDirectives.RoleOptions(currentAgentId, _team.SoyuzPilot,
+                solo ? Array.Empty<string>() : _team.ShipTypes.Keys)
+        };
     }
 
     private readonly Dictionary<string, int> _refusalTally = new(StringComparer.OrdinalIgnoreCase);
@@ -278,8 +283,7 @@ public sealed partial class AutonomousTestWorker
         // The strategist's role advice can switch earner mode: "earner" for the capture pilot, or "capturer" to end it.
         foreach (CorpRoleRecommendation recommendation in advice.RoleRecommendations)
         {
-            bool aboutCapturePilot = string.Equals(recommendation.Member, _team.SoyuzPilot, StringComparison.OrdinalIgnoreCase) ||
-                                     recommendation.Member.Contains("capture", StringComparison.OrdinalIgnoreCase);
+            bool aboutCapturePilot = string.Equals(recommendation.Member, _team.SoyuzPilot, StringComparison.OrdinalIgnoreCase);
             if (!aboutCapturePilot)
             {
                 continue;
@@ -293,9 +297,14 @@ public sealed partial class AutonomousTestWorker
                 await SetEarnerModeAsync(currentAgentId, false, $"strategist advice: {recommendation.Why}", cancellationToken).ConfigureAwait(false);
             }
         }
-        await ApplyRuleAdjustmentsAsync(currentAgentId, advice.RuleAdjustments, solo, cancellationToken).ConfigureAwait(false);
-        await ApplyTunableAdjustmentsAsync(currentAgentId, advice.TunableAdjustments, solo, cancellationToken).ConfigureAwait(false);
-        await ApplyMemberDirectivesAsync(currentAgentId, advice.RoleRecommendations, solo, cancellationToken).ConfigureAwait(false);
+        int rules = await ApplyRuleAdjustmentsAsync(currentAgentId, advice.RuleAdjustments, solo, cancellationToken).ConfigureAwait(false);
+        int tunables = await ApplyTunableAdjustmentsAsync(currentAgentId, advice.TunableAdjustments, solo, cancellationToken).ConfigureAwait(false);
+        int directives = await ApplyMemberDirectivesAsync(currentAgentId, advice.RoleRecommendations, solo, cancellationToken).ConfigureAwait(false);
+        RecordBrainOutcome(finished.Result.InteractionId,
+            $"Applied priority {advice.Priority}, hunt share {advice.Settings.HuntBudgetShare:P1}, " +
+            $"treasury reserve {advice.Settings.TreasuryReserve:N0}, colonizing {(advice.Settings.Colonizing ? "on" : "held")}. " +
+            $"Applied rules {rules}/{finished.Result.RuleAdjustments.Count}, tunables {tunables}/{finished.Result.TunableAdjustments.Count}, " +
+            $"member directives {directives}/{finished.Result.RoleRecommendations.Count} (capture-pilot mode handled separately).");
         string recommendations = advice.RoleRecommendations.Count == 0
             ? string.Empty
             : " Role advice: " + string.Join("; ", advice.RoleRecommendations.Select(item => $"{item.Member} -> {item.Role} ({item.Why})"));
@@ -311,13 +320,14 @@ public sealed partial class AutonomousTestWorker
     /// pass (at once) applies it on top of the fleet plan. What is refused is journaled with the reason, so the strategist's
     /// next digest and the developers can see it.
     /// </summary>
-    private async Task ApplyMemberDirectivesAsync(
+    private async Task<int> ApplyMemberDirectivesAsync(
         string currentAgentId, IReadOnlyList<CorpRoleRecommendation> recommendations, bool solo, CancellationToken cancellationToken)
     {
         if (solo || recommendations.Count == 0 || !IsCorpCeo(currentAgentId))
         {
-            return;
+            return 0;
         }
+        int applied = 0;
         DateTimeOffset now = DateTimeOffset.UtcNow;
         var notes = new List<string>();
         foreach (CorpRoleRecommendation recommendation in recommendations)
@@ -337,6 +347,7 @@ public sealed partial class AutonomousTestWorker
                 continue;
             }
             _team.MemberDirectives[directive.Member] = directive;
+            applied++;
             notes.Add($"{directive.Member}: {(directive.Role is null ? "role kept" : "role " + directive.Role)}" +
                       (directive.Add.Count > 0 ? $", add {string.Join('/', directive.Add)}" : string.Empty) +
                       (directive.Remove.Count > 0 ? $", remove {string.Join('/', directive.Remove)}" : string.Empty) +
@@ -347,18 +358,19 @@ public sealed partial class AutonomousTestWorker
         {
             await JournalStrategyAsync(currentAgentId, "CEO directives: " + string.Join("; ", notes), cancellationToken).ConfigureAwait(false);
         }
+        return applied;
     }
 
     /// <summary>
     /// Applies the strategist's tunable moves (clamped into each tunable's range, three hours) and shares them on the corp bus
     /// ("tunables": "id=value;id=value|why") so every member reads the same values.
     /// </summary>
-    private async Task ApplyTunableAdjustmentsAsync(
+    private async Task<int> ApplyTunableAdjustmentsAsync(
         string currentAgentId, IReadOnlyList<CorpTunableAdjustment> adjustments, bool solo, CancellationToken cancellationToken)
     {
         if (adjustments.Count == 0)
         {
-            return;
+            return 0;
         }
         DateTimeOffset now = DateTimeOffset.UtcNow;
         var applied = new List<string>();
@@ -372,7 +384,7 @@ public sealed partial class AutonomousTestWorker
         }
         if (applied.Count == 0)
         {
-            return;
+            return 0;
         }
         string reasons = string.Join(" / ", adjustments.Select(item => item.Why).Where(why => why.Length > 0).Take(3));
         if (!solo)
@@ -381,6 +393,7 @@ public sealed partial class AutonomousTestWorker
         }
         await JournalStrategyAsync(currentAgentId, $"CEO tunables for {RuleAdjustmentLasts.TotalHours:0} h: {string.Join(", ", applied)}. {reasons}", cancellationToken)
             .ConfigureAwait(false);
+        return applied.Count;
     }
 
     private static readonly TimeSpan RuleAdjustmentLasts = TimeSpan.FromHours(3);
@@ -389,12 +402,12 @@ public sealed partial class AutonomousTestWorker
     /// Applies the strategist's rule levels here and shares them on the corp bus ("rule-levels": "rule=level;rule=level|reason"), so
     /// every member runs the same order. Each lasts three hours unless the strategist renews it; safety rules are refused.
     /// </summary>
-    private async Task ApplyRuleAdjustmentsAsync(
+    private async Task<int> ApplyRuleAdjustmentsAsync(
         string currentAgentId, IReadOnlyList<CorpRuleAdjustment> adjustments, bool solo, CancellationToken cancellationToken)
     {
         if (adjustments.Count == 0)
         {
-            return;
+            return 0;
         }
         DateTimeOffset now = DateTimeOffset.UtcNow;
         var applied = new List<string>();
@@ -408,7 +421,7 @@ public sealed partial class AutonomousTestWorker
         }
         if (applied.Count == 0)
         {
-            return;
+            return 0;
         }
         string reasons = string.Join(" / ", adjustments.Select(item => item.Why).Where(why => why.Length > 0).Take(3));
         if (!solo)
@@ -417,6 +430,7 @@ public sealed partial class AutonomousTestWorker
         }
         await JournalStrategyAsync(currentAgentId, $"CEO rule levels for {RuleAdjustmentLasts.TotalHours:0} h: {string.Join(", ", applied)}. {reasons}", cancellationToken)
             .ConfigureAwait(false);
+        return applied.Count;
     }
 
     private async Task JournalStrategyAsync(string currentAgentId, string text, CancellationToken cancellationToken)

@@ -266,7 +266,7 @@ public sealed class TrajectoryRecorder(
             await CloseOpenStepAsync(state, cancellationToken).ConfigureAwait(false);
 
             var step = new TrajectoryStep(
-                Guid.NewGuid().ToString("N"),
+                decision.TraceStepId ?? Guid.NewGuid().ToString("N"),
                 state.Episode.EpisodeId,
                 agentId,
                 state.Episode.StepCount,

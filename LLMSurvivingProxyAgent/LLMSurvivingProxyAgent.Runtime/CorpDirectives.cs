@@ -33,6 +33,13 @@ public static class CorpDirectives
     public static readonly IReadOnlySet<string> AssignableRoles =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase) { CorpFleetPlanner.RoleEarner, CorpFleetPlanner.RoleColonizer };
 
+    public static IReadOnlyDictionary<string, string[]> RoleOptions(string ceo, string? capturePilot, IEnumerable<string> members) =>
+        members.Where(id => !string.Equals(id, ceo, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(id => id, id => string.Equals(id, capturePilot, StringComparison.OrdinalIgnoreCase)
+                ? new[] { CorpFleetPlanner.RoleEarner, CorpFleetPlanner.RoleCapturer }
+                : AssignableRoles.Order(StringComparer.Ordinal).Prepend("keep").ToArray(), StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Duties a directive may add or remove: each has routines behind it today.</summary>
     public static readonly IReadOnlySet<CorpDuty> ChangeableDuties = new HashSet<CorpDuty>
     {

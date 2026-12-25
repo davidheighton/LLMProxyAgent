@@ -500,6 +500,17 @@ public sealed class EpisodeHarnessTests
     }
 
     [Fact]
+    public void CorporatePlanetRecoveryUsesFlaggedNumberNotDuplicateNameOrProduction()
+    {
+        string[] rows = ["2000  #99 Farm 1", "29497 T #80   Farm 1   Class M", "16894 #800 Farm 1"];
+        Assert.Equal(29497, AutonomousTestWorker.ParsePlanetSector(rows, "Farm 1", 80));
+        Assert.Null(AutonomousTestWorker.ParsePlanetSector(rows, "Farm 1", 81));
+        Assert.Null(AutonomousTestWorker.ParsePlanetSector([.. rows, "16894 #80 Farm 1"], "Farm 1", 80));
+        Assert.Null(AutonomousTestWorker.ParsePlanetSector(["Farm 1  2000 units"], "Farm 1", 80));
+        Assert.Equal(19039, AutonomousTestWorker.ParsePlanetSector(["11 Farm 5 19,039 Class M"], "Farm 5", 11));
+    }
+
+    [Fact]
     public void CallHomeStartsOnALivePostAndEndsOnALaterResume()
     {
         DateTimeOffset started = DateTimeOffset.UtcNow;

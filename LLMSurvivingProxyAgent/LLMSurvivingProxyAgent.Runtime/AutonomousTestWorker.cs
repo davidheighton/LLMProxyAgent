@@ -47,7 +47,9 @@ public sealed partial class AutonomousTestWorker(
     string? playbookMemoryId = null,
     ModelConfiguration? pilotModelTemplate = null,
     ModelConfiguration? identityModelTemplate = null,
-    IFedBanterProvider? fedBanterProvider = null) : BackgroundService
+    IFedBanterProvider? fedBanterProvider = null,
+    ITacticalJournal? tacticalJournal = null,
+    ILlmInteractionHistoryStore? interactionHistory = null) : BackgroundService
 {
     public const int UnlimitedActionsPerSession = 0;
     private const int KnownHighRiskSector = 99;
@@ -106,6 +108,7 @@ public sealed partial class AutonomousTestWorker(
     // The CEO's StarDock catalog read may run again after this time until it has the buyable hulls (see the survey gate).
     private DateTimeOffset _surveyRetryAt = DateTimeOffset.MinValue;
     private volatile bool _episodeEnded;
+    private int? _traceSegment;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -174,6 +177,7 @@ public sealed partial class AutonomousTestWorker(
                 episodeSupervisor.Options.EpisodeId,
                 episodeSupervisor.Options.Goal,
                 stoppingToken).ConfigureAwait(false);
+            _traceSegment = episode?.Segment;
             episodeSupervisor.MarkSegmentStarted();
             logger.LogInformation(
                 "Managed episode {EpisodeId} segment {Segment} started for agent {AgentId} with goal {Goal}.",
@@ -186,9 +190,12 @@ public sealed partial class AutonomousTestWorker(
             agentId,
             actionProvider.Id,
             _pilotModelName,
-            _pilotModelName.StartsWith("qwen3", StringComparison.OrdinalIgnoreCase)
-                ? "Thinking enabled (think=true; response traces retained)"
-                : "Provider default (think not specified)");
+            LlmBackends.PilotThinking(PilotModelConfiguration(actionProvider.Id)) switch
+            {
+                true => "Thinking enabled (think=true; response traces retained)",
+                false => "Thinking disabled (think=false)",
+                null => "Provider default (think not specified)"
+            });
 
         var promptsHandled = 0;
         DateTimeOffset? lastCommandPromptAt = null;
@@ -203,7 +210,7 @@ public sealed partial class AutonomousTestWorker(
         // When the connection came up, for the login-prompt nudge (see the heartbeat handler).
         DateTimeOffset? connectedAt = DateTimeOffset.UtcNow;
         var loginNudgeSent = false;
-        var sessionState = new AutonomousTestSessionState();
+        using var sessionState = new AutonomousTestSessionState();
         AutonomousGameLoginCredentials? loginCredentials =
             loginCredentialProvider?.GetCredentials(agentId);
         // A corp member whose character already played (its trader name is on the corp bus) must never silently start
@@ -251,6 +258,9 @@ public sealed partial class AutonomousTestWorker(
         DateTimeOffset? lastStallRecoveryPromptAt = null;
         await foreach (var sessionEvent in eventHub.ReadAllAsync(agentId, stoppingToken))
         {
+            if (sessionState.MoveTrace is { Terminal: false } pendingTrace &&
+                eventHub.GetDroppedEventCount(agentId) != sessionState.DropsAtSelection)
+                pendingTrace.Interrupt("EventGap");
             if (_episodeEnded)
             {
                 return;
@@ -8601,6 +8611,7 @@ public sealed partial class AutonomousTestWorker(
             sessionState.Travel = null;
             sessionState.TravelBlockedUntil[travel.Destination.Sector] = DateTimeOffset.UtcNow + TravelBlockDuration;
         }
+        sessionState.MoveTrace?.Interrupt("WarpDeclined");
         sessionState.PendingMovementTarget = null;
         sessionState.PendingMovementOrigin = null;
         sessionState.PendingMovementSentAt = null;
@@ -19712,7 +19723,6 @@ public sealed partial class AutonomousTestWorker(
                 succeeded: true,
                 cancelled: false,
                 error: null);
-            NotePilotFocus(currentAgentId, decision);
             return decision;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -19749,6 +19759,14 @@ public sealed partial class AutonomousTestWorker(
         AutonomousRefurbQuote? refurbQuote = null,
         IReadOnlyList<string>? situationTags = null)
     {
+        if (source == TrajectoryDecisionSource.Pilot)
+            NotePilotFocus(currentAgentId, decision);
+        if (decision.InteractionId is { Length: > 0 } interactionId)
+        {
+            string target = decision.TargetSector > 0 ? $" to sector {decision.TargetSector}" : "";
+            RecordBrainOutcome(interactionId,
+                $"{source}: selected {decision.Action}{target}. Selection does not confirm execution.");
+        }
         if (trajectoryRecorder is null)
         {
             return;
@@ -20050,6 +20068,25 @@ public sealed partial class AutonomousTestWorker(
         }
         finally
         {
+            if (sessionState.EarlyBoundary is { } boundary && sessionState.Opportunity is { } early)
+            {
+                early.Open(boundary.Fork, boundary.Evidence);
+                early.Close("ExitedBeforeAssessment", new { });
+                sessionState.EarlyBoundary = null;
+            }
+            if (sessionState.TradeTrace is { } trade && sessionState.PendingPortTrade is null)
+            {
+                trade.Close(sessionState.TradeDispatchStarted ? "Unknown" : "NotSent", new { });
+                sessionState.TradeTrace = null;
+                sessionState.TradeDispatchStarted = false;
+            }
+            if (sessionState.MoveTrace is { Terminal: false } trace)
+            {
+                if (backstop.IsCancellationRequested)
+                    trace.Interrupt("Cancelled");
+                else if (sessionState.PendingMoveDecision is null && sessionState.PendingMovementTarget is null)
+                    trace.Interrupt("PreflightOrDispatchInterrupted");
+            }
             finished.Cancel();
         }
     }
@@ -20063,6 +20100,9 @@ public sealed partial class AutonomousTestWorker(
         var situation = await situationProvider.CaptureSituationAsync(currentAgentId, cancellationToken)
             .ConfigureAwait(false);
         trajectoryRecorder?.ObserveSnapshot(currentAgentId, situation.Snapshot);
+        if (sessionState.MoveTrace is { Terminal: false, SentAt: { } movementSent } outstanding &&
+            DateTimeOffset.UtcNow - movementSent > TimeSpan.FromMinutes(2))
+            outstanding.Interrupt("EvidenceDeadline");
         if (situation.Snapshot is { } hunterSnapshot)
         {
             _ourFighters = hunterSnapshot.Ship?.Fighters ?? _ourFighters;
@@ -20705,6 +20745,7 @@ public sealed partial class AutonomousTestWorker(
                         // corp-a's CEO, sent to port 7963 for a planet trade, retreated from a rival's one fighter there 40 times in
                         // 25 minutes (2026-12-24 14:46-15:10). Blocked, the planet trade drops the port and picks another.
                         sessionState.TravelBlockedUntil[pendingTarget] = DateTimeOffset.UtcNow + TravelBlockDuration;
+                        sessionState.MoveTrace?.Resolve(pendingTarget, sentAt, snapshot, retreat: true);
                         sessionState.ClearPendingMovement();
                         // Shared and durable: a restart once forgot the sector and flew back into 125 mines.
                         await PostAvoidAsync(currentAgentId, new HostileTerritoryEvidence(pendingTarget, AvoidKind.Retreat, 0), cancellationToken)
@@ -20725,6 +20766,7 @@ public sealed partial class AutonomousTestWorker(
                     sessionState.MovementDisabledAt = snapshot.CurrentSector is not null
                         ? DateTimeOffset.UtcNow - MovementVerificationPause + TimeSpan.FromSeconds(20)
                         : DateTimeOffset.UtcNow;
+                    sessionState.MoveTrace?.Resolve(pendingTarget, sentAt, snapshot);
                     sessionState.ClearPendingMovement();
                     statusStore?.RecordDecision(
                         currentAgentId,
@@ -20741,6 +20783,7 @@ public sealed partial class AutonomousTestWorker(
                     return AutonomousTestActionResult.Handled;
                 }
 
+                sessionState.MoveTrace?.Resolve(pendingTarget, sentAt, snapshot);
                 sessionState.PreviousSector = sessionState.PendingMovementOrigin;
                 sessionState.RecentMoveTargets.Add(pendingTarget);
                 if (sessionState.RecentMoveTargets.Count > 8)
@@ -20868,6 +20911,13 @@ public sealed partial class AutonomousTestWorker(
                 bool tradeVerified =
                     tradeResultSnapshot.CurrentSector == pendingTrade.Sector &&
                     IsPortTradeVerified(pendingTrade, tradeResultSnapshot);
+                sessionState.TradeTrace?.Close(tradeVerified ? "SaleObserved" : "Unknown", new
+                {
+                    tradeResultSnapshot.ObservedAt, tradeResultSnapshot.CurrentSector,
+                    pendingTrade.Opportunity.Product, tradeResultSnapshot.SynchronizedCredits
+                });
+                sessionState.TradeTrace = null;
+                sessionState.TradeDispatchStarted = false;
                 if (tradeVerified)
                 {
                     // Cargo and credits changed, so earlier failed attempts (e.g. an unaffordable buy at the port that
@@ -21567,7 +21617,8 @@ public sealed partial class AutonomousTestWorker(
             {
                 activeObjective = new AutonomousActionObjective(
                     "Upgrade Cargo Holds, Fighters, and Shields at the nearest verified Class 0 port or StarDock.",
-                    $"The current verified funding is {credits:N0} credits; preserve at least {AutonomousTradePolicy.RefurbCreditReserve:N0} credits after each upgrade.");
+                    $"The current verified funding is {credits:N0} credits; preserve at least {AutonomousTradePolicy.RefurbCreditReserve:N0} credits after each upgrade.")
+                    { AllowsFundedUpgrade = true };
                 if (currentRefurbPortClass is 0 or 9)
                 {
                     availableAdjacentSectors = Array.Empty<int>();
@@ -21608,7 +21659,8 @@ public sealed partial class AutonomousTestWorker(
             {
                 activeObjective = new AutonomousActionObjective(
                     "Improve Fighters and Shields at the nearest verified Class 0 port or StarDock before buying the Holo Scanner.",
-                    $"The Density Scanner is verified and the current funding is {credits:N0} credits. Upgrade both Fighters and Shields from live refurb quotes while preserving at least {AutonomousTradePolicy.RefurbCreditReserve:N0} credits; buy Cargo Holds only when a live quote exposes a verified price.");
+                    $"The Density Scanner is verified and the current funding is {credits:N0} credits. Upgrade both Fighters and Shields from live refurb quotes while preserving at least {AutonomousTradePolicy.RefurbCreditReserve:N0} credits; buy Cargo Holds only when a live quote exposes a verified price.")
+                    { AllowsFundedUpgrade = true };
                 if (currentRefurbPortClass is 0 or 9)
                 {
                     availableAdjacentSectors = Array.Empty<int>();
@@ -22857,6 +22909,19 @@ public sealed partial class AutonomousTestWorker(
         {
             return deliverResult;
         }
+        if (tacticalJournal is not null && portTradeOpportunity is { SellingExistingCargo: true })
+        {
+            sessionState.Opportunity ??= new OpportunityTrace(tacticalJournal, currentAgentId,
+                episodeSupervisor?.Options.EpisodeId, sessionState.Epoch);
+            var earlyContext = new AutonomousTestActionContext(situation, availableAdjacentSectors)
+            {
+                ActiveObjective = activeObjective, GameActionsEnabled = gameActionsEnabled,
+                PortTradeOpportunity = portTradeOpportunity, StarDockSector = starDockSector,
+                PortTradeAttemptedAtCurrentSector = portTradeAttemptedAtCurrentSector
+            };
+            sessionState.EarlyBoundary = CaptureTradeBoundary(sessionState, earlyContext, false,
+                preserveFuelOreForDockShopper || needsFuelOreForDockShopper, movementEnabled, situationTags, playbook);
+        }
         foreach (OrderedRule ordered in OrderedCascade())
         {
             if (ordered.Held)
@@ -22866,6 +22931,12 @@ public sealed partial class AutonomousTestWorker(
             }
             if (await Ledger(ordered.Rule.Id, cascade[ordered.Rule.Id]).ConfigureAwait(false) is { } cascadeResult)
             {
+                if (sessionState.EarlyBoundary is { } boundary && sessionState.Opportunity is { } early)
+                {
+                    early.Open(boundary.Fork, boundary.Evidence);
+                    early.Close("ClaimedBeforeAssessment", new { ordered.Rule.Id, ordered.Rule.Class });
+                    sessionState.EarlyBoundary = null;
+                }
                 ConsumePilotFocus(ordered.Rule);
                 return cascadeResult;
             }
@@ -23234,8 +23305,18 @@ public sealed partial class AutonomousTestWorker(
             ? []
             : await trajectoryRecorder.GetLearnedOutcomesAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
         ReadEquipmentStates(situation);
+        GameSnapshot? currentObservation = situation is
+            { Presence: GamePresenceState.Connected, Authentication: GameAuthenticationState.Authenticated,
+              Synchronization: GameSynchronizationState.Healthy, Snapshot: { } observed } &&
+            observed.ObservedAt <= situation.CapturedAt && situation.CapturedAt - observed.ObservedAt <= MaximumSnapshotAge
+            ? observed : null;
+        var previousObservation = sessionState.PreviousDecisionObservation;
+        sessionState.PreviousDecisionObservation = currentObservation;
         var actionContext = new AutonomousTestActionContext(situation, availableAdjacentSectors)
         {
+            ObservationDelta = currentObservation is not null && previousObservation is not null &&
+                currentObservation.ObservedAt - previousObservation.ObservedAt <= MaximumSnapshotAge
+                ? ObservationDelta.Between(previousObservation, currentObservation) : null,
             LearnedOutcomes = learnedOutcomes,
             Home = home,
             ShipFacts = BuildShipFacts(currentAgentId, situation.Snapshot),
@@ -23277,6 +23358,10 @@ public sealed partial class AutonomousTestWorker(
             SituationTags = [.. situationTags]
         };
         AutonomousTestActionDecision decision;
+        AutonomousTestActionDecision? pilotProposal = null;
+        IReadOnlyList<int>? explorationOptions = null;
+        OpportunityTrace? tradeOpportunityTrace = null;
+        bool resumedMove = false;
         TrajectoryDecisionSource decisionSource = TrajectoryDecisionSource.Policy;
         _cycleStage = "choosing an action after the routines";
         PendingMoveDecision? pendingMove = sessionState.PendingMoveDecision;
@@ -23289,6 +23374,7 @@ public sealed partial class AutonomousTestWorker(
             (pendingMove.Exploration || availableAdjacentSectors.Contains(pendingMove.Decision.TargetSector)))
         {
             decision = pendingMove.Decision;
+            resumedMove = true;
             decisionSource = pendingMove.Source;
             if (pendingMove.Exploration && !availableAdjacentSectors.Contains(decision.TargetSector))
             {
@@ -23346,14 +23432,28 @@ public sealed partial class AutonomousTestWorker(
                 $"Refurb routine at sector {currentSector}",
                 situation);
         }
+        else if (explorationRequired && availableAdjacentSectors.Count == 0)
+        {
+            decision = new AutonomousTestActionDecision(AutonomousTestAction.None,
+                "All exploration exits were excluded by the current safety filters.");
+        }
+        else if (explorationRequired && availableAdjacentSectors.Count == 1)
+        {
+            explorationOptions = availableAdjacentSectors.ToArray();
+            decision = new AutonomousTestActionDecision(AutonomousTestAction.MoveToAdjacentSector,
+                "Mandatory exploration has only one eligible hop; no Pilot choice is needed.",
+                availableAdjacentSectors[0]);
+        }
         else if (explorationRequired)
         {
+            explorationOptions = availableAdjacentSectors.ToArray();
             statusStore?.SetActivity(currentAgentId, "Pilot choosing an adjacent sector to explore", situation);
             AutonomousTestActionDecision explorationDecision = await DecideWithTelemetryAsync(
                 currentAgentId,
                 actionProvider,
                 actionContext,
                 cancellationToken).ConfigureAwait(false);
+            pilotProposal = explorationDecision;
             if (explorationDecision.Action == AutonomousTestAction.MoveToAdjacentSector &&
                 availableAdjacentSectors.Contains(explorationDecision.TargetSector))
             {
@@ -23483,21 +23583,39 @@ public sealed partial class AutonomousTestWorker(
             // The verified plan is enforced unless the Pilot leaves for a travel routine, so a Pilot call on every trade
             // only adds 10-15 seconds. Consult it periodically instead, which still lets it break out of the loop.
             DateTimeOffset tradePlanNow = DateTimeOffset.UtcNow;
+            if (tacticalJournal is not null && tradeAtCurrentSector && portTradeOpportunity.SellingExistingCargo)
+            {
+                sessionState.EarlyBoundary = null;
+                var boundary = CaptureTradeBoundary(sessionState, actionContext, true,
+                    preserveFuelOreForDockShopper || needsFuelOreForDockShopper, movementEnabled, situationTags, playbook);
+                tradeOpportunityTrace = sessionState.Opportunity ??= new OpportunityTrace(tacticalJournal,
+                    currentAgentId, episodeSupervisor?.Options.EpisodeId, sessionState.Epoch);
+                tradeOpportunityTrace.Open(boundary.Fork, boundary.Evidence);
+                sessionState.TradeTrace = tradeOpportunityTrace;
+                tradeOpportunityTrace.Note("PolicyPreferred", new { policyDecision.Action, policyDecision.TargetSector });
+            }
             if (sessionState.LastTradePlanPilotReviewAt is { } lastTradeReview &&
                 tradePlanNow - lastTradeReview < TradePlanPilotReviewInterval)
             {
+                tradeOpportunityTrace?.Note("Bypassed", new { Reason = "TradePlanCooldown" });
                 decision = policyDecision;
                 decisionSource = TrajectoryDecisionSource.Policy;
             }
             else
             {
                 sessionState.LastTradePlanPilotReviewAt = tradePlanNow;
+                tradeOpportunityTrace?.Note("PilotRequested", new { Model = _pilotModelName });
                 statusStore?.SetActivity(currentAgentId, "Pilot evaluating the verified port-trade plan", situation);
                 AutonomousTestActionDecision pilotDecision = await DecideWithTelemetryAsync(
                     currentAgentId,
                     actionProvider,
                     actionContext,
                     cancellationToken).ConfigureAwait(false);
+                pilotProposal = pilotDecision;
+                tradeOpportunityTrace?.Note("PilotReplied", new
+                {
+                    pilotDecision.InteractionId, pilotDecision.Action, pilotDecision.TargetSector
+                });
                 if (pilotDecision.Action == AutonomousTestAction.None)
                 {
                     logger.LogInformation(
@@ -23618,8 +23736,35 @@ public sealed partial class AutonomousTestWorker(
                 cancellationToken).ConfigureAwait(false);
             decisionSource = TrajectoryDecisionSource.Pilot;
         }
+        if (tacticalJournal is not null)
+        {
+            if (!resumedMove)
+                sessionState.MoveTrace?.Interrupt("Superseded");
+            if (decision.Action == AutonomousTestAction.MoveToAdjacentSector)
+            {
+                string stepId = Guid.NewGuid().ToString("N");
+                decision = decision with { TraceStepId = stepId };
+                if (resumedMove && sessionState.MoveTrace is { Terminal: false } existing)
+                    existing.Resume(stepId);
+                else
+                {
+                    var proposed = pilotProposal ?? decision;
+                    sessionState.DropsAtSelection = eventHub.GetDroppedEventCount(currentAgentId);
+                    sessionState.MoveTrace = new MovementTrace(tacticalJournal, currentAgentId,
+                        episodeSupervisor?.Options.EpisodeId, sessionState.Epoch,
+                        new MovementEvidence(stepId, decision.InteractionId, decisionSource, currentSector,
+                            proposed.Action, proposed.TargetSector, decision.TargetSector,
+                            OpportunityId: tradeOpportunityTrace?.Id ?? sessionState.Travel?.OpportunityId,
+                            Segment: _traceSegment,
+                            ObjectiveId: ObjectiveFingerprint(activeObjective),
+                            ExplorationOptions: explorationOptions));
+                    sessionState.MoveTrace.Record("Selected");
+                }
+            }
+        }
         if (PlaybookRuleGate.FindViolation(playbook.Rules, situationTags, decision.Action) is { } violatedRule)
         {
+            sessionState.MoveTrace?.Interrupt("CoachRuleVeto");
             logger.LogInformation(
                 "Coach rule {EntryId} '{Title}' refused {Action} for agent {AgentId} in situation [{Situation}].",
                 violatedRule.EntryId,
@@ -23634,9 +23779,18 @@ public sealed partial class AutonomousTestWorker(
                 $"Coach rule refused {decision.Action}: {violatedRule.Guidance}")
             {
                 InteractionId = decision.InteractionId,
+                TraceStepId = decision.TraceStepId,
                 CitedKnowledgeNodeId = violatedRule.CitationId
             };
             decisionSource = TrajectoryDecisionSource.CoachRuleVeto;
+        }
+        if (tradeOpportunityTrace is not null)
+        {
+            decision = decision with { TraceStepId = decision.TraceStepId ?? Guid.NewGuid().ToString("N") };
+            tradeOpportunityTrace.Note("Arbitrated", new
+            {
+                decision.TraceStepId, decision.Action, decision.TargetSector, decisionSource
+            });
         }
         string decisionRationale = decision.Rationale;
         if (preserveFuelOreForDockShopper &&
@@ -23880,6 +24034,11 @@ public sealed partial class AutonomousTestWorker(
                 verifiedOpportunity,
                 tradeStartingSnapshot,
                 DateTimeOffset.UtcNow);
+            if (sessionState.TradeTrace is { } saleTrace)
+            {
+                sessionState.TradeDispatchStarted = true;
+                saleTrace.Note("SaleAttempted", new { tradeCommandSector, verifiedOpportunity.Product });
+            }
             await commandSender.SendAsync(
                 currentAgentId,
                 new GameCommandRequest(
@@ -24306,6 +24465,11 @@ public sealed partial class AutonomousTestWorker(
             }
 
             StartTravel(currentAgentId, sessionState, chosenDestination, decision.Rationale, situation);
+            if (sessionState.Travel is { } trip && tradeOpportunityTrace is not null)
+            {
+                trip.OpportunityId = tradeOpportunityTrace.Id;
+                tradeOpportunityTrace.Close("TravelPlanned", new { chosenDestination.Sector });
+            }
             return AutonomousTestActionResult.Handled;
         }
 
@@ -24390,6 +24554,7 @@ public sealed partial class AutonomousTestWorker(
             activeObjective!.Goal);
         if (requireMovementApproval)
         {
+            sessionState.MoveTrace?.RequestApproval(approvalRequest.ApprovalId);
             statusStore?.RecordDecision(
                 currentAgentId,
                 "Awaiting movement approval",
@@ -24406,6 +24571,7 @@ public sealed partial class AutonomousTestWorker(
                     .ConfigureAwait(false))
             {
                 statusStore?.SetActivity(currentAgentId, "Movement declined by operator", situation);
+                sessionState.MoveTrace?.Interrupt("OperatorDenied");
                 logger.LogInformation(
                     "Autonomous movement for agent {AgentId} was declined by the operator.",
                     currentAgentId);
@@ -24420,6 +24586,7 @@ public sealed partial class AutonomousTestWorker(
                 situation);
         }
 
+        sessionState.MoveTrace?.Authorize(decision.TargetSector, requireMovementApproval ? approvalRequest.ApprovalId : null);
         var refreshedMovementSituation = await situationProvider.CaptureSituationAsync(
             currentAgentId,
             cancellationToken).ConfigureAwait(false);
@@ -24439,6 +24606,7 @@ public sealed partial class AutonomousTestWorker(
                     new GameCommandRequest(GameCommand.RequestShipInformation),
                     cancellationToken).ConfigureAwait(false);
                 sessionState.PendingShipStatusRefreshSentAt = DateTimeOffset.UtcNow;
+                sessionState.MoveTrace?.Record("DeferredForRefresh");
                 sessionState.PendingMoveDecision = new PendingMoveDecision(
                     decision,
                     decisionSource,
@@ -24487,6 +24655,7 @@ public sealed partial class AutonomousTestWorker(
                 cancellationToken).ConfigureAwait(false);
             sessionState.PendingShipStatusRefreshSentAt = DateTimeOffset.UtcNow;
             // Keep the move so a slow model call does not cause it to be re-decided after every status refresh.
+            sessionState.MoveTrace?.Record("DeferredForRefresh");
             sessionState.PendingMoveDecision = new PendingMoveDecision(
                 decision,
                 decisionSource,
@@ -24511,6 +24680,7 @@ public sealed partial class AutonomousTestWorker(
             refreshedMovementSituation.Snapshot!.CurrentSector != situation.Snapshot!.CurrentSector ||
             !currentAdjacentSectors.Contains(decision.TargetSector))
         {
+            sessionState.MoveTrace?.Interrupt("RouteChanged");
             statusStore?.SetActivity(
                 currentAgentId,
                 "Movement blocked because the verified sector or route changed during reasoning",
@@ -24537,6 +24707,7 @@ public sealed partial class AutonomousTestWorker(
                 .ConfigureAwait(false);
             // The trip in hand still routes through that sector (02 refused 8809 every 3 s for 20 minutes, 2026-12-07 21:06): drop it so the next cycle plots round it.
             sessionState.Travel = null;
+            sessionState.MoveTrace?.Interrupt("HostileTerritory");
             statusStore?.SetActivity(
                 currentAgentId,
                 $"Movement to {decision.TargetSector} refused: the latest scan shows a race's fighters there; re-planning around it",
@@ -24555,6 +24726,7 @@ public sealed partial class AutonomousTestWorker(
                 sessionState.TravelBlockedUntil[heldTrip.Destination.Sector] = _team.Threats[decision.TargetSector].At + DockThreatHold;
             }
             sessionState.Travel = null;
+            sessionState.MoveTrace?.Interrupt("TeamThreat");
             statusStore?.SetActivity(
                 currentAgentId,
                 $"Movement to {decision.TargetSector} refused: {_team.Threats[decision.TargetSector].Text} was seen there and outguns us",
@@ -24635,6 +24807,7 @@ public sealed partial class AutonomousTestWorker(
                 {
                     await PostTeamAsync(currentAgentId, "threat", $"{decision.TargetSector}|{dangerText}", cancellationToken).ConfigureAwait(false);
                 }
+                sessionState.MoveTrace?.Interrupt("LateHazard");
                 statusStore?.RecordDecision(currentAgentId, "Move cancelled by holo scan", "AvoidAlienSector",
                     $"Not entering sector {decision.TargetSector}: {dangerText} outguns our {ourFighters:N0} fighters.", refreshedMovementSituation);
                 // Leave at once rather than wait for the pilot's next move (observed 2026-11-28 04:13: the capture pilot saw a
@@ -24682,15 +24855,22 @@ public sealed partial class AutonomousTestWorker(
             sessionState.Travel = null;
             await PostAvoidAsync(currentAgentId, TerritoryEvidenceFor(scannedTerritory, currentAgentId, decision.TargetSector), cancellationToken)
                 .ConfigureAwait(false);
+            sessionState.MoveTrace?.Interrupt("LateHazard");
             statusStore?.RecordDecision(currentAgentId, "Move cancelled by holo scan", "AvoidAlienSector",
                 $"Not entering sector {decision.TargetSector}: the holo scan shows a race's territory there (defensive fighters, mines or race space).",
                 refreshedMovementSituation);
             return AutonomousTestActionResult.Handled;
         }
 
+        var moveRequest = new GameCommandRequest(GameCommand.MoveToSector, decision.TargetSector);
+        if (sessionState.MoveTrace is { Terminal: false } movement)
+        {
+            movement.Dispatch();
+            moveRequest = moveRequest with { ObserveMovement = movement.Observe };
+        }
         await commandSender.SendAsync(
             currentAgentId,
-            new GameCommandRequest(GameCommand.MoveToSector, decision.TargetSector),
+            moveRequest,
             cancellationToken).ConfigureAwait(false);
         _lookAhead = null; // the next sector needs its own look
         statusStore?.RecordDecision(
@@ -24702,6 +24882,7 @@ public sealed partial class AutonomousTestWorker(
         sessionState.PendingMovementTarget = decision.TargetSector;
         sessionState.PendingMovementOrigin = situation.Snapshot.CurrentSector;
         sessionState.PendingMovementSentAt = DateTimeOffset.UtcNow;
+        sessionState.MoveTrace?.AwaitEvidence(sessionState.PendingMovementSentAt.Value);
         if (sessionState.Travel is { } sentTravel)
         {
             sentTravel.HopsSent++;
@@ -24800,6 +24981,11 @@ public sealed partial class AutonomousTestWorker(
             targetSector,
             avoidSectors,
             cancellationToken).ConfigureAwait(false);
+        bool directRoute = tacticalJournal is not null && route.Count == 2 &&
+            gameWorldProvider is ITacticalMarketSource source && ReferenceEquals(source.LastClearDirectRoute, route) &&
+            !avoidSectors.Contains(targetSector) && !sessionState.HostileSectors.Contains(targetSector) &&
+            !_team.AvoidSectors.Contains(targetSector) && !IsDeadEndExit(targetSector) &&
+            !DockGuardedByThreat(_team.Threats, targetSector, _ourFighters, DateTimeOffset.UtcNow);
         bool relaxed = false;
         if (route.Count < 2)
         {
@@ -24848,7 +25034,7 @@ public sealed partial class AutonomousTestWorker(
         return hops is >= 1 and <= MaximumTravelRouteHops &&
                route[0] == currentSector &&
                route[^1] == targetSector
-            ? new AutonomousTravelDestination(targetSector, label, hops)
+            ? new AutonomousTravelDestination(targetSector, label, hops) { VerifiedDirectRoute = directRoute }
             : null;
     }
 
@@ -26254,8 +26440,21 @@ public sealed partial class AutonomousTestWorker(
         bool Exploration,
         DateTimeOffset DecidedAt);
 
-    private sealed class AutonomousTestSessionState
+    private sealed class AutonomousTestSessionState : IDisposable
     {
+        public string Epoch { get; private set; } = Guid.NewGuid().ToString("N");
+        public MovementTrace? MoveTrace { get; set; }
+        public long DropsAtSelection { get; set; }
+        public OpportunityTrace? Opportunity { get; set; }
+        public TradeBoundary? EarlyBoundary { get; set; }
+        public OpportunityTrace? TradeTrace { get; set; }
+        public bool TradeDispatchStarted { get; set; }
+        public void Dispose()
+        {
+            MoveTrace?.Interrupt("SessionEnded");
+            Opportunity?.Close("SessionEnded", new { });
+        }
+        public GameSnapshot? PreviousDecisionObservation { get; set; }
         public int? PendingMovementTarget { get; set; }
         public int? PendingMovementOrigin { get; set; }
         public DateTimeOffset? PendingMovementSentAt { get; set; }
@@ -26333,6 +26532,15 @@ public sealed partial class AutonomousTestWorker(
 
         public void Reset()
         {
+            MoveTrace?.Interrupt("SessionReset");
+            MoveTrace = null;
+            Opportunity?.Close("SessionReset", new { });
+            Opportunity = null;
+            EarlyBoundary = null;
+            TradeTrace = null;
+            TradeDispatchStarted = false;
+            Epoch = Guid.NewGuid().ToString("N");
+            PreviousDecisionObservation = null;
             ClearPendingMovement();
             PendingShipStatusRefreshSentAt = null;
             MovementDisabled = false;
@@ -26399,6 +26607,7 @@ public sealed partial class AutonomousTestWorker(
         public string Reason { get; } = reason;
         public DateTimeOffset StartedAt { get; } = startedAt;
         public int HopsSent { get; set; }
+        public string? OpportunityId { get; set; }
         public int WaitingCycles { get; set; }
     }
 }
