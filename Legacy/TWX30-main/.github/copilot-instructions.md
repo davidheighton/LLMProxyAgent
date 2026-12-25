@@ -29,7 +29,7 @@ Source/
 
 ### Script Engine (`Core/Script.cs`, `Core/ScriptCmd.cs`)
 
-- `Script` — individual script instance: compiled bytecode array (`CmdParam[] _code`), instruction pointer (`_codePos`), variable table, trigger lists
+- `Script` — individual runtime instance with a compiler, instruction pointer (`_codePos`), parameter table, and trigger lists.
 - `Trigger` — event handler; types: `Text`, `TextLine`, `TextOut`, `Delay`, `Event`, `TextAuto`
 - `PauseReason` enum — why a script is paused: `Command`, `OpenMenu`, `Input`, `Auth`
 - Scripts are compiled from `.ts` → `.cts` on first load if the source is newer
