@@ -331,7 +331,7 @@ Verify after install: `twxc ~/twx/scripts/somescript.ts` and check `.cts` output
 
 ## Conventions & Patterns
 
-- **Debug logging**: `GlobalModules.DebugLog(...)` writes to `/tmp/mtc_debug.log`
+- **Debug logging**: `GlobalModules.DebugLog(...)` writes to the configured `GlobalModules.DebugLogPath` when debug logging is enabled.
 - **Null safety**: prefer `is null` / `is not null` over `== null`
 - **Async**: use `CancellationToken` throughout network code; avoid `Thread.Sleep`
 - **Parser regex**: compiled `static readonly Regex` fields at class level
