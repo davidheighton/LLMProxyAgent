@@ -387,11 +387,10 @@ Long Range Scan                      ← HoloScan start
 
 ### Script Lifecycle & Stop Order
 
-When stopping a script (`HALT`, `STOP`, or proxy shutdown), the correct sequence matters:
+For proxy shutdown, stop scripts before closing connections:
 
-1. `ModInterpreter.StopAll(cleanupTriggers: true)` — fires trigger cleanup on all running scripts
-2. `ScriptRef.ClearAllScriptVars()` — flushes the static `_scriptVars` dict
-3. `CloseConnections()` — tears down TCP
+1. `ModInterpreter.StopAll(stopSysScripts: true)` — stops all scripts and disposes their triggers before connections close.
+2. `CloseConnections()` — tears down TCP
 
 `StopBot()` in `ModInterpreter` routes through `Stop(index)` rather than calling `Dispose()` directly, to ensure trigger cleanup callbacks run in the right order.
 
