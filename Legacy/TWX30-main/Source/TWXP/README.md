@@ -51,7 +51,7 @@ dotnet build
 dotnet build -f net10.0
 
 # Build for Windows
-dotnet build -f net8.0-windows10.0.19041.0
+dotnet build -f net10.0
 
 # Run on macOS
 dotnet run -f net8.0-maccatalyst
