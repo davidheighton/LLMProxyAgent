@@ -248,7 +248,7 @@ STARDOCK, ALPHACENTAURI, RYLOS
 
 - Arithmetic: `+` `-` `*` `/` `%`
 - Comparison: `=` `<>` `<` `>` `<=` `>=`
-- Logic: `&` (AND) `|` (OR) `^` (XOR) `~` (NOT)
+- Logic: `AND`, `OR`, and `XOR`.
 - Concatenation: `"Hello " & $name & "!"` (inside expressions)
 - Character literals: `#13` (CR), `#10` (LF), `#27` (ESC), `#32` (space)
 
