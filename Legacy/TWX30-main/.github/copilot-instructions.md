@@ -410,7 +410,7 @@ For destructive menu operations (e.g., resetting all sector data), use the `Inpu
 
 Warp data is captured automatically from live game output. `RecordLine` is called by the proxy for every non-blank server line. `_rxWarps` matches `"Warps to Sector(s) :"` and `ParseWarpsLine` replaces all warp slots for the current sector. No extra recording step is needed when entering a new sector.
 
-`_inWarpLane` must be cleared when a `Sector  : NNNN` header is seen — the warp lane traversal is complete at that point. Leaving it set causes subsequent sector lines to be silently swallowed as warp-lane output (historical bug, fixed).
+Leaving `_inWarpLane` set after a sector header causes subsequent sector lines to be consumed as warp-lane output.
 
 ---
 
