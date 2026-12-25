@@ -14,7 +14,7 @@ Source/
   MTC/            → Avalonia terminal UI client project
   TWXC/           → CLI compiler: .ts source → .cts bytecode
   TWXD/           → CLI decompiler: .cts bytecode → .ts source
-  TWXP/           → Server/proxy management UI (Avalonia/MAUI)
+  TWXP/           → Avalonia server/proxy management UI
 ```
 
 ## Solution Files
