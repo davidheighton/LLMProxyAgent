@@ -144,7 +144,6 @@ Event fired: `CurrentSectorChanged` — raised when sector changes via prompt.
 `GameInstance` — core proxy class:
 - Accepts local client connections (`TcpListener`)
 - Relays to game server (`TcpClient`)
-- Two async tasks: `_serverReadTask` (server→client) and `_localReadTask` (client→server)
 - `_directMode` — true when embedded inside MTC (pipe instead of TCP)
 - `_inCommandMode` — true when in `**COMMAND**` mode (scripts intercept traffic)
 
