@@ -87,7 +87,6 @@ twxd --output-dir /tmp/twxd-out myscript.cts
 ### Prerequisites
 
 - .NET 10 SDK
-- macOS for the current `TWXP` target
 - Avalonia dependencies restored for `MTC`
 
 ### Build Everything
