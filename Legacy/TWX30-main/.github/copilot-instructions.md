@@ -120,9 +120,6 @@ Key classes:
 
 Variables saved with `SAVEGLOBAL` / `LOADGLOBAL` persist across runs in the same proxy session.
 
-Lifecycle cleanup:
-- `ClearVarsForScript(string scriptId)` — called from `Script.Dispose()` to clear one script's entries on `HALT`/`STOP`
-- `ClearAllScriptVars()` — called from `Network.StopAsync()` when the proxy shuts down to fully flush the static dict
 
 Both methods must be kept in sync with any refactoring of `_scriptVars`.
 
