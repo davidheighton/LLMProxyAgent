@@ -151,7 +151,6 @@ LocalClient → [command-mode check] → GameServer
 GameServer  → [AutoRecorder] → [trigger firing] → LocalClient
 ```
 
-Telnet: RFC 854, handles WILL/WONT/DO/DONT; advertises terminal type "ANSI"; NAWS negotiation.
 
 ### Menu System (`Core/Menu.cs`)
 
