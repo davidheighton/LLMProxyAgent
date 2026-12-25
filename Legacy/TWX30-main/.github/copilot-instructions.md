@@ -394,7 +394,6 @@ For proxy shutdown, stop scripts before closing connections:
 
 `StopBot()` in `ModInterpreter` routes through `Stop(index)` rather than calling `Dispose()` directly, to ensure trigger cleanup callbacks run in the right order.
 
-`Script.Dispose()` calls `ScriptRef.ClearVarsForScript(ScriptName)` to clean that script's entries from the static dict even on individual halt.
 
 ### Trigger Cleanup on Kill/Stop
 
