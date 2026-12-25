@@ -112,7 +112,7 @@ dotnet build TWXD/TWXD.csproj
 # Avalonia LLM Control Center (MTC migration)
 dotnet build ../../../LLMControlCenter/LLMControlCenter.csproj
 
-# MAUI shell
+# Avalonia proxy UI
 dotnet build TWXP/TWXP.csproj -f net10.0-maccatalyst
 ```
 
