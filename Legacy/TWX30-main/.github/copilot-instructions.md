@@ -230,7 +230,6 @@ killalltriggers
 ### Variable Prefix Convention
 
 - `$variable` — global script variable
-- `%variable` — local scope (cleared per trigger invocation)
 - `$SYSCONST` — read-only system constant (ALL CAPS)
 
 ### Key System Constants
