@@ -29,7 +29,6 @@ Source/
 
 ### Script Engine (`Core/Script.cs`, `Core/ScriptCmd.cs`)
 
-- `ModInterpreter` — manages up to 20 concurrently-running scripts
 - `Script` — individual script instance: compiled bytecode array (`CmdParam[] _code`), instruction pointer (`_codePos`), variable table, trigger lists
 - `Trigger` — event handler; types: `Text`, `TextLine`, `TextOut`, `Delay`, `Event`, `TextAuto`
 - `PauseReason` enum — why a script is paused: `Command`, `OpenMenu`, `Input`, `Auth`
