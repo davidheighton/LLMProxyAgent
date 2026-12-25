@@ -191,12 +191,12 @@ setvar $x $grid[2][3]
         goto :loop
     end
 
+gosub :mysub
+halt
+
 :mysub
     echo "in sub"
     return
-
-gosub :mysub
-halt
 ```
 
 ### Triggers
