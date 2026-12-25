@@ -57,7 +57,7 @@ dotnet build -f net10.0
 dotnet run -f net10.0
 
 # Run on Windows
-dotnet run -f net8.0-windows10.0.19041.0
+dotnet run -f net10.0
 ```
 
 ## Configuration Storage
