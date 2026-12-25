@@ -432,7 +432,7 @@ def parse_params(data, offset):
         if ptype == 2:
             length2 = struct.unpack_from('<i', data, offset)[0]; offset += 4
             name = data[offset:offset+length2]; offset += length2
-            params.append(('var', name, val))
+            params.append(('var', val, name))
         else:
             params.append(('const', val, None))
     return params, offset
