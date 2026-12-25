@@ -259,7 +259,6 @@ Pascal TWX defaults `DecimalPrecision = 0`, meaning **all numeric output is roun
 C# implementation:
 - `CmdParam._sigDigits` — byte field tracking display precision for that parameter
 - `Script.DecimalPrecision` — int property set by `SETPRECISION`; default 0
-- `CmdParam.Value` getter: when `_sigDigits == 0` and the value has a fractional part, formats as `Math.Round(_decValue, MidpointRounding.AwayFromZero).ToString()` — **not** the raw double
 - All arithmetic commands (`CmdAdd`, `CmdSubtract`, `CmdMultiply`, `CmdDivide`, `CmdModulus`) set `SigDigits = (byte)script.DecimalPrecision` on the result so `SETPRECISION` actually affects output
 - `_decValue` always retains full IEEE-754 precision; rounding only affects the string representation retrieved via `Value`
 
