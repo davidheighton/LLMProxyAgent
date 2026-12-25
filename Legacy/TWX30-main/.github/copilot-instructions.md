@@ -121,7 +121,6 @@ Key classes:
 Variables saved with `SAVEGLOBAL` / `LOADGLOBAL` persist across runs in the same proxy session.
 
 
-Both methods must be kept in sync with any refactoring of `_scriptVars`.
 
 ### AutoRecorder (`Core/AutoRecorder.cs`)
 
