@@ -323,11 +323,7 @@ Source/build-mtc.sh     # produces local bin/osx-arm64/MTC
 Source/build-twxp.sh    # produces local bin/osx-arm64/twxp
 ```
 
-`bin/` is generated output and must not be committed to GitHub. Publish release binaries through
-`Source/publish-sourceforge-bundles.sh --rebuild`, which packages MTC, TWXP, TWXC, and TWXD and uploads
-the platform packages to SourceForge (`twx30-osx-*.pkg`, `twx30-win-x64.zip`, and Linux `.deb`/`.rpm`
-all-in-one plus split component packages). macOS installers provide UI choices; Linux choices are split
-packages because APT/RPM installs are not interactive.
+`bin/` is generated output and must not be committed to GitHub. Publish releases with `SOURCEFORGE_API_KEY=<key> Source/publish-sourceforge-bundles.sh --rebuild`, which packages MTC, TWXP, TWXC, and TWXD and uploads macOS `.pkg`, externally built Windows `.msi`, and all-in-one Linux `.deb`/`.rpm` packages. macOS installers provide UI choices.
 
 Verify after install: `twxc ~/twx/scripts/somescript.ts` and check `.cts` output size.
 
