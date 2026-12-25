@@ -260,7 +260,6 @@ C# implementation:
 - `CmdParam._sigDigits` — byte field tracking display precision for that parameter
 - `Script.DecimalPrecision` — int property set by `SETPRECISION`; default 0
 - All arithmetic commands (`CmdAdd`, `CmdSubtract`, `CmdMultiply`, `CmdDivide`, `CmdModulus`) set `SigDigits = (byte)script.DecimalPrecision` on the result so `SETPRECISION` actually affects output
-- `_decValue` always retains full IEEE-754 precision; rounding only affects the string representation retrieved via `Value`
 
 ---
 
