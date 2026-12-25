@@ -1073,42 +1073,43 @@ public sealed partial class AutonomousTestWorker
     private bool _planetLocateTried;
     private int _planetLocateFailures;
 
-    /// <summary>The sector on the corporate planet list's line for the planet (any number on it that is neither the planet's number nor part of its name).</summary>
+    /// <summary>Resolve a numbered corporate planet without treating production figures or duplicate names as sectors.</summary>
     public static int? ParsePlanetSector(IEnumerable<string> lines, string planet, int planetNumber)
     {
-        string[] all = lines.ToArray();
-        // The corporate list opens each planet with "sector  #number  name": the number is exact.
-        foreach (string line in all)
+        if (planetNumber <= 0 || string.IsNullOrWhiteSpace(planet))
+            return null;
+        int? numbered = null;
+        int? legacy = null;
+        bool numberedList = false;
+        bool conflictingLegacy = false;
+        string legacyPattern = $@"^\s*{planetNumber}\s+{System.Text.RegularExpressions.Regex.Escape(planet.Trim())}\s+(\d{{1,5}}|\d{{1,2}},\d{{3}})(?=\s|$)";
+        foreach (string line in lines)
         {
-            System.Text.RegularExpressions.Match row = System.Text.RegularExpressions.Regex.Match(line, $@"^\s*(\d{{1,5}})\s+#{planetNumber}(?!\d)");
+            // TWGS includes a T flag on some rows: "29497 T #80 Farm 1".
+            var row = System.Text.RegularExpressions.Regex.Match(line, @"^\s*(\d{1,5})\s+(?:T\s+)?#(\d+)(?=\s|$)");
             if (row.Success)
             {
-                return int.Parse(row.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
-            }
-        }
-        foreach (string line in all)
-        {
-            int at = line.IndexOf(planet, StringComparison.OrdinalIgnoreCase);
-            // "Farm 2" is not "Farm 20520-1" (01 was sent to 20520 and never found its planet, 2026-12-12 09:00).
-            while (at >= 0 && at + planet.Length < line.Length && (char.IsLetterOrDigit(line[at + planet.Length]) || line[at + planet.Length] == '-'))
-            {
-                at = line.IndexOf(planet, at + 1, StringComparison.OrdinalIgnoreCase);
-            }
-            if (at < 0)
-            {
+                numberedList = true;
+                if (int.TryParse(row.Groups[2].Value, out int id) && id == planetNumber &&
+                    int.TryParse(row.Groups[1].Value, out int sector) && sector > 0)
+                {
+                    if (numbered.HasValue && numbered != sector)
+                        return null;
+                    numbered = sector;
+                }
                 continue;
             }
-            string rest = line.Remove(at, planet.Length);
-            foreach (System.Text.RegularExpressions.Match number in System.Text.RegularExpressions.Regex.Matches(rest, @"(?<![\d,])\d{1,5}(?![\d,])"))
+            if (numberedList)
+                continue;
+            var oldRow = System.Text.RegularExpressions.Regex.Match(line, legacyPattern,
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            if (oldRow.Success && int.TryParse(oldRow.Groups[1].Value.Replace(",", ""), out int oldSector) && oldSector > 0)
             {
-                int value = int.Parse(number.Value, System.Globalization.CultureInfo.InvariantCulture);
-                if (value != planetNumber && value is > 10 and <= 30000)
-                {
-                    return value;
-                }
+                conflictingLegacy |= legacy.HasValue && legacy != oldSector;
+                legacy = oldSector;
             }
         }
-        return null;
+        return numberedList ? numbered : conflictingLegacy ? null : legacy;
     }
 
     /// <summary>
@@ -1274,7 +1275,7 @@ public sealed partial class AutonomousTestWorker
         }
         try
         {
-            PlanetReport landed = await planets.LandOnPlanetAsync(currentAgentId, plan.Planet, cancellationToken).ConfigureAwait(false);
+            PlanetReport landed = await planets.LandOnListedPlanetAsync(currentAgentId, plan.Planet, plan.PlanetNumber, cancellationToken).ConfigureAwait(false);
             // A sector with one planet lands on it without asking: 01 sat on "Farm 20520-1" for an hour trying to warp it home as Farm 2 (2026-12-12).
             if (landed.PlanetNumber != plan.PlanetNumber)
             {
@@ -1473,7 +1474,7 @@ public sealed partial class AutonomousTestWorker
             return await TravelForPlanetTradeAsync(currentAgentId, sessionState, situation, sector, at, $"sector {at}",
                 "Planet trade: the ship stays with the planet to plan its next port.", cancellationToken).ConfigureAwait(false);
         }
-        if (_planetTradeChain >= PlanetTradeMaximumChain || gameWorldProvider is null)
+        if (_callHomeSince != DateTimeOffset.MinValue || _planetTradeChain >= PlanetTradeMaximumChain || gameWorldProvider is null)
         {
             _planetTradeStage = PlanetTradeStage.PlanetHome;
             return AutonomousTestActionResult.StatusRefreshPending;

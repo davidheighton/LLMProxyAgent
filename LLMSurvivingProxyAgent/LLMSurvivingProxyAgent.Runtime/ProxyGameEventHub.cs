@@ -35,13 +35,23 @@ public sealed class ProxyGameEventHub
     public int QueueDepth => Volatile.Read(ref _queuedEventCount);
     public long DroppedEventCount => Interlocked.Read(ref _droppedEventCount);
 
-    public bool TryPublish(ProxySessionEvent sessionEvent)
+    public bool TryPublish(ProxySessionEvent sessionEvent) => Publish(sessionEvent, queueForWorker: true);
+
+    // The embedded worker reads these observations from the event log and
+    // discards their channel copies. Keep them off the bounded prompt queue.
+    public bool TryPublishEmbedded(ProxySessionEvent sessionEvent)
+    {
+        ArgumentNullException.ThrowIfNull(sessionEvent);
+        return Publish(sessionEvent, sessionEvent.Event.Kind is not ("CurrentSectorChanged" or "SynchronizedShipStatus"));
+    }
+
+    private bool Publish(ProxySessionEvent sessionEvent, bool queueForWorker)
     {
         ArgumentNullException.ThrowIfNull(sessionEvent);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionEvent.AgentId);
 
-        var agentQueue = _agentEvents.GetOrAdd(sessionEvent.AgentId, static _ => new AgentEventQueue());
-        var agentAccepted = agentQueue.TryPublish(sessionEvent);
+        bool agentAccepted = !queueForWorker ||
+            _agentEvents.GetOrAdd(sessionEvent.AgentId, static _ => new AgentEventQueue()).TryPublish(sessionEvent);
         Interlocked.Increment(ref _queuedEventCount);
         var observerAccepted = _events.Writer.TryWrite(sessionEvent);
         if (observerAccepted)

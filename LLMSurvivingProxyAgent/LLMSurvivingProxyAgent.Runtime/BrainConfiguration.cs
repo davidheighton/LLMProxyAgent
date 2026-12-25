@@ -21,7 +21,12 @@ namespace LLMSurvivingProxyAgent.Runtime;
 /// <c>Reasoning:Backend</c> sets the default backend for every brain.
 /// </summary>
 /// <summary>The resolved model server for each brain in this host.</summary>
-public sealed record BrainModels(ModelConfiguration Pilot, ModelConfiguration Strategic, ModelConfiguration Reactive);
+public sealed record BrainModels(ModelConfiguration Pilot, ModelConfiguration Strategic, ModelConfiguration Reactive)
+{
+    public string PilotFor(AgentContainer agent) =>
+        agent.Configuration.TryGetValue("Brains:Pilot:Model", out var model) && !string.IsNullOrWhiteSpace(model)
+            ? model.Trim() : Pilot.Model;
+}
 
 public static class BrainConfiguration
 {

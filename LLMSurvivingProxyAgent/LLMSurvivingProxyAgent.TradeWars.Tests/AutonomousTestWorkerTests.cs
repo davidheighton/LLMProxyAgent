@@ -2014,9 +2014,12 @@ public sealed class AutonomousTestWorkerTests
         }
     }
 
-    [Fact]
-    public async Task SendsMovementOnlyToAStillAdjacentSectorFromAHealthySnapshot()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SendsMovementOnlyToAStillAdjacentSectorFromAHealthySnapshot(bool approved)
     {
+        var journal = new RecordingTacticalJournal();
         var eventHub = new ProxyGameEventHub();
         var situation = CreateMovementEligibleSituation();
         var situationProvider = new RecordingSituationProvider(situation);
@@ -2046,7 +2049,8 @@ public sealed class AutonomousTestWorkerTests
             allowGameActions: true,
             maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
             actionObjectiveProvider: objectiveProvider,
-            moveApprovalGate: moveApprovalGate);
+            moveApprovalGate: moveApprovalGate,
+            tacticalJournal: approved ? null : journal);
 
         await worker.StartAsync(CancellationToken.None);
         try
@@ -2067,7 +2071,17 @@ public sealed class AutonomousTestWorkerTests
             Assert.Equal(1, approvalRequest.TurnCost);
             Assert.Empty(commandSender.Commands);
 
-            moveApprovalGate.Resolve(approved: true);
+            moveApprovalGate.Resolve(approved);
+            if (!approved)
+            {
+                await journal.Finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var denied = Assert.IsType<MovementEvidence>(Assert.Single(journal.Events, e => e.Terminal).Evidence);
+                Assert.Equal("OperatorDenied", denied.Reason);
+                Assert.Equal(approvalRequest.ApprovalId, denied.ApprovalId);
+                Assert.Null(denied.SubmittedTarget);
+                Assert.Empty(commandSender.Commands);
+                return;
+            }
             await WaitForCommandCountAsync(commandSender, 1);
 
             Assert.Equal(
@@ -3674,7 +3688,7 @@ public sealed class AutonomousTestWorkerTests
             situationProvider,
             actionProvider,
             new RecordingCommandSender(),
-            new RecordingMoveTargetProvider([172]),
+            new RecordingMoveTargetProvider([172, 173]),
             allowGameActions: true,
             maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
             actionObjectiveProvider: new RecordingActionObjectiveProvider(
@@ -3699,7 +3713,7 @@ public sealed class AutonomousTestWorkerTests
             await WaitForActionCallCountAsync(actionProvider, 1);
 
             Assert.True(actionProvider.ActionContext!.ExplorationRequired);
-            Assert.Equal([172], actionProvider.ActionContext.AvailableAdjacentSectors);
+            Assert.Equal([172, 173], actionProvider.ActionContext.AvailableAdjacentSectors);
             Assert.StartsWith(
                 "Explore an adjacent sector",
                 actionProvider.ActionContext.ActiveObjective?.Goal,
@@ -4150,8 +4164,10 @@ public sealed class AutonomousTestWorkerTests
         }
     }
 
-    [Fact]
-    public async Task ExploresFromStarDockWhenNoScannerFundingTradeExists()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExploresFromStarDockWhenNoScannerFundingTradeExists(bool singleExit)
     {
         DateTimeOffset observedAt = DateTimeOffset.UtcNow;
         var situationProvider = new RecordingSituationProvider(
@@ -4187,7 +4203,7 @@ public sealed class AutonomousTestWorkerTests
             actionProvider,
             commandSender,
             new RecordingMoveTargetProvider(
-                [172, 750],
+                singleExit ? [172] : [172, 750],
                 [
                     new AdjacentSectorKnowledge(172, ExplorationStatus.Explored, false, false),
                     new AdjacentSectorKnowledge(750, ExplorationStatus.Explored, false, false)
@@ -4217,10 +4233,13 @@ public sealed class AutonomousTestWorkerTests
             }
 
             AutonomousTestWorkerStatus status = statusStore.GetStatus("meridian");
-            Assert.Equal(1, actionProvider.CallCount);
-            Assert.True(actionProvider.ActionContext!.ExplorationRequired);
-            Assert.Equal([172, 750], actionProvider.ActionContext.AvailableAdjacentSectors);
-            Assert.StartsWith("Explore an adjacent sector", actionProvider.ActionContext.ActiveObjective?.Goal, StringComparison.Ordinal);
+            Assert.Equal(singleExit ? 0 : 1, actionProvider.CallCount);
+            if (!singleExit)
+            {
+                Assert.True(actionProvider.ActionContext!.ExplorationRequired);
+                Assert.Equal([172, 750], actionProvider.ActionContext.AvailableAdjacentSectors);
+                Assert.StartsWith("Explore an adjacent sector", actionProvider.ActionContext.ActiveObjective?.Goal, StringComparison.Ordinal);
+            }
             Assert.Equal("MoveToSector 172", status.LastAction);
             Assert.Equal(new GameCommandRequest(GameCommand.MoveToSector, 172), commandSender.Commands.Single());
         }
@@ -4529,8 +4548,10 @@ public sealed class AutonomousTestWorkerTests
         }
     }
 
-    [Fact]
-    public async Task WaitsForMovementToSettleWhenFreshSnapshotStillShowsOrigin()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WaitsForMovementToSettleWhenFreshSnapshotStillShowsOrigin(bool observe)
     {
         static GameSituationReport CreateSituation(int sector, DateTimeOffset observedAt) =>
             CreateMovementEligibleSituation() with
@@ -4541,6 +4562,7 @@ public sealed class AutonomousTestWorkerTests
             };
 
         var eventHub = new ProxyGameEventHub();
+        var journal = new RecordingTacticalJournal();
         var situationProvider = new MutableSituationProvider(
             CreateSituation(1, DateTimeOffset.UtcNow));
         var actionProvider = new SequenceActionProvider(
@@ -4569,7 +4591,8 @@ public sealed class AutonomousTestWorkerTests
                     "Reach StarDock via verified adjacent sectors.",
                     "Move one hop at a time.")),
             moveApprovalGate: new ImmediateMoveApprovalGate(),
-            statusStore: statusStore);
+            statusStore: statusStore,
+            tacticalJournal: observe ? journal : null);
 
         await worker.StartAsync(CancellationToken.None);
         try
@@ -4595,6 +4618,7 @@ public sealed class AutonomousTestWorkerTests
             await WaitForActivityAsync(
                 statusStore,
                 "Waiting for movement from sector 1 to sector 3 to settle");
+            Assert.DoesNotContain(journal.Events, item => item.Terminal);
 
             situationProvider.Enqueue(CreateSituation(3, DateTimeOffset.UtcNow));
             eventHub.TryPublish(new ProxySessionEvent(
@@ -4610,6 +4634,10 @@ public sealed class AutonomousTestWorkerTests
                 commandSender.Commands);
             Assert.True(actionProvider.ActionContexts[1].GameActionsEnabled);
             Assert.Equal([4], actionProvider.ActionContexts[1].AvailableAdjacentSectors);
+            if (observe)
+                Assert.Equal("Confirmed", Assert.Single(journal.Events, item => item.Terminal).Phase);
+            else
+                Assert.Empty(journal.Events);
         }
         finally
         {
@@ -5765,7 +5793,7 @@ public sealed class AutonomousTestWorkerTests
             new RecordingSituationProvider(starDockSituation),
             actionProvider,
             commandSender,
-            moveTargetProvider: new RecordingMoveTargetProvider([550]),
+            moveTargetProvider: new RecordingMoveTargetProvider([550, 552]),
             allowGameActions: true,
             maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
             statusStore: statusStore,
@@ -6430,7 +6458,7 @@ public sealed class AutonomousTestWorkerTests
             new RecordingSituationProvider(starDockSituation),
             actionProvider,
             commandSender,
-            moveTargetProvider: new RecordingMoveTargetProvider([550]),
+            moveTargetProvider: new RecordingMoveTargetProvider([550, 552]),
             allowGameActions: true,
             maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
             statusStore: statusStore,
@@ -6920,9 +6948,12 @@ public sealed class AutonomousTestWorkerTests
         }
     }
 
-    [Fact]
-    public async Task SellsCarriedCargoAtStarDockWithoutWaitingForStalePortCim()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SellsCarriedCargoAtStarDockWithoutWaitingForStalePortCim(bool observe)
     {
+        var journal = new RecordingTacticalJournal();
         var eventHub = new ProxyGameEventHub();
         DateTimeOffset observedAt = DateTimeOffset.UtcNow;
         var startingSituation = CreateMovementEligibleSituation() with
@@ -6957,7 +6988,8 @@ public sealed class AutonomousTestWorkerTests
             gameWorldProvider: new FixedGameWorldProvider(551, currentRefurbPortClass: 9),
             gameScriptRunner: scriptRunner,
             portTradeOpportunityProvider: new MutablePortCimOpportunityProvider(isFresh: false),
-            statusStore: statusStore);
+            statusStore: statusStore,
+            tacticalJournal: observe ? journal : null);
 
         await worker.StartAsync(CancellationToken.None);
         try
@@ -6993,6 +7025,15 @@ public sealed class AutonomousTestWorkerTests
                     $"Expected StarDock cargo sale, but worker activity was '{status.Activity}' " +
                     $"with last action '{status.LastAction}' and reason '{status.LastRationale}'.");
             }
+
+            if (observe)
+            {
+                Assert.Single(journal.Events.Select(e => e.OperationId).Distinct());
+                Assert.DoesNotContain(journal.Events, e => e.Phase == "Multiple");
+                Assert.Contains(journal.Events, e => e.Phase == "SaleAttempted");
+            }
+            else
+                Assert.Empty(journal.Events);
 
             Assert.Equal(
                 new GameCommandRequest(
@@ -7103,7 +7144,8 @@ public sealed class AutonomousTestWorkerTests
         IAutonomousFedSpaceFastStartProvider? fedSpaceFastStartProvider = null,
         IAgentTeamStore? teamStore = null,
         string? teamId = null,
-        string sessionName = "") =>
+        string sessionName = "",
+        ITacticalJournal? tacticalJournal = null) =>
         new(
             "meridian",
             modelName,
@@ -7128,7 +7170,8 @@ public sealed class AutonomousTestWorkerTests
             fedSpaceFastStartProvider: fedSpaceFastStartProvider,
             teamStore: teamStore,
             teamId: teamId,
-            sessionName: sessionName);
+            sessionName: sessionName,
+            tacticalJournal: tacticalJournal);
 
     private sealed class RecordingAgentTeamStore(IReadOnlyList<AgentTeamStatus> members)
         : IAgentTeamStore
@@ -7779,6 +7822,15 @@ public sealed class AutonomousTestWorkerTests
             GameCommandRequest request,
             CancellationToken cancellationToken = default)
         {
+            if (request.ObserveMovement is { } observe)
+            {
+                observe(MovementPhase.MoveKeyAttempted);
+                observe(MovementPhase.MoveKeyAccepted);
+                observe(MovementPhase.SectorPromptObserved);
+                observe(MovementPhase.TargetAttempted);
+                observe(MovementPhase.TargetAccepted);
+                request = request with { ObserveMovement = null };
+            }
             Commands.Enqueue(request);
             Sent.TrySetResult();
             if (request.Command == GameCommand.RequestShipInformation)

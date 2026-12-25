@@ -257,8 +257,8 @@ function Get-HarnessProcesses([string] $Batch) {
 # Brains
 # ---------------------------------------------------------------------------------------------------------------------
 
-function Test-Url([string] $Url) {
-    try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 $Url).StatusCode -eq 200 } catch { $false }
+function Test-Url([string] $Url, [int] $TimeoutSeconds = 3) {
+    try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec $TimeoutSeconds $Url).StatusCode -eq 200 } catch { $false }
 }
 
 function Confirm-Brains($CorpConfig, [switch] $CheckOnly) {
@@ -266,20 +266,21 @@ function Confirm-Brains($CorpConfig, [switch] $CheckOnly) {
     if ($CorpConfig.Brains -eq "ollama") {
         $ollama = Get-Property (Get-Property $CorpConfig.File "brains" $null) "ollama" $null
         $endpoint = (Get-Property $ollama "endpoint" "http://127.0.0.1:11434").TrimEnd("/")
-        if (-not (Test-Url "$endpoint/api/tags")) {
+        # Loaded multi-corp hosts can take over three seconds to list tags even while inference succeeds.
+        if (-not (Test-Url "$endpoint/api/tags" 10)) {
             if ($CheckOnly) { Write-Fail "Ollama is not answering at $endpoint."; return $false }
             $exe = Expand (Get-Property $ollama "executable" "ollama")
             Invoke-Change "start '$exe serve'" { Start-Process -FilePath $exe -ArgumentList "serve" -WindowStyle Hidden | Out-Null }
             if (-not $DryRun) {
                 $deadline = (Get-Date).AddSeconds(60)
-                while (-not (Test-Url "$endpoint/api/tags")) {
+                while (-not (Test-Url "$endpoint/api/tags" 10)) {
                     if ((Get-Date) -gt $deadline) { Write-Fail "Ollama did not start at $endpoint."; return $false }
                     Start-Sleep -Seconds 2
                 }
             }
         }
         Write-Ok "Ollama is answering at $endpoint."
-        if (-not $DryRun -or (Test-Url "$endpoint/api/tags")) {
+        if (-not $DryRun -or (Test-Url "$endpoint/api/tags" 10)) {
             $have = @((Invoke-RestMethod "$endpoint/api/tags").models | ForEach-Object { $_.name })
             $missing = @($CorpConfig.OllamaModels | Where-Object { $have -notcontains $_ -and $have -notcontains "$($_):latest" })
             if ($missing.Count -gt 0) { Write-Fail "Ollama models missing: $($missing -join ', '). Pull them: ollama pull <model>"; return $false }
@@ -646,6 +647,25 @@ function Stop-Corp($CorpConfig) {
                 Write-Note "Waiting $seconds s so any jump in progress lands before MTC closes (-HoldSeconds to change, -NoHold to skip)."
                 for ($left = $seconds; $left -gt 0; $left -= 5) { Write-Progress -Activity "Maintenance hold" -Status "$left s" -PercentComplete (100 * ($seconds - $left) / $seconds); Start-Sleep -Seconds ([Math]::Min(5, $left)) }
                 Write-Progress -Activity "Maintenance hold" -Completed
+            }
+        }
+        # Docked members have no top-level window. Closing their console first
+        # lets CorpConsoleHost restore those windows for CloseMainWindow().
+        if (@($selected).Count -eq @($all).Count) {
+            $teamFolder = $CorpConfig.TeamId -replace '[^A-Za-z0-9_-]', '_'
+            $readyFile = Join-Path $DataDir "console\$teamFolder\ready.json"
+            if (Test-Path -LiteralPath $readyFile) {
+                $consoleId = [int](Get-Content -LiteralPath $readyFile -Raw | ConvertFrom-Json).processId
+                $console = Get-CimInstance Win32_Process -Filter "Name='MTC.exe' AND ProcessId=$consoleId"
+                if ($console -and $console.CommandLine -match '(?:^|\s)--corp-console(?:\s|$)' -and
+                    $console.ExecutablePath -and $processes.Path -contains $console.ExecutablePath) {
+                    Invoke-Change "undock $($CorpConfig.Name) members by closing console pid $consoleId" {
+                        $hostProcess = Get-Process -Id $consoleId -ErrorAction SilentlyContinue
+                        if ($hostProcess -and (!$hostProcess.CloseMainWindow() -or !$hostProcess.WaitForExit(15000))) {
+                            Write-Warn "Console did not close normally; continuing with member shutdown."
+                        }
+                    } | Out-Null
+                }
             }
         }
         Write-Step "Closing MTC"

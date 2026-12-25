@@ -174,6 +174,9 @@ public sealed class StrategicReviewTests
         Assert.Contains("unreviewed discovery metadata", handler.RequestBody, StringComparison.Ordinal);
 
         using var request = JsonDocument.Parse(handler.RequestBody);
+        Assert.False(request.RootElement.GetProperty("think").GetBoolean());
+        Assert.Equal(2048, request.RootElement.GetProperty("options").GetProperty("num_predict").GetInt32());
+        Assert.Contains("An active objective exists.", request.RootElement.GetProperty("messages")[0].GetProperty("content").GetString());
         var format = request.RootElement.GetProperty("format");
         Assert.Equal("object", format.GetProperty("type").GetString());
         Assert.False(format.GetProperty("additionalProperties").GetBoolean());
@@ -259,6 +262,43 @@ public sealed class StrategicReviewTests
 
         var invalidInteraction = Assert.Single(invalidHistory.GetRecent("meridian"));
         Assert.True(invalidInteraction.Succeeded);
+    }
+
+    [Fact]
+    public async Task RepeatedFlatReviewsPromptReassessmentWithoutChangingSavedHistory()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var snapshot = new GameSnapshot(12, 500, 50, null, now);
+        var assessment = CreateAssessment(ObjectiveDecision.Continue) with { Progress = ProgressAssessment.Flat };
+        var prior = Enumerable.Range(1, 4).Select(i =>
+            CreateReviewRecord(snapshot, "existing", now.AddMinutes(-i), assessment, stalled: true)).ToArray();
+        var context = prior[0].Context with
+        {
+            ReviewHistory = ReviewHistoryAnalyzer.Analyze(prior, [], now),
+            Knowledge =
+            [
+                new ReviewKnowledgeItem("source-1", "guide", "Guide", "Summary", "Fact", 1m, "ExplicitText", []),
+                new ReviewKnowledgeItem("playbook:hint", "playbook", "Hint", "Summary", "CoachTip", 1m, "Coach", [])
+            ]
+        };
+        var handler = new RecordingHttpHandler(JsonSerializer.Serialize(new
+        {
+            message = new { content = JsonSerializer.Serialize(assessment, JsonSerializerOptions.Web) }
+        }));
+        using var client = new HttpClient(handler);
+        await new OllamaReasoningProvider(client).AssessAsync(prior[0].Model, context);
+        using var request = JsonDocument.Parse(handler.RequestBody);
+        var messages = request.RootElement.GetProperty("messages");
+        Assert.Contains("last three reviews", messages[0].GetProperty("content").GetString());
+        using var user = JsonDocument.Parse(messages[1].GetProperty("content").GetString()!);
+        var history = user.RootElement.GetProperty("reviewHistory");
+        Assert.Equal(4, history.GetProperty("reviewsAnalyzed").GetInt32());
+        Assert.Equal(1, history.GetProperty("recentReviews").GetArrayLength());
+        Assert.Equal(4, context.ReviewHistory.RecentReviews.Count);
+        var support = request.RootElement.GetProperty("format").GetProperty("properties")
+            .GetProperty("newObjective").GetProperty("anyOf")[0].GetProperty("properties")
+            .GetProperty("supportingKnowledgeNodeIds").GetProperty("items").GetProperty("enum");
+        Assert.Equal("source-1", Assert.Single(support.EnumerateArray()).GetString());
     }
 
     [Fact]
@@ -483,6 +523,15 @@ public sealed class StrategicReviewTests
                 communicationDecision,
                 receivedAt));
 
+            var recorder = new AgentExperienceKnowledgeRecorder(knowledgeStore);
+            var start = receivedAt.AddMinutes(-5);
+            var first = new GameSnapshot(11, 49_000, 102, null, start);
+            var middle = new GameSnapshot(12, 49_500, 101, null, start.AddSeconds(10));
+            await recorder.RecordTurnObservationAsync("meridian", "older", 1,
+                first with { CurrentSector = 99, ObservedAt = start.AddMinutes(-1) }, first);
+            await recorder.RecordTurnObservationAsync("meridian", "current", 1, first, middle);
+            await recorder.RecordTurnObservationAsync("meridian", "current", 2, middle,
+                new GameSnapshot(12, 50_000, 100, null, start.AddSeconds(20)));
             var record = await service.ReviewAsync(
                 "meridian",
                 new GameSnapshot(12, 50_000, 100, null, DateTimeOffset.UtcNow));
@@ -493,7 +542,7 @@ public sealed class StrategicReviewTests
             Assert.Equal("Ollama", record.Model.Provider);
             Assert.Equal("qwen3:4b", record.Model.Model);
             Assert.Equal(proposal.ProposalId, Assert.Single(record.Context.PendingObjectives).ProposalId);
-            Assert.Equal(8, record.Context.Knowledge.Count);
+            Assert.Equal(11, record.Context.Knowledge.Count);
             Assert.Contains(record.Context.Knowledge, item => item.Layer == nameof(KnowledgeLayer.Facts));
             Assert.Contains(record.Context.Knowledge, item => item.Layer == nameof(KnowledgeLayer.Procedural));
             Assert.Contains(record.Context.Knowledge, item => item.Layer == nameof(KnowledgeLayer.Tactical));
@@ -503,7 +552,7 @@ public sealed class StrategicReviewTests
             Assert.Contains(record.Context.Knowledge, item => item.Layer == nameof(KnowledgeLayer.Structural));
             var experienceContext = Assert.Single(
                 record.Context.Knowledge,
-                item => item.Layer == nameof(KnowledgeLayer.Experience));
+                item => item.Layer == nameof(KnowledgeLayer.Experience) && item.NodeId.StartsWith("review-layer-node-"));
             Assert.Contains(
                 experienceContext.Evidence,
                 evidence => evidence.Contains("synchronizedCredits=50000", StringComparison.Ordinal));
@@ -520,6 +569,10 @@ public sealed class StrategicReviewTests
                 item => item.Name == ReactiveMode.Deliberative.ToString()).Count);
             var persistedReview = Assert.Single(await reviewStore.GetRecentAsync("meridian"));
             Assert.Equal(record.ReviewId, persistedReview.ReviewId);
+            var memory = Assert.IsType<ExperienceWindow>(persistedReview.Context.RecentExperience);
+            Assert.Equal(3, memory.SnapshotCount);
+            Assert.Equal(2, memory.DistinctSectors);
+            Assert.Equal(1_000L, memory.NetChange?.CreditsChange);
             Assert.Equal(
                 record.Context.Knowledge.Select(item => item.Layer),
                 persistedReview.Context.Knowledge.Select(item => item.Layer));

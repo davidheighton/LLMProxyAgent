@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using LLMSurvivingProxyAgent.Core;
 
 namespace LLMSurvivingProxyAgent.Models;
 
@@ -17,6 +18,8 @@ public static class OllamaContextWindow
     public static int For(string model)
     {
         string name = model.ToLowerInvariant();
+        if (name == LlmBackends.StrategicModel)
+            return LargeModelTokens;
         return name.Contains(":0.6b") || name.Contains(":1.7b") || name.Contains(":4b") || name.Contains(":1b") ||
                name.Contains(":3b")
             ? SmallModelTokens

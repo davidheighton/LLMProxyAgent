@@ -233,6 +233,20 @@ public sealed class LlmBackendTests
     }
 
     [Fact]
+    public void QwenRoleDefaultsRespectExplicitSettingsAndOtherBackends()
+    {
+        var configured = new ModelConfiguration("Ollama", "qwen3:4b", new Uri("http://localhost:11434/"))
+        {
+            MaxTokens = 6000, Temperature = 0.5, Think = true
+        };
+        Assert.Equal(configured, LlmBackends.ForStrategicReview(configured));
+        var pilot = configured with { Model = "qwen3:0.6b", Think = false };
+        Assert.Equal(pilot, LlmBackends.ForPilot(pilot));
+        var otherBackend = LlamaCpp("qwen3:4b");
+        Assert.Equal(otherBackend, LlmBackends.ForStrategicReview(otherBackend));
+    }
+
+    [Fact]
     public void BenchRejectsRemoteEndpoints()
     {
         Assert.Throws<ArgumentException>(() => BenchModelSpec.Parse("llamacpp:x@http://example.com:8081/", "Pilot"));
@@ -251,6 +265,20 @@ public sealed class LlmBackendTests
         string deliberated = OpenAiResponse("thinking prose", null) + "\n" + OpenAiResponse("""{"objectiveDecision":"hold"}""", null);
         Assert.Equal("hold", ModelBench.ExtractDecision(ModelBench.ExtractContent(deliberated), "objectiveDecision"));
         Assert.Null(ModelBench.ExtractDecision("not json", "action"));
+    }
+
+    [Fact]
+    public async Task BenchSeparatesDecodeTimeFromRequestTimeAndExcludesWarmup()
+    {
+        const string response = """{"message":{"content":"{\"action\":\"none\"}"},"eval_count":30,"eval_duration":500000000,"load_duration":900000000}""";
+        const string missing = """{"message":{"content":"{\"action\":\"none\"}"},"eval_count":99}""";
+        var handler = new QueueHandler(response, response, missing);
+        using var http = new HttpClient(handler);
+        var result = await new ModelBench(new LlmChatClient(http)).RunAsync(
+            BenchModelSpec.Parse("qwen3:0.6b", BrainConfiguration.Pilot), BenchProfile.Pilot,
+            [new("1", "pilot", [new("user", "status")], "none"), new("2", "pilot", [new("user", "status")], "none")]);
+        Assert.Equal(1, result.TimedDecodes);
+        Assert.Equal(60d, result.DecodeTokensPerSecond);
     }
 
     [Fact]

@@ -63,11 +63,13 @@ The dashboard's Meridian · Agent Session navigation has a dedicated Live
 monitor page with Overview, Pilot model, Background work, LLM history, and
 Checks & timers tabs; it refreshes every two seconds. Pilot model telemetry
 covers Pilot provider requests only; Reflex and Strategic Review interactions
-are shown in their separate LLM history pages. LLM history has separate Pilot,
-Strategic Review, and Reflex review pages, each showing the
-captured system/user prompt, raw Ollama response, request status, and any
-applied strategic outcome. History is bounded in memory and clears when the
-client restarts. The Background work panel includes game-event queue depth and dropped
+are shown in their separate LLM history pages. Pilot, Strategic Review,
+Corp Strategist and Reflex tabs show the recorded prompt, reply and status.
+Harness outcomes distinguish accepted choices from policy overrides and fallbacks.
+When available, movement receipts show the attempted target, observed sector,
+and confirmation or failure. Selection alone is not proof of execution.
+The history cache is bounded; SQLite retains recorded interactions across restarts.
+The Background work panel includes game-event queue depth and dropped
 event counts. Runtime remains the place for session controls and
 integrated-service diagnostics. The desktop Game Agent
 window also has a live Monitor tab alongside its context view. It reports the

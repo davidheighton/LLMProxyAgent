@@ -128,6 +128,8 @@ public sealed record BenchResult(
 {
     public double ValidRate => Cases == 0 ? 0 : (double)Valid / Cases;
     public double? AgreementRate => Comparable == 0 ? null : (double)Agreed / Comparable;
+    public double? DecodeTokensPerSecond { get; init; }
+    public int TimedDecodes { get; init; }
 }
 
 /// <summary>
@@ -269,6 +271,9 @@ public sealed class ModelBench(LlmChatClient client)
         var tokens = new List<int>();
         var errors = new List<string>();
         double generationSeconds = 0;
+        double decodeSeconds = 0;
+        long decodedTokens = 0;
+        int timedDecodes = 0;
         int valid = 0;
         int comparable = 0;
         int agreed = 0;
@@ -300,6 +305,12 @@ public sealed class ModelBench(LlmChatClient client)
                 {
                     tokens.Add(completion);
                     generationSeconds += result.Elapsed.TotalSeconds;
+                    if (result.DecodeNanoseconds is > 0 and var duration)
+                    {
+                        decodeSeconds += duration / 1e9;
+                        decodedTokens += completion;
+                        timedDecodes++;
+                    }
                 }
 
                 string? decision = ExtractDecision(result.Content, profile.DecisionField);
@@ -337,7 +348,11 @@ public sealed class ModelBench(LlmChatClient client)
             Percentile(latencies, 0.95),
             tokens.Count == 0 ? null : Math.Round(tokens.Average(), 1),
             generationSeconds > 0 ? Math.Round(tokens.Sum() / generationSeconds, 1) : null,
-            errors);
+            errors)
+        {
+            DecodeTokensPerSecond = decodeSeconds > 0 ? Math.Round(decodedTokens / decodeSeconds, 1) : null,
+            TimedDecodes = timedDecodes
+        };
     }
 
     public static string ToMarkdown(BenchProfile profile, IReadOnlyList<BenchCase> cases, IReadOnlyList<BenchResult> results)
@@ -353,8 +368,8 @@ public sealed class ModelBench(LlmChatClient client)
         text.AppendLine(CultureInfo.InvariantCulture,
             $"{faithful} of {cases.Count} prompts replay the exact schema used live; the rest use a generic schema, so their answers are less constrained than in play.");
         text.AppendLine();
-        text.AppendLine("| Model | Valid answers | Agreement | Median latency | p95 latency | Mean output tokens | Tokens/s |");
-        text.AppendLine("| --- | --- | --- | --- | --- | --- | --- |");
+        text.AppendLine("| Model | Recognized decisions | Agreement | Median latency | p95 latency | Mean output tokens | End-to-end tokens/s | Decode tokens/s (n) |");
+        text.AppendLine("| --- | --- | --- | --- | --- | --- | --- | --- |");
         foreach (BenchResult result in results.OrderBy(item => item.MedianMilliseconds))
         {
             string agreement = result.AgreementRate is { } rate
@@ -362,8 +377,9 @@ public sealed class ModelBench(LlmChatClient client)
                 : "—";
             string meanTokens = result.MeanCompletionTokens?.ToString("N1", CultureInfo.InvariantCulture) ?? "—";
             string tokensPerSecond = result.TokensPerSecond?.ToString("N1", CultureInfo.InvariantCulture) ?? "—";
+            string decode = result.DecodeTokensPerSecond?.ToString("N1", CultureInfo.InvariantCulture) ?? "—";
             text.AppendLine(CultureInfo.InvariantCulture,
-                $"| {result.Label} | {result.Valid}/{result.Cases} ({result.ValidRate:P0}) | {agreement} | {result.MedianMilliseconds:N0} ms | {result.P95Milliseconds:N0} ms | {meanTokens} | {tokensPerSecond} |");
+                $"| {result.Label} | {result.Valid}/{result.Cases} ({result.ValidRate:P0}) | {agreement} | {result.MedianMilliseconds:N0} ms | {result.P95Milliseconds:N0} ms | {meanTokens} | {tokensPerSecond} | {decode} ({result.TimedDecodes}) |");
         }
         foreach (BenchResult result in results.Where(item => item.Errors.Count > 0))
         {
@@ -377,15 +393,21 @@ public sealed class ModelBench(LlmChatClient client)
         return text.ToString();
     }
 
-    private static LlmChatRequest Request(BenchCase benchCase, JsonElement genericSchema, BenchProfile profile, BenchModelSpec model) =>
-        new(
+    private static LlmChatRequest Request(BenchCase benchCase, JsonElement genericSchema, BenchProfile profile, BenchModelSpec model)
+    {
+        var settings = profile == BenchProfile.Pilot
+            ? LlmBackends.ForPilot(model.Configuration)
+            : LlmBackends.ForStrategicReview(model.Configuration);
+        return new(
             $"the {profile.Brain} bench",
             benchCase.Messages,
-            benchCase.RecordedSchema is { } recorded ? JsonDocument.Parse(recorded).RootElement.Clone() : genericSchema)
+            benchCase.RecordedSchema is { } recorded ? JsonSerializer.Deserialize<JsonElement>(recorded) : genericSchema)
         {
-            Think = model.Configuration.Think,
-            MaxTokens = model.Configuration.MaxTokens ?? (profile == BenchProfile.Pilot ? 2048 : null)
+            Think = settings.Think,
+            MaxTokens = settings.MaxTokens,
+            Temperature = settings.Temperature
         };
+    }
 
     private static double Percentile(List<double> values, double percentile)
     {

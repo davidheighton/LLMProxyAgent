@@ -2,6 +2,7 @@
 @using System.ComponentModel.DataAnnotations
 @using LLMSurvivingProxyAgent.Core
 @inject IAgentStore AgentStore
+@inject LLMSurvivingProxyAgent.Runtime.BrainModels Brains
 
 <PageTitle>Agent Settings</PageTitle>
 
@@ -154,15 +155,13 @@ else
             AutoStart = AgentSessionStartupSettings.IsAutoStartEnabled(_agent),
             PreferredProvider = _agent.PreferredProvider,
             PreferredModel = _agent.PreferredModel,
-            PilotModel = _agent.Configuration.GetValueOrDefault(
-                "Brains:Pilot:Model",
-                _agent.PreferredModel),
+            PilotModel = Brains.PilotFor(_agent),
             ReactiveModel = _agent.Configuration.GetValueOrDefault(
                 "Brains:Reactive:Model",
                 "qwen3:1.7b"),
             StrategicModel = _agent.Configuration.GetValueOrDefault(
                 "Brains:Strategic:Model",
-                "qwen3:8b")
+                Brains.Strategic.Model)
         };
     }
 

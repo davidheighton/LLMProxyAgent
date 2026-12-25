@@ -28,6 +28,31 @@ public sealed class ProxyGameEventHubTests
     }
 
     [Fact]
+    public async Task EmbeddedSnapshotBurstsDoNotEvictPendingCommandsOrHideRealPromptLoss()
+    {
+        var hub = new ProxyGameEventHub();
+        var now = DateTimeOffset.UtcNow;
+        var prompt = new ProxySessionEvent("pilot", new ProxyGameEvent(now, "ServerPrompt", PromptSurface: "Command"));
+        hub.TryPublishEmbedded(prompt);
+        for (int i = 0; i < ProxyGameEventHub.Capacity; i++)
+        {
+            hub.TryPublishEmbedded(new("pilot", new ProxyGameEvent(now,
+                i % 2 == 0 ? "CurrentSectorChanged" : "SynchronizedShipStatus")));
+        }
+        Assert.Equal(0, hub.GetDroppedEventCount("pilot"));
+        Assert.Equal(1, hub.GetQueueDepth("pilot"));
+        await using var observer = hub.ReadAllAsync().GetAsyncEnumerator();
+        Assert.True(await observer.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal("CurrentSectorChanged", observer.Current.Event.Kind);
+        await using var worker = hub.ReadAllAsync("pilot").GetAsyncEnumerator();
+        Assert.True(await worker.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(prompt, worker.Current);
+        for (int i = 0; i <= ProxyGameEventHub.Capacity; i++)
+            hub.TryPublishEmbedded(prompt);
+        Assert.Equal(1, hub.GetDroppedEventCount("pilot"));
+    }
+
+    [Fact]
     public void AgentQueueEvictionsAreTrackedIndependently()
     {
         var hub = new ProxyGameEventHub();

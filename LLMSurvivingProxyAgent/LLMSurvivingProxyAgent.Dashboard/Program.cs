@@ -173,9 +173,9 @@ public static class DashboardApplication
             "LLMControlCenter:AllowLegacyStandaloneHost.");
         }
         var pilotModel = builder.Configuration["Brains:Pilot:Model"] ??
-            builder.Configuration["AutonomousTesting:Model"] ?? string.Empty;
+            builder.Configuration["AutonomousTesting:Model"] ?? LlmBackends.FastPilotModel;
         var reactiveModel = builder.Configuration["Brains:Reactive:Model"] ?? "qwen3:1.7b";
-        var strategicModel = builder.Configuration["Brains:Strategic:Model"] ?? "qwen3:8b";
+        var strategicModel = builder.Configuration["Brains:Strategic:Model"] ?? LlmBackends.StrategicModel;
         var ollamaEndpointValue = builder.Configuration["Reasoning:OllamaEndpoint"] ?? "http://localhost:11434/";
         if (!Uri.TryCreate(ollamaEndpointValue, UriKind.Absolute, out var ollamaEndpoint) ||
             (ollamaEndpoint.Scheme != Uri.UriSchemeHttp && ollamaEndpoint.Scheme != Uri.UriSchemeHttps))
@@ -339,6 +339,13 @@ public static class DashboardApplication
 
         builder.Services.AddHttpClient<IAutonomousTestActionProvider, OllamaAutonomousTestActionProvider>();
         EpisodeOptions? episodeOptions = EpisodeOptionsConfiguration.Read(builder.Configuration);
+        if (episodeOptions is not null && builder.Configuration.GetValue("Tactical:Observe", true))
+        {
+            builder.Services.AddSingleton(sp => new TacticalJournal(BuildConnectionString(trajectoryDatabasePath),
+                sp.GetRequiredService<ILogger<TacticalJournal>>(), sp.GetRequiredService<ILlmInteractionHistoryStore>()));
+            builder.Services.AddSingleton<ITacticalJournal>(sp => sp.GetRequiredService<TacticalJournal>());
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<TacticalJournal>());
+        }
         AutonomousTestWorker CreateAutonomousTestWorker(IServiceProvider serviceProvider, string modelName)
         {
             var objectiveProvider = new StrategicReviewAutonomousActionObjectiveProvider(
@@ -404,7 +411,9 @@ public static class DashboardApplication
                 playbookMemoryId: playbookMemoryId,
                 pilotModelTemplate: pilotBrain,
                 identityModelTemplate: reactiveBrain,
-                fedBanterProvider: serviceProvider.GetService<IFedBanterProvider>());
+                fedBanterProvider: serviceProvider.GetService<IFedBanterProvider>(),
+                tacticalJournal: serviceProvider.GetService<ITacticalJournal>(),
+                interactionHistory: serviceProvider.GetRequiredService<ILlmInteractionHistoryStore>());
         }
 
         if (autonomousTestingAutoStart)
@@ -592,7 +601,7 @@ public static class DashboardApplication
                         : autonomousTestAgentId,
                 Description = "Persistent TradeWars player",
                 PreferredProvider = "Ollama",
-                PreferredModel = "qwen3:4b"
+                PreferredModel = pilotBrain.Model
             };
             activeAgent.Journal.Add(new AgentJournalEntry(
                 DateTimeOffset.UtcNow,

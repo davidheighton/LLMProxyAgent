@@ -5,6 +5,7 @@ namespace MTC;
 
 internal sealed class EmbeddedMtcAgentSessionController(
     string agentId,
+    BrainModels brains,
     IAgentStore agentStore,
     IAutonomousTestWorkerController workerController,
     IAgentLearningSessionController learningController,
@@ -137,7 +138,8 @@ internal sealed class EmbeddedMtcAgentSessionController(
 
             var agent = await agentStore.GetAgentAsync(agentId, cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException($"Agent '{agentId}' is not configured.");
-            ArgumentException.ThrowIfNullOrWhiteSpace(agent.PreferredModel);
+            string pilotModel = brains.PilotFor(agent);
+            ArgumentException.ThrowIfNullOrWhiteSpace(pilotModel);
 
             if (workerController.IsRunning)
             {
@@ -148,7 +150,7 @@ internal sealed class EmbeddedMtcAgentSessionController(
             {
                 commandSender.SetCommandsApproved(true);
                 commandSender.SetLoginInputApproved(true);
-                await workerController.StartAsync(agent.PreferredModel, cancellationToken)
+                await workerController.StartAsync(pilotModel, cancellationToken)
                     .ConfigureAwait(false);
                 await commandSender.RefreshShipInformationIfAtCommandPromptAsync(
                     agentId,

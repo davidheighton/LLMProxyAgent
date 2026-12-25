@@ -1,4 +1,5 @@
 using LLMSurvivingProxyAgent.Core;
+using LLMSurvivingProxyAgent.Harness;
 using LLMSurvivingProxyAgent.Runtime;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -163,6 +164,13 @@ public sealed class LearningTrajectoryTests
         Assert.Equal(966, steps[1].Reward!.CreditsDelta);
         Assert.Equal(551, steps[1].After!.CurrentSector);
         Assert.Equal(episode.TotalReward, steps.Sum(step => step.Reward!.Total), precision: 4);
+        var replay = await EpisodeReplay.EvaluateAsync(store, episode.EpisodeId);
+        Assert.Equal(2, replay.VerifiedSteps);
+        Assert.Equal(138_420d, replay.CreditsPerHour);
+        Assert.Equal(episode.TotalReward, replay.Reward, precision: 4);
+        Assert.False(replay.ShipLost);
+        Assert.Null(replay.SecondsToScanner);
+        Assert.Equal(replay, await EpisodeReplay.EvaluateAsync(store, episode.EpisodeId));
     }
 
     [Fact]
@@ -186,6 +194,7 @@ public sealed class LearningTrajectoryTests
         Assert.False(step.Reward!.Verified);
         Assert.Equal(0, episode.VerifiedStepCount);
         Assert.Equal(0, episode.TotalReward);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => EpisodeReplay.EvaluateAsync(store, episode.EpisodeId));
     }
 
     [Fact]
