@@ -113,7 +113,7 @@ dotnet build TWXD/TWXD.csproj
 dotnet build ../../../LLMControlCenter/LLMControlCenter.csproj
 
 # Avalonia proxy UI
-dotnet build TWXP/TWXP.csproj -f net10.0-maccatalyst
+dotnet build TWXP/TWXP.csproj -f net10.0
 ```
 
 ### Publish Standalone Tool Binaries
