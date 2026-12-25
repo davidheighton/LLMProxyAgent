@@ -165,19 +165,6 @@ Key types:
 
 In-memory sector graph with persistence.
 
-```csharp
-class Sector {
-    int          Number;
-    List<int>    Warps;        // adjacent sectors
-    List<Port>   Ports;        // up to 3 ports per sector
-    List<Planet> Planets;
-    List<Fighter> Fighters;
-    List<Mine>   Mines;
-    int          NavHazPercent;
-    DateTime     Updated;
-    string       Anomaly;
-}
-```
 
 `ResetSectors()` — clears `_sectors`, `_planets`, `_maxSectorSeen`, repopulates with blank `SectorData`, and saves. Exposed on `ITWXDatabase` interface in `Core.cs`.
 
