@@ -150,8 +150,8 @@ game connection; multi-agent session aggregation is a subsequent conversion step
 also owns its TWXProxy Core project and Windows icon under `LLMControlCenter/`, so its build does not
 resolve source files from `Legacy/`.
 
-The macOS package presents installer choices for MTC, TWXP, compiler tools, and bundled Mombot scripts. Linux
-uses split `.deb`/`.rpm` packages for the same choices because APT/RPM installs are not interactive.
+The macOS package presents installer choices for MTC, TWXP, compiler tools, and bundled Mombot scripts.
+Linux `.deb`/`.rpm` packages install every component.
 Installer script payloads are sourced from the Mombot `Release/mombot` tree and install only `scripts/mombot`.
 Set `MOMBOT_RELEASE_SOURCE` if the release tree is in a different location.
 
