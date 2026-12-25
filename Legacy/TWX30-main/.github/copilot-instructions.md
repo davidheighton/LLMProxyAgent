@@ -397,7 +397,7 @@ For proxy shutdown, stop scripts before closing connections:
 
 ### Trigger Cleanup on Kill/Stop
 
-All triggers registered by a script must be cleaned up when that script stops. `KILLTRIGGER` and `KILLALLTRIGGERS` do this explicitly; `HALT`/`STOP`/proxy-shutdown must also call `KillAllTriggers()` on each script. Failure causes ghost triggers that fire on a dead script's label, throwing null-ref exceptions.
+All triggers registered by a script must be cleaned up when that script stops. `KILLTRIGGER` and `KILLALLTRIGGERS` clean up explicitly; `HALT`/`STOP` and proxy shutdown also free each stopped script's triggers through `Script.Dispose()`. Failure causes ghost triggers that fire on a dead script's label, throwing null-ref exceptions.
 
 ### Menu System Confirmation Pattern
 
