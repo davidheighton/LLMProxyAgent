@@ -79,6 +79,189 @@ public sealed class AutonomousTestWorkerTests
     }
 
     [Fact]
+    public async Task ADockedMemberAnswersASecondCallHomeAndLeavesOnResume()
+    {
+        var eventHub = new ProxyGameEventHub();
+        var bus = new BusTeamStore();
+        var statusStore = new AutonomousTestWorkerStatusStore();
+        using var worker = CreateCalledHomeWorker(eventHub, bus, statusStore, new RecordingGameScriptRunner());
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            bus.Post("operator", "callhome");
+            eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(DateTimeOffset.UtcNow, "Connected")));
+            await PumpPromptsUntilAsync(eventHub, () => bus.Count("docked") == 1, () => Activity(statusStore));
+
+            // A "shutdown" after a call home posts a second call and waits for a newer "docked" from every member.
+            bus.Post("operator", "callhome");
+            await PumpPromptsUntilAsync(eventHub, () => bus.Count("docked") == 2, () => Activity(statusStore));
+
+            bus.Post("operator", "resume");
+            await PumpPromptsUntilAsync(eventHub, () => !Activity(statusStore).StartsWith("Docked at home", StringComparison.Ordinal),
+                () => Activity(statusStore));
+            Assert.Equal(2, bus.Count("docked"));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData("Fuel")]
+    [InlineData("Out")]
+    [InlineData("Beam")]
+    public async Task ACallHomeStopsWorldTradeAndDropsAShipFetchWithNothingInTow(string yardStage)
+    {
+        var eventHub = new ProxyGameEventHub();
+        var bus = new BusTeamStore();
+        var statusStore = new AutonomousTestWorkerStatusStore();
+        var scriptRunner = new RecordingGameScriptRunner();
+        using var worker = CreateCalledHomeWorker(eventHub, bus, statusStore, scriptRunner);
+        SetPrivate(worker, "_myRole", AutonomousTestWorker.RoleEarner);
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(DateTimeOffset.UtcNow, "Connected")));
+            await PumpPromptsUntilAsync(eventHub, () => scriptRunner.StatusChecked.Task.IsCompleted, () => Activity(statusStore));
+
+            // corp-a 02, 2026-12-25: World Trade started with a fetch pending, and each waited for the other.
+            SetPrivate(worker, "_yardStage", yardStage);
+            SetPrivate(worker, "_nextCallHomePeekAt", DateTimeOffset.MinValue);
+            bus.Post("operator", "callhome");
+            await PumpPromptsUntilAsync(eventHub, () => bus.Count("docked") == 1, () => Activity(statusStore));
+
+            Assert.True(scriptRunner.Stopped.Task.IsCompleted);
+            Assert.False(await scriptRunner.IsWorldTradeModeRunningAsync("meridian"));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData("None", false)]
+    [InlineData("Fuel", true)]
+    [InlineData("Out", true)]
+    [InlineData("Beam", true)]
+    [InlineData("Home", false)] // in tow: finish it
+    public void ACallHomeDropsOnlyAShipFetchWithNothingInTow(string yardStage, bool dropped) =>
+        Assert.Equal(dropped, AutonomousTestWorker.CallHomeDropsYardFetch(yardStage));
+
+    [Fact]
+    public async Task ACallHomeIsFoundBehindMoreThanOnePageOfPosts()
+    {
+        DateTimeOffset started = DateTimeOffset.UtcNow.AddSeconds(-1);
+        var bus = new BusTeamStore();
+        for (int index = 0; index < 1_000; index++)
+        {
+            bus.Post("mate", "threat");
+        }
+        bus.Post("operator", "callhome");
+
+        (DateTimeOffset since, long readThrough) = await AutonomousTestWorker.ReadCallHomePostsAsync(
+            bus, "trade-team", DateTimeOffset.MinValue, 0, started);
+        Assert.True(since >= started);
+        Assert.Equal(1_001, readThrough);
+        Assert.Equal((since, readThrough), await AutonomousTestWorker.ReadCallHomePostsAsync(bus, "trade-team", since, readThrough, started));
+    }
+
+    private static string Activity(AutonomousTestWorkerStatusStore statusStore) => statusStore.GetStatus("meridian").Activity ?? string.Empty;
+
+    private static void SetPrivate(AutonomousTestWorker worker, string field, object value) =>
+        typeof(AutonomousTestWorker).GetField(field, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(worker, value);
+
+    /// <summary>A corp member at StarDock (551), which is also its home, able to start World Trade.</summary>
+    private static AutonomousTestWorker CreateCalledHomeWorker(
+        ProxyGameEventHub eventHub, BusTeamStore bus, AutonomousTestWorkerStatusStore statusStore, RecordingGameScriptRunner scriptRunner) =>
+        CreateWorker(
+            eventHub,
+            new FreshSnapshotSituationProvider(new GameSnapshot(551, 6_403, 300, null, DateTimeOffset.UtcNow)
+            {
+                HoloScannerInstalled = true,
+                DensityScannerInstalled = true
+            }),
+            new RecordingActionProvider(new AutonomousTestActionDecision(AutonomousTestAction.None, "No action.")),
+            new RecordingCommandSender(),
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
+            statusStore: statusStore,
+            gameWorldProvider: new FixedGameWorldProvider(551),
+            gameScriptRunner: scriptRunner,
+            agentStore: new RecordingAgentStore(new AgentContainer
+            {
+                AgentId = "meridian",
+                DisplayName = "Meridian",
+                Configuration = new Dictionary<string, string>(StringComparer.Ordinal) { ["Home:Sector"] = "551" }
+            }),
+            teamStore: bus,
+            teamId: "trade-team");
+
+    private static async Task PumpPromptsUntilAsync(ProxyGameEventHub eventHub, Func<bool> done, Func<string> describe)
+    {
+        DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(20);
+        while (!done())
+        {
+            Assert.True(DateTimeOffset.UtcNow < deadline, $"Timed out; last activity: {describe()}");
+            eventHub.TryPublish(new ProxySessionEvent(
+                "meridian",
+                new ProxyGameEvent(DateTimeOffset.UtcNow, "ServerPrompt", PromptSurface: "Command")));
+            await Task.Delay(50);
+        }
+    }
+
+    /// <summary>A corp channel in memory, with the SQLite store's page size.</summary>
+    private sealed class BusTeamStore : IAgentTeamStore
+    {
+        private readonly List<AgentTeamMessage> _posts = [];
+
+        public void Post(string from, string kind, string body = "")
+        {
+            lock (_posts)
+            {
+                _posts.Add(new AgentTeamMessage(_posts.Count + 1, "trade-team", from, null, kind, body, DateTimeOffset.UtcNow));
+            }
+        }
+
+        public int Count(string kind)
+        {
+            lock (_posts)
+            {
+                return _posts.Count(post => post.Kind == kind);
+            }
+        }
+
+        public Task<long> PostMessageAsync(
+            string teamId, string fromAgentId, string? toAgentId, string kind, string body, CancellationToken cancellationToken = default)
+        {
+            Post(fromAgentId, kind, body);
+            lock (_posts)
+            {
+                return Task.FromResult((long)_posts.Count);
+            }
+        }
+
+        public Task<IReadOnlyList<AgentTeamMessage>> GetMessagesAsync(
+            string teamId, long afterId, CancellationToken cancellationToken = default)
+        {
+            lock (_posts)
+            {
+                return Task.FromResult<IReadOnlyList<AgentTeamMessage>>(_posts.Where(post => post.Id > afterId).Take(500).ToList());
+            }
+        }
+
+        public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task UpsertStatusAsync(AgentTeamStatus status, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task<IReadOnlyList<AgentTeamStatus>> GetRecentTeamMembersAsync(
+            string teamId, string excludingAgentId, DateTimeOffset updatedSince, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AgentTeamStatus>>([]);
+    }
+
+    [Fact]
     public async Task ExitsFreshNavPointSelectionWithoutCallingTheActionModel()
     {
         var eventHub = new ProxyGameEventHub();

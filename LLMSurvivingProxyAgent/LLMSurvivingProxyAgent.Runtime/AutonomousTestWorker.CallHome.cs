@@ -14,6 +14,38 @@ public sealed partial class AutonomousTestWorker
     private DateTimeOffset _callHomeDockedFor = DateTimeOffset.MinValue;
     private DateTimeOffset _nextCallHomePeekAt = DateTimeOffset.MinValue;
     private DateTimeOffset _nextCallHomeLookAt = DateTimeOffset.MinValue;
+    private long _callHomeReadThrough;
+
+    /// <summary>Called home: no new fetch, swap, fleet job or World Trade starts until the operator posts "resume".</summary>
+    private bool CalledHome => _callHomeSince != DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// Whether a ship-yard fetch at this stage is dropped for a call home. Before the tractor beam locks nothing is in tow, so
+    /// leaving the job strands nothing; "Home" has a ship in tow and is finished first.
+    /// </summary>
+    public static bool CallHomeDropsYardFetch(string yardStage) => yardStage is "Fuel" or "Out" or "Beam";
+
+    /// <summary>
+    /// The call-home state after every post since <paramref name="readThrough"/>, and the last post read. Reads page after page:
+    /// the store returns at most 500 posts a call, and a long World Trade run or a docked wait outlasts that.
+    /// </summary>
+    public static async Task<(DateTimeOffset Since, long ReadThrough)> ReadCallHomePostsAsync(
+        IAgentTeamStore store, string team, DateTimeOffset current, long readThrough, DateTimeOffset workerStartedAt,
+        CancellationToken cancellationToken = default)
+    {
+        IReadOnlyList<AgentTeamMessage> page;
+        do
+        {
+            page = await store.GetMessagesAsync(team, readThrough, cancellationToken).ConfigureAwait(false);
+            foreach (AgentTeamMessage post in page)
+            {
+                current = ApplyCallHomePost(current, post.Kind, post.SentAt, workerStartedAt);
+                readThrough = post.Id;
+            }
+        }
+        while (page.Count >= TeamMessageBatchSize);
+        return (current, readThrough);
+    }
 
     /// <summary>
     /// The call-home time after a corp post: a live "callhome" starts it, a later live "resume" ends it. Posts from before this
@@ -43,34 +75,23 @@ public sealed partial class AutonomousTestWorker
         GameSituationReport situation,
         CancellationToken cancellationToken)
     {
-        if (_callHomeSince == DateTimeOffset.MinValue)
+        // World Trade never reads the channel between runs, and a docked member returns before the channel is read: without this
+        // a member never heard a second call home or a "resume" (corp-a, 2026-12-25: a shutdown after a call home waited on
+        // three members that were already docked). Every cycle while called, otherwise every 20 seconds.
+        if (teamStore is not null && !string.IsNullOrWhiteSpace(teamId) && (CalledHome || DateTimeOffset.UtcNow >= _nextCallHomePeekAt))
         {
-            // World Trade never reads the channel between runs: peek for the call while the script trades.
-            if (!sessionState.WorldTradeModeStarted || teamStore is null || string.IsNullOrWhiteSpace(teamId) ||
-                DateTimeOffset.UtcNow < _nextCallHomePeekAt)
-            {
-                return null;
-            }
             _nextCallHomePeekAt = DateTimeOffset.UtcNow.AddSeconds(20);
-            foreach (AgentTeamMessage post in await teamStore.GetMessagesAsync(teamId, _team.LastMessageId, cancellationToken).ConfigureAwait(false))
-            {
-                _callHomeSince = ApplyCallHomePost(_callHomeSince, post.Kind, post.SentAt, _workerStartedAt);
-            }
-            if (_callHomeSince == DateTimeOffset.MinValue)
-            {
-                return null;
-            }
+            (_callHomeSince, _callHomeReadThrough) = await ReadCallHomePostsAsync(
+                teamStore, teamId, _callHomeSince, Math.Max(_callHomeReadThrough, _team.LastMessageId), _workerStartedAt, cancellationToken)
+                .ConfigureAwait(false);
         }
-
-        // A planet away from home, a tow, a ship swap or a hand-off must end first: leaving any of them half done strands a planet or a ship.
-        // The away marker is one file every member reads: only the CEO owns the planet (all five waited 25 min on the CEO's Farm 5 on 2026-12-12 and none docked).
-        if (_planetTradeStage != PlanetTradeStage.None || (IsCorpCeo(currentAgentId) && CurrentPlanetAway() is not null) || _fuelDepotStage != "None" || TowActive ||
-            _yardStage != "None" || _swapJob is not null || _escortJob is not null || _errandStage != "None")
+        if (!CalledHome)
         {
-            statusStore?.SetActivity(currentAgentId, "Called home: finishing the job in hand first", situation);
             return null;
         }
 
+        // World Trade stops before the job in hand is looked at: jobs wait while the script runs, so a member with both sat in
+        // World Trade "finishing the job in hand" for good (corp-a 02, 2026-12-25).
         if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
         {
             try
@@ -87,6 +108,26 @@ public sealed partial class AutonomousTestWorker
             sessionState.LastWorldTradeAttemptSector = null;
             statusStore?.SetActivity(currentAgentId, "Called home: World Trade stopped", situation);
             return AutonomousTestActionResult.StatusRefreshPending;
+        }
+
+        if (CallHomeDropsYardFetch(_yardStage))
+        {
+            // Nothing is in tow yet: the ship stays parked where it is and the next yard scan after the call finds it again.
+            logger.LogInformation("Agent {AgentId} dropped the fetch of {Ship} for the call home.", currentAgentId, _yardShip?.Name);
+            _yardStage = "None";
+            _yardShip = null;
+            _yardBeamed = false;
+            _yardNoRouteSince = null;
+            sessionState.Travel = null;
+        }
+
+        // A planet away from home, a tow, a ship swap or a hand-off must end first: leaving any of them half done strands a planet or a ship.
+        // The away marker is one file every member reads: only the CEO owns the planet (all five waited 25 min on the CEO's Farm 5 on 2026-12-12 and none docked).
+        if (_planetTradeStage != PlanetTradeStage.None || (IsCorpCeo(currentAgentId) && CurrentPlanetAway() is not null) || _fuelDepotStage != "None" || TowActive ||
+            _yardStage != "None" || _swapJob is not null || _escortJob is not null || _errandStage != "None")
+        {
+            statusStore?.SetActivity(currentAgentId, "Called home: finishing the job in hand first", situation);
+            return null;
         }
 
         int? here = LatestPromptSector(situation) ?? situation.Snapshot?.CurrentSector;

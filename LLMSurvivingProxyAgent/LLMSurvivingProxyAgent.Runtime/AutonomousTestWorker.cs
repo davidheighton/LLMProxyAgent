@@ -14905,7 +14905,7 @@ public sealed partial class AutonomousTestWorker(
 
         // Not while a corp ship is in tow: the swap's own tow shuts the tractor beam off (observed 2026-11-27 17:34: the
         // yard hand took a swap mid-tow, dropped the yard ship and failed the swap). The CEO fills in meanwhile.
-        if (_swapJob is null && _spareStockStage == "None" && !TowingCorpShip)
+        if (_swapJob is null && _spareStockStage == "None" && !TowingCorpShip && !CalledHome)
         {
             bool ceoFillIn = CeoFillsIn(snapshot);
             _swapJob = _team.SwapNeeds.Values
@@ -15179,6 +15179,10 @@ public sealed partial class AutonomousTestWorker(
                 .ConfigureAwait(false) is { } inventoried)
         {
             return inventoried;
+        }
+        if (CalledHome && _yardStage == "None" && _fleetJob is null && _podStage == "None" && _spareStockStage == "None")
+        {
+            return null; // on the way home for a shutdown: no new fetch, fleet job, pod sale or spare
         }
         if (await TryReturnShipsHomeAsync(currentAgentId, sessionState, situation, planets, snapshot, sector, home, cancellationToken)
                 .ConfigureAwait(false) is { } yardWork)
@@ -17502,6 +17506,10 @@ public sealed partial class AutonomousTestWorker(
             return null;
         }
         bool fillingIn = CeoFillsIn(snapshot);
+        if (_escortJob is null && CalledHome)
+        {
+            return null; // on the way home for a shutdown: no new escort
+        }
         if (_escortJob is null && (TowActive || _swapJob is not null))
         {
             // Deliver the ship in tow, or finish the swap, first (observed 2026-11-28 06:14: the CEO, mid-swap, accepted an
@@ -23536,6 +23544,7 @@ public sealed partial class AutonomousTestWorker(
                  // Only roles that trade (observed 2026-11-27: the CEO and defender at StarDock were handed World Trade and
                  // refused it by role several times a minute, all morning).
                  (CanWorldTradeNow() || IdleDefenderMayTrade) &&
+                 !CalledHome &&
                  DateTimeOffset.UtcNow >= _worldTradeHeldUntil &&
                  sessionState.LastWorldTradeAttemptSector != currentSector)
         {
@@ -24255,6 +24264,11 @@ public sealed partial class AutonomousTestWorker(
             {
                 throw new InvalidDataException(
                     "A World Trade mode decision cannot include a target sector.");
+            }
+            if (CalledHome)
+            {
+                statusStore?.SetActivity(currentAgentId, "World Trade deferred: called home", situation);
+                return AutonomousTestActionResult.Handled;
             }
             if (NewPlayerGoalBlocksWorldTrade())
             {
