@@ -19968,6 +19968,17 @@ public sealed partial class AutonomousTestWorker(
     private static readonly TimeSpan ParkedPromptBackOutAfter = TimeSpan.FromMinutes(5);
     private DateTimeOffset? _parkedPromptSince;
     private DateTimeOffset? _freshPromptWaitSince;
+    private DateTimeOffset _freshPromptWaitSeenAt = DateTimeOffset.MinValue;
+    private static readonly TimeSpan PromptWaitNoteAfter = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// When the current wait for a Command prompt began. A wait is looked at again on every 5 s heartbeat, so one not seen for 90 s
+    /// is over, whichever routine ran since: without this, two half-second blips minutes apart counted as one long wait and
+    /// the ship was sent a Q it did not need.
+    /// </summary>
+    public static DateTimeOffset FreshPromptWaitStart(DateTimeOffset? since, DateTimeOffset lastSeen, DateTimeOffset now) =>
+        since is { } started && now - lastSeen <= TimeSpan.FromSeconds(90) ? started : now;
+
     private DateTimeOffset _freshPromptWaitBackOutAt = DateTimeOffset.MinValue;
     private DateTimeOffset _parkedPromptBackOutAt = DateTimeOffset.MinValue;
 
@@ -20440,9 +20451,15 @@ public sealed partial class AutonomousTestWorker(
                 currentAgentId,
                 "Waiting for a fresh authenticated Command prompt",
                 situation);
-            if (DateTimeOffset.UtcNow - _lastPromptWaitNoteAt > TimeSpan.FromMinutes(2))
+            DateTimeOffset waitNow = DateTimeOffset.UtcNow;
+            _freshPromptWaitSince = FreshPromptWaitStart(_freshPromptWaitSince, _freshPromptWaitSeenAt, waitNow);
+            _freshPromptWaitSeenAt = waitNow;
+            // Only a wait that lasts is worth a note: a cycle that starts while the ship-info screen is still printing is over in
+            // under a second, and 8,000 of those hid where the time really went (2026-12-19 to 2026-12-25).
+            if (waitNow - _freshPromptWaitSince.Value >= PromptWaitNoteAfter &&
+                waitNow - _lastPromptWaitNoteAt > TimeSpan.FromMinutes(2))
             {
-                _lastPromptWaitNoteAt = DateTimeOffset.UtcNow;
+                _lastPromptWaitNoteAt = waitNow;
                 DeveloperFeedbackLog.Append(new DeveloperFeedbackEntry(DateTimeOffset.UtcNow, currentAgentId, "diagnostic", "prompt-wait",
                     $"Waiting for a fresh Command prompt: {waitReason}. Screen: " +
                     string.Join(" / ", situation.RecentServerText.TakeLast(4).Select(line =>
@@ -20451,8 +20468,6 @@ public sealed partial class AutonomousTestWorker(
             // 02 and 03 sat 16 minutes at "<StarDock> Where to?" and the CEO 32 minutes at "Corporate command" (2026-12-21) while
             // their own fighters' toll reports scrolled past: the prompt name was never one the parked check knew, so after four
             // minutes of waiting at a connected, logged-in session Q is sent whatever the prompt is called (at most every two minutes).
-            DateTimeOffset waitNow = DateTimeOffset.UtcNow;
-            _freshPromptWaitSince ??= waitNow;
             if (allowGameActions && !_loginInProgress && situation.Presence == GamePresenceState.Connected &&
                 waitNow - _freshPromptWaitSince.Value > TimeSpan.FromMinutes(4) &&
                 waitNow - _freshPromptWaitBackOutAt > TimeSpan.FromMinutes(2))

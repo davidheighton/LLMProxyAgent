@@ -1324,6 +1324,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
             }
         }
 
+        var fromHere = new ShortestPathTree(database, currentSector);
         AutonomousPortTradeOpportunity? bestPlan = null;
         int bestProductPriority = int.MaxValue;
         double bestProfitPerHop = double.MinValue;
@@ -1349,7 +1350,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                 continue;
             }
 
-            IReadOnlyList<int> path = database.CalculateShortestPath(currentSector, sellerSector);
+            IReadOnlyList<int> path = fromHere.PathTo(sellerSector);
             if (path.Count == 0 ||
                 (sellerSector != currentSector && path.Count <= 1) ||
                 path.Skip(1).Any(sector => IsHostileSector(database, sector)) ||
@@ -1361,6 +1362,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
             int distance = path.Count - 1;
             int routePriority = routeSector == preferredRouteSector ? 0 : 1;
 
+            var fromSeller = new ShortestPathTree(database, sellerSector, MaximumPortPairTradeHops);
             foreach ((int buyerSector, int pairDistance) in reachableBuyers)
             {
                 // The attempted set only stops another trade *at* a port; the port just traded at is often the best
@@ -1371,7 +1373,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                 }
 
                 Core.Port buyerPort = ports[buyerSector];
-                IReadOnlyList<int> pairPath = database.CalculateShortestPath(sellerSector, buyerSector);
+                IReadOnlyList<int> pairPath = fromSeller.PathTo(buyerSector);
                 if (pairPath.Count is < 2 or > MaximumPortPairTradeHops + 1 ||
                     pairPath.Any(sector => IsHostileSector(database, sector)) ||
                     (scannerless &&
@@ -1518,6 +1520,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
         GameSnapshot snapshot,
         IReadOnlySet<int>? excludedTradeSectors)
     {
+        var fromHere = new ShortestPathTree(database, currentSector);
         AutonomousPortTradeOpportunity? bestPlan = null;
         int bestDistance = int.MaxValue;
         int bestRoutePriority = int.MaxValue;
@@ -1539,7 +1542,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                 continue;
             }
 
-            IReadOnlyList<int> path = database.CalculateShortestPath(currentSector, buyerSector);
+            IReadOnlyList<int> path = fromHere.PathTo(buyerSector);
             if (path.Count <= 1)
             {
                 continue;
