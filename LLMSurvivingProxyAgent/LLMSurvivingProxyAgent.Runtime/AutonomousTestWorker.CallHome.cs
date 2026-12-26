@@ -26,6 +26,12 @@ public sealed partial class AutonomousTestWorker
     public static bool CallHomeDropsYardFetch(string yardStage) => yardStage is "Fuel" or "Out" or "Beam";
 
     /// <summary>
+    /// Whether a Fuel Ore run at this stage is dropped for a call home: "Buy" has nothing aboard yet, also between two loads (a
+    /// refuel is up to 40 of them); a load already bought ("Deliver") is taken home first.
+    /// </summary>
+    public static bool CallHomeDropsFuelRun(string fuelDepotStage) => fuelDepotStage == "Buy";
+
+    /// <summary>
     /// The call-home state after every post since <paramref name="readThrough"/>, and the last post read. Reads page after page:
     /// the store returns at most 500 posts a call, and a long World Trade run or a docked wait outlasts that.
     /// </summary>
@@ -118,6 +124,14 @@ public sealed partial class AutonomousTestWorker
             _yardShip = null;
             _yardBeamed = false;
             _yardNoRouteSince = null;
+            sessionState.Travel = null;
+        }
+
+        if (CallHomeDropsFuelRun(_fuelDepotStage))
+        {
+            logger.LogInformation("Agent {AgentId} dropped its Fuel Ore run for the call home.", currentAgentId);
+            _fuelDepotStage = "None";
+            _fuelDepotLoadsLeft = 0;
             sessionState.Travel = null;
         }
 

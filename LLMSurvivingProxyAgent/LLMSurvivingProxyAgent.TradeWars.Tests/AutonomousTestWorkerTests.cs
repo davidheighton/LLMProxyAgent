@@ -140,6 +140,34 @@ public sealed class AutonomousTestWorkerTests
         }
     }
 
+    [Fact]
+    public async Task ACallHomeDropsAFuelRunWithNothingBought()
+    {
+        var eventHub = new ProxyGameEventHub();
+        var bus = new BusTeamStore();
+        var statusStore = new AutonomousTestWorkerStatusStore();
+        using var worker = CreateCalledHomeWorker(eventHub, bus, statusStore, new RecordingGameScriptRunner());
+        SetPrivate(worker, "_fuelDepotStage", "Buy");
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            bus.Post("operator", "callhome");
+            eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(DateTimeOffset.UtcNow, "Connected")));
+            await PumpPromptsUntilAsync(eventHub, () => bus.Count("docked") == 1, () => Activity(statusStore));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData("None", false)]
+    [InlineData("Buy", true)]
+    [InlineData("Deliver", false)] // a load is aboard: take it home
+    public void ACallHomeDropsOnlyAFuelRunWithNothingBought(string stage, bool dropped) =>
+        Assert.Equal(dropped, AutonomousTestWorker.CallHomeDropsFuelRun(stage));
+
     [Theory]
     [InlineData("None", false)]
     [InlineData("Fuel", true)]

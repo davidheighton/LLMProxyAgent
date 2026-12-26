@@ -3560,6 +3560,10 @@ public sealed partial class AutonomousTestWorker(
             {
                 case "None":
                 {
+                    if (CalledHome)
+                    {
+                        return null; // finishing another job on the way home: no new errand
+                    }
                     // The snapshot itself, not the cached hunter flag (set on another path, it can lag a restart).
                     if (!IsInterdictorHunter(snapshot) ||
                         DateTimeOffset.UtcNow < _nextErrandAt ||
@@ -5914,6 +5918,8 @@ public sealed partial class AutonomousTestWorker(
             string.IsNullOrWhiteSpace(teamId) ? "no team" :
             !_team.CaughtUp ? "corp bus not read yet" :
             gameScriptRunner is null ? "no script runner" :
+            // A fuel load already bought is still delivered.
+            CalledHome && _fuelDepotStage == "None" ? "called home" :
             !RoleAllows(CorpTask.Colonize) ? $"role {_myRole}" :
             // The CEO only supplements colonizing: with a colonizer assigned it keeps to its other duties.
             _myRole == RoleOps && assignedColonizer is not null ? $"{assignedColonizer} is the colonizer" :
@@ -7192,7 +7198,7 @@ public sealed partial class AutonomousTestWorker(
         string summary = string.Join(" || ", log);
         await PostTeamAsync(currentAgentId, "citadel", summary.Length <= 400 ? summary : summary[..400], cancellationToken).ConfigureAwait(false);
         // Short of products: gather them rather than wait for the next visit (user, 2026-11-27).
-        if (MassUpgradeWanted(log, snapshot) &&
+        if (!CalledHome && MassUpgradeWanted(log, snapshot) &&
             await RunMassUpgradeAsync(currentAgentId, situation, home, cancellationToken).ConfigureAwait(false) is { } upgraded)
         {
             return upgraded;
