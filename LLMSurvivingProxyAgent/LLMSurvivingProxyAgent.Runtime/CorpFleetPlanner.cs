@@ -365,6 +365,12 @@ public static class CorpFleetPlanner
             .FirstOrDefault();
 
     /// <summary>
+    /// The treasury at which a corp without a capture pilot gets its first one (user, 2026-12-26). Until then nothing named one: corp-b
+    /// held 990M and neither three-member corp had ever had a pilot, so no strike or patrol ever ran.
+    /// </summary>
+    public const long FirstCapturePilotTreasury = 60_000_000;
+
+    /// <summary>
     /// Roles and hulls for the whole corp. Warship orders wait until the research covers more than the first catalog
     /// page (the big hulls are on page 2); trade-hull orders need only page 1.
     /// </summary>
@@ -380,7 +386,8 @@ public static class CorpFleetPlanner
         bool earnerMode = false,
         IReadOnlyCollection<string>? driveRefused = null,
         string? currentDefender = null,
-        long ceoCredits = 0)
+        long ceoCredits = 0,
+        long? treasury = null)
     {
         var plan = new Dictionary<string, FleetAssignment>(StringComparer.OrdinalIgnoreCase);
         // Hulls the corp already owns, unmanned: boarding one costs nothing, so the warship budget does not apply to it.
@@ -491,6 +498,16 @@ public static class CorpFleetPlanner
             pilot = members.Where(member => !plan.ContainsKey(member.Id)).OrderByDescending(member => member.Experience).FirstOrDefault();
             handedOn = pilot is not null;
         }
+        // The first capture pilot: the most experienced member still free, once the treasury can carry the hunting and there is a
+        // warship to strike with and a Soyuz that can TransWarp to buy. Three members are enough: the CEO, the defender and the pilot.
+        bool firstPilot = false;
+        if (pilot is null && !earnerMode && treasury >= FirstCapturePilotTreasury && chosen.member is not null &&
+            SpecFor(CaptureOnlyHulls[0], specs) is { Buyable: true, TransWarp: true } &&
+            !(outOfStock ?? []).Concat(driveRefused ?? []).Any(hull => hull.Contains(CaptureOnlyHulls[0], StringComparison.OrdinalIgnoreCase)))
+        {
+            pilot = members.Where(member => !plan.ContainsKey(member.Id)).OrderByDescending(member => member.Experience).FirstOrDefault();
+            firstPilot = pilot is not null;
+        }
         // Earner mode (user, 2026-12-06): no capture role is assigned; the pilot falls through to the earners below.
         if (pilot is not null && !earnerMode)
         {
@@ -522,7 +539,9 @@ public static class CorpFleetPlanner
                 flownInterdictor && !(noTransWarp && soyuzAffordable) && !(flyingSoyuz && altInterdictor is not null)
                     ? pilot.ShipType
                     : parkedInterdictor ?? CaptureOnlyHulls[0],
-                handedOn
+                firstPilot
+                    ? $"capture pilot: the treasury, {treasury:N0}, carries the corp's first Soyuz; interdictor ON, capture-sized attacks on aliens outside FedSpace"
+                : handedOn
                     ? "capture pilot: takes over the corp's Soyuz from the new defender; interdictor ON, capture-sized attacks on aliens outside FedSpace"
                     : "capture pilot: interdictor ON, capture-sized attacks on aliens outside FedSpace");
         }

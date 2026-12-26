@@ -147,7 +147,7 @@ public sealed partial class AutonomousTestWorker
             _team.RivalPosture.ToString().ToLowerInvariant())
         {
             RequestingAgentId = currentAgentId,
-            RoleOptions = CorpDirectives.RoleOptions(currentAgentId, _team.SoyuzPilot,
+            RoleOptions = CorpDirectives.RoleOptions(currentAgentId, CapturePilot,
                 solo ? Array.Empty<string>() : _team.ShipTypes.Keys)
         };
     }
@@ -283,13 +283,17 @@ public sealed partial class AutonomousTestWorker
         // The strategist's role advice can switch earner mode: "earner" for the capture pilot, or "capturer" to end it.
         foreach (CorpRoleRecommendation recommendation in advice.RoleRecommendations)
         {
-            bool aboutCapturePilot = string.Equals(recommendation.Member, _team.SoyuzPilot, StringComparison.OrdinalIgnoreCase);
+            bool aboutCapturePilot = string.Equals(recommendation.Member, CapturePilot, StringComparison.OrdinalIgnoreCase);
             if (!aboutCapturePilot)
             {
                 continue;
             }
             if (recommendation.Role.Contains("earner", StringComparison.OrdinalIgnoreCase))
             {
+                if (!EarnerAdviceAllowed(_lastTreasuryBalance))
+                {
+                    continue;
+                }
                 await SetEarnerModeAsync(currentAgentId, true, $"strategist advice: {recommendation.Why}", cancellationToken).ConfigureAwait(false);
             }
             else if (recommendation.Role.Contains("captur", StringComparison.OrdinalIgnoreCase))
@@ -333,11 +337,11 @@ public sealed partial class AutonomousTestWorker
         foreach (CorpRoleRecommendation recommendation in recommendations)
         {
             (MemberDirective? directive, string? refusal) = CorpDirectives.Validate(
-                recommendation, currentAgentId, _team.SoyuzPilot, _team.ShipTypes.Keys, now);
+                recommendation, currentAgentId, CapturePilot, _team.ShipTypes.Keys, now);
             if (directive is null)
             {
                 // Advice about the capture pilot's earning was acted on above, through earner mode.
-                bool earnerAdvice = string.Equals(recommendation.Member, _team.SoyuzPilot, StringComparison.OrdinalIgnoreCase) &&
+                bool earnerAdvice = string.Equals(recommendation.Member, CapturePilot, StringComparison.OrdinalIgnoreCase) &&
                                     (recommendation.Role.Contains("earner", StringComparison.OrdinalIgnoreCase) ||
                                      recommendation.Role.Contains("captur", StringComparison.OrdinalIgnoreCase));
                 if (!earnerAdvice)

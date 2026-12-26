@@ -36,6 +36,8 @@ public sealed class OllamaCorpStrategyProvider(
         corp needs next. In earner mode the defender and the CEO hunt only what pays: you steer that with the hunt budget share
         (raise it while profitable targets are in sight, lower it when none are, so they fall back to the yard and the planets) and
         with the priority. The CEO's treasury rule (on under 6M, off over 15M) applies only when you have not advised for 6 hours.
+        From a treasury of 60M the corp hunts: a corp without a capture pilot is given its first one (its most experienced free member,
+        in a Soyuz), and advice to send the pilot back to earning is not applied until the treasury is under 60M again.
         Fuel Ore allocation rule: Fuel Ore for the TransWarp is a standing priority. A ship with a fitted drive keeps Fuel Ore
         aboard unless its holds are at work (trading, planetary stock movements, a fleet job); the members keep it aboard by
         themselves between jobs, so do not ask for fuel tracking, report a low fuel member only when its holds are free.

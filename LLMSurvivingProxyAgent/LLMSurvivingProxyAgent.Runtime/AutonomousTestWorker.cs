@@ -5730,11 +5730,11 @@ public sealed partial class AutonomousTestWorker(
             long corpFunds = (_lastTreasuryBalance ?? 0) +
                              _team.ShipCredits.Where(pair => _team.ShipTypes.ContainsKey(pair.Key)).Sum(pair => pair.Value);
             IReadOnlyDictionary<string, FleetAssignment> plan = CorpFleetPlanner.PlanCorpFleet(
-                currentAgentId, fleet, _team.ShipSpecs, colonizingNeeded, _team.SoyuzPilot, corpFunds, _team.ParkedHulls.ToArray(),
+                currentAgentId, fleet, _team.ShipSpecs, colonizingNeeded, CapturePilot, corpFunds, _team.ParkedHulls.ToArray(),
                 _team.OutOfStock.Where(pair => DateTimeOffset.UtcNow - pair.Value < TimeSpan.FromHours(2)).Select(pair => pair.Key).ToArray(),
                 earnerMode: _team.EarnerMode, driveRefused: _team.DriveRefused.ToArray(),
                 currentDefender: _team.Roles.FirstOrDefault(pair => pair.Value is CorpFleetPlanner.RoleDefender or CorpFleetPlanner.RoleColonizer).Key,
-                ceoCredits: _lastOwnCredits);
+                ceoCredits: _lastOwnCredits, treasury: _lastTreasuryBalance);
             plan = LatchCeoFlagship(currentAgentId, plan, _team.ShipTypes.GetValueOrDefault(currentAgentId));
             roles = plan.ToDictionary(pair => pair.Key, pair => pair.Value.Role, StringComparer.OrdinalIgnoreCase);
             foreach ((string member, FleetAssignment assignment) in plan)
@@ -14618,6 +14618,17 @@ public sealed partial class AutonomousTestWorker(
                 cancellationToken).ConfigureAwait(false);
         }
     }
+
+    /// <summary>The member who claimed the Soyuz, else the one the CEO has named to buy it, else (in earner mode) the one flying it.</summary>
+    private string? CapturePilot => _team.SoyuzPilot ??
+                                    _team.Roles.FirstOrDefault(pair => pair.Value == RoleCapturer).Key ??
+                                    _team.ShipTypes.FirstOrDefault(pair => IsCaptureShip(pair.Value)).Key;
+
+    /// <summary>
+    /// Whether the strategist may send the capture pilot back to earning: not while the treasury is over the amount at which the user
+    /// wants the corp hunting (2026-12-26).
+    /// </summary>
+    public static bool EarnerAdviceAllowed(long? treasury) => treasury is not >= CorpFleetPlanner.FirstCapturePilotTreasury;
 
     private static readonly TimeSpan EarnerModeAdviceFresh = TimeSpan.FromHours(6);
     private DateTimeOffset _earnerAdviceAt = DateTimeOffset.MinValue;

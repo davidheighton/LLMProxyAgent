@@ -93,9 +93,13 @@ public static class CorpDirectives
             .OfType<CorpDuty>()
             .ToHashSet();
 
-    /// <summary>The role to hold: the directive's while it lasts, else the plan's.</summary>
+    /// <summary>
+    /// The role to hold: the directive's while it lasts, else the plan's. The CEO and the capture pilot keep the plan's: advice given
+    /// to a member before it became the pilot does not take it off the hunt.
+    /// </summary>
     public static string ApplyRole(string planned, MemberDirective? directive, DateTimeOffset now) =>
-        directive is { Role: { } role } && directive.Expires > now && !planned.Equals(CorpFleetPlanner.RoleOps, StringComparison.OrdinalIgnoreCase)
+        directive is { Role: { } role } && directive.Expires > now && !planned.Equals(CorpFleetPlanner.RoleOps, StringComparison.OrdinalIgnoreCase) &&
+        !planned.Equals(CorpFleetPlanner.RoleCapturer, StringComparison.OrdinalIgnoreCase)
             ? role
             : planned;
 
