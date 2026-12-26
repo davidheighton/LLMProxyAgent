@@ -6020,25 +6020,16 @@ public sealed partial class AutonomousTestWorker(
             await gameScriptRunner.StartMassColoniseAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
             statusStore?.SetActivity(currentAgentId, "Mass Colonise running (TransWarp colonist runs)", situation);
             // The script drives the ship until every planet is overfull; nothing else may type meanwhile.
-            while (DateTimeOffset.UtcNow - startedAt < MassColoniseMaximumRun)
-            {
-                await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
-                if (!await gameScriptRunner.IsMassColoniseRunningAsync(currentAgentId, cancellationToken).ConfigureAwait(false))
-                {
-                    break;
-                }
-            }
+            ScriptRunEnd end = await WaitForScriptAsync(gameScriptRunner, currentAgentId, MassColoniseScriptFileName,
+                gameScriptRunner.IsMassColoniseRunningAsync, MassColoniseMaximumRun, _cycleBackstop, ScriptPollInterval, ScriptStalledAfter,
+                cancellationToken).ConfigureAwait(false);
             TimeSpan ran = DateTimeOffset.UtcNow - startedAt;
-            if (ran >= MassColoniseMaximumRun)
-            {
-                await gameScriptRunner.StopScriptByNameAsync(currentAgentId, MassColoniseScriptFileName, cancellationToken).ConfigureAwait(false);
-            }
             // Why it stopped is read from the farms themselves, not from how long it ran: a 30 s run burned 444 Fuel
             // Ore at 72 a trip and was posted as "every planet full" (2026-11-26 21:59, Farm 3 left with 15).
             string why;
-            if (ran >= MassColoniseMaximumRun || gameScriptRunner is not IAutonomousPlanetOperations afterPlanets)
+            if (end != ScriptRunEnd.Finished || gameScriptRunner is not IAutonomousPlanetOperations afterPlanets)
             {
-                why = ran >= MassColoniseMaximumRun ? " (stopped at the time limit)" : string.Empty;
+                why = DescribeScriptEnd(end);
                 _depotFuelSeenAt = DateTimeOffset.MinValue;
                 _massColoniseBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
             }
@@ -7280,25 +7271,14 @@ public sealed partial class AutonomousTestWorker(
             TimeSpan runLimit = string.Equals(CorpEscort(), currentAgentId, StringComparison.OrdinalIgnoreCase)
                 ? TimeSpan.FromMinutes(15)
                 : MassUpgradeMaximumRun;
-            while (DateTimeOffset.UtcNow - startedAt < runLimit)
-            {
-                await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
-                if (!await gameScriptRunner.IsMassUpgradeRunningAsync(currentAgentId, cancellationToken).ConfigureAwait(false))
-                {
-                    break;
-                }
-            }
+            ScriptRunEnd end = await WaitForScriptAsync(gameScriptRunner, currentAgentId, IAutonomousGameScriptRunner.MassUpgradeScriptFileName,
+                gameScriptRunner.IsMassUpgradeRunningAsync, runLimit, _cycleBackstop, ScriptPollInterval, ScriptStalledAfter,
+                cancellationToken).ConfigureAwait(false);
             TimeSpan ran = DateTimeOffset.UtcNow - startedAt;
-            if (ran >= runLimit)
-            {
-                await gameScriptRunner.StopScriptByNameAsync(currentAgentId, IAutonomousGameScriptRunner.MassUpgradeScriptFileName, cancellationToken)
-                    .ConfigureAwait(false);
-            }
             // The next citadel visit reads the result; come back sooner than the usual 90 minutes to see it.
             _nextCitadelWorkAt = DateTimeOffset.UtcNow.AddMinutes(10);
             _nextSiteCitadelWorkAt = DateTimeOffset.UtcNow.AddMinutes(10);
-            note = $"Mass Upgrade ran {ran.TotalMinutes:0.0} minutes in sector {sector} gathering citadel products" +
-                   (ran >= runLimit ? " (stopped at the time limit)." : ".");
+            note = $"Mass Upgrade ran {ran.TotalMinutes:0.0} minutes in sector {sector} gathering citadel products{DescribeScriptEnd(end)}.";
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -20032,6 +20012,78 @@ public sealed partial class AutonomousTestWorker(
         statusStore?.SetActivity(agentId, $"Backed out of the parked {situation.CurrentPrompt} prompt after {ParkedPromptBackOutAfter.TotalMinutes:0} minutes");
     }
 
+    private static readonly TimeSpan CycleTimeLimit = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan ScriptPollInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ScriptStalledAfter = TimeSpan.FromMinutes(2);
+    /// <summary>The running decision cycle's time limit.</summary>
+    private CancellationTokenSource? _cycleBackstop;
+
+    public enum ScriptRunEnd { Finished, TimeLimit, Stalled }
+
+    private static string DescribeScriptEnd(ScriptRunEnd end) => end switch
+    {
+        ScriptRunEnd.TimeLimit => " (stopped at the time limit)",
+        ScriptRunEnd.Stalled => $" (stopped: no game activity for {ScriptStalledAfter.TotalMinutes:0} minutes)",
+        _ => string.Empty
+    };
+
+    /// <summary>
+    /// Waits while a script drives the ship, and never leaves it running. The cycle's time limit makes room for the script's own
+    /// limit: on 2026-12-25 the 15 minute limit cut 16 of 19 Mass Upgrade runs off mid-haul, the script flew on for up to 55 warps
+    /// while the agent typed too, and two runs sat at an unanswered prompt for 14 minutes (no activity now ends the run).
+    /// </summary>
+    public static async Task<ScriptRunEnd> WaitForScriptAsync(
+        IAutonomousGameScriptRunner runner,
+        string agentId,
+        string scriptFileName,
+        Func<string, CancellationToken, Task<bool>> isRunning,
+        TimeSpan runLimit,
+        CancellationTokenSource? cycleBackstop,
+        TimeSpan pollInterval,
+        TimeSpan stalledAfter,
+        CancellationToken cancellationToken)
+    {
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        ScriptRunEnd end = ScriptRunEnd.TimeLimit;
+        cycleBackstop?.CancelAfter(runLimit + CycleTimeLimit);
+        try
+        {
+            while (DateTimeOffset.UtcNow - startedAt < runLimit)
+            {
+                await Task.Delay(pollInterval, cancellationToken).ConfigureAwait(false);
+                if (!await isRunning(agentId, cancellationToken).ConfigureAwait(false))
+                {
+                    cycleBackstop?.CancelAfter(CycleTimeLimit);
+                    return ScriptRunEnd.Finished;
+                }
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                if (now - startedAt >= stalledAfter && runner is IAutonomousCombatOperations screen &&
+                    screen.ReadRecentServerLines(agentId) is { Count: > 0 } lines && OnlyBroadcastsSince(lines, now - stalledAfter))
+                {
+                    end = ScriptRunEnd.Stalled;
+                    break;
+                }
+            }
+        }
+        catch
+        {
+            try
+            {
+                // The cycle's own token is cancelled by now.
+                using var stopLimit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await runner.StopScriptByNameAsync(agentId, scriptFileName, stopLimit.Token).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The reason the wait ended matters more than a failed stop.
+            }
+            throw;
+        }
+        await runner.StopScriptByNameAsync(agentId, scriptFileName, cancellationToken).ConfigureAwait(false);
+        cycleBackstop?.CancelAfter(CycleTimeLimit);
+        return end;
+    }
+
     /// <summary>
     /// Runs one decision cycle and, when it takes over 100 seconds, logs which stage the member is in (observed 2026-12-06: 05 and 01
     /// went silent for four minutes after a fighter-grid read and a farm survey until TWGS dropped the session, and nothing said where).
@@ -20065,10 +20117,10 @@ public sealed partial class AutonomousTestWorker(
         // after 35 minutes (the longest legitimate routine, a 20 minute Mass Upgrade, fits) and the stalled menu is backed out of.
         using var backstop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         // 01 stalled again 2026-12-08 15:15 (LandOnPlanet, 20+ minutes at a Command prompt): the long limit is only for the two routines
-        // that legitimately hold one cycle that long (a 20 minute Mass Upgrade, the 25 minute Gather script); any other cycle gets 15 minutes.
-        bool longRoutine = _massUpgradeBlockedUntil - DateTimeOffset.UtcNow > TimeSpan.FromMinutes(60) ||
-                           _planetTradeStage == PlanetTradeStage.BuyFuel;
-        backstop.CancelAfter(longRoutine ? TimeSpan.FromMinutes(35) : TimeSpan.FromMinutes(15));
+        // that legitimately hold one cycle that long (the 25 minute Gather script; WaitForScriptAsync makes room for Mass Upgrade and Mass
+        // Colonise when they start); any other cycle gets 15 minutes.
+        backstop.CancelAfter(_planetTradeStage == PlanetTradeStage.BuyFuel ? TimeSpan.FromMinutes(35) : CycleTimeLimit);
+        _cycleBackstop = backstop;
         try
         {
             return await RunTestActionAsync(currentAgentId, sessionState, promptsHandled, backstop.Token).ConfigureAwait(false);
@@ -20076,7 +20128,8 @@ public sealed partial class AutonomousTestWorker(
         catch (OperationCanceledException) when (backstop.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             statusStore?.SetActivity(currentAgentId, "Decision cycle cut off by the backstop; backing out of the stalled menu");
-            logger.LogWarning("Decision cycle for agent {AgentId} was cut off after 35 minutes.", currentAgentId);
+            logger.LogWarning("Decision cycle for agent {AgentId} was cut off after {Minutes:0} minutes.", currentAgentId,
+                (DateTimeOffset.UtcNow - startedAt).TotalMinutes);
             try
             {
                 await commandSender.SendAsync(currentAgentId, new GameCommandRequest(GameCommand.BackOutOfStalledMenu), cancellationToken)
@@ -20090,6 +20143,7 @@ public sealed partial class AutonomousTestWorker(
         }
         finally
         {
+            _cycleBackstop = null;
             if (sessionState.EarlyBoundary is { } boundary && sessionState.Opportunity is { } early)
             {
                 early.Open(boundary.Fork, boundary.Evidence);
