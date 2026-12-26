@@ -32,6 +32,13 @@ internal static class FighterAssault
             : 0;
 
     /// <summary>
+    /// Whether to abort a landing at the Planet Scanner's question: only for defenders too strong for the order. A planet that
+    /// shows none is landed on (a wave is null for zero defenders too, which used to abort).
+    /// </summary>
+    public static bool AbortsLanding(SectorAssaultOrder order, long ours, long shownDefenders) =>
+        shownDefenders > 0 && Wave(order, ours, shownDefenders) is null;
+
+    /// <summary>
     /// The armed order when it is for the sector this encounter is in: the last sector header the game printed. An order armed for a
     /// distant sector must not fight another player's toll fighters on the way, nor one in a sector we could not read.
     /// </summary>

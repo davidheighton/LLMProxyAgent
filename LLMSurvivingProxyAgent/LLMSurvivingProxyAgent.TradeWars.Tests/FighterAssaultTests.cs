@@ -31,6 +31,13 @@ public sealed class FighterAssaultTests
         Assert.Equal(expected, FighterAssault.PlanetWave(Order, ours, theirs, 30_000));
 
     [Theory]
+    [InlineData(0, false)] // undefended: was aborted
+    [InlineData(10_000, false)]
+    [InlineData(20_000, true)] // below the 2x minimum
+    public void ALandingIsAbortedOnlyForDefendersTooStrong(int shown, bool aborts) =>
+        Assert.Equal(aborts, FighterAssault.AbortsLanding(Order, 30_000, shown));
+
+    [Theory]
     [InlineData("belong to Corp#2, Halcyon Syndicate", true)]
     [InlineData("belong to Zed", true)]
     [InlineData("belong to your Corp", false)]

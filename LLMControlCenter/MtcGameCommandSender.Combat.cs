@@ -2808,7 +2808,7 @@ internal sealed partial class MtcGameCommandSender
                         if (defenders is { } shown)
                         {
                             theirsLast = shown;
-                            if (FighterAssault.Wave(order, maxWave, shown) is null)
+                            if (FighterAssault.AbortsLanding(order, maxWave, shown))
                             {
                                 retreated = true;
                                 return "Y";
