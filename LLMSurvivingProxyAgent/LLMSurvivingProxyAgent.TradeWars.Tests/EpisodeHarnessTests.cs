@@ -380,6 +380,29 @@ public sealed class EpisodeHarnessTests
         Assert.True(scheduler.IsDue(after[1] with { ResumeAfter = DateTimeOffset.UtcNow.AddMinutes(-1) }));
     }
 
+    [Theory]
+    [InlineData(3)] // clears up
+    [InlineData(int.MaxValue)] // never does
+    public async Task ADatabaseErrorAtOneMembersEndDoesNotStopTheHarness(int failures)
+    {
+        using var database = new TemporaryDatabase();
+        using var results = new TemporaryDirectory();
+        (HarnessStore harness, SqliteTrajectoryStore trajectories, HarnessBatch batch) = await SeedBatchAsync(database);
+        IReadOnlyList<HarnessEpisode> episodes = await SeedEpisodesAsync(harness, batch, 2);
+        await trajectories.UpsertEpisodeAsync(new TrajectoryEpisode(episodes[0].EpisodeId, episodes[0].AgentId, "m", DateTimeOffset.UtcNow));
+        var scheduler = new HarnessScheduler(
+            harness, new FailingTrajectoryStore(trajectories, episodes[0].EpisodeId, failures),
+            new ImmediateLauncher(new EpisodeProcessOutcome(0, false, null)),
+            new SchedulerSettings(1, EpisodeGoal.FullyUpgradedShip, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), TimeOnly.MinValue, results.Path),
+            TextWriter.Null) { DatabaseRetryDelay = TimeSpan.FromMilliseconds(1) };
+
+        await scheduler.RunDueAsync(episodes, CancellationToken.None);
+
+        Assert.All(await harness.GetEpisodesAsync(batch.BatchId), episode => Assert.Equal(HarnessEpisodeState.Stopped, episode.State));
+        Assert.Equal(failures == 3 ? EpisodeStatus.Stopped : EpisodeStatus.Running,
+            (await trajectories.GetEpisodeAsync(episodes[0].EpisodeId))!.Status);
+    }
+
     [Fact]
     public async Task TeamRunsPlayForTheCorpRatherThanTheBatchGoal()
     {
@@ -983,6 +1006,27 @@ public sealed class EpisodeHarnessTests
         public override DateTimeOffset GetUtcNow() => _now;
 
         public void Advance(TimeSpan by) => _now += by;
+    }
+
+    /// <summary>Answers the first reads of one episode with the error SQLite gave while an MTC was closing.</summary>
+    private sealed class FailingTrajectoryStore(ITrajectoryStore inner, string failingEpisode, int failures) : ITrajectoryStore
+    {
+        private int _failed;
+
+        public Task<TrajectoryEpisode?> GetEpisodeAsync(string episodeId, CancellationToken cancellationToken = default) =>
+            episodeId == failingEpisode && _failed < failures && ++_failed > 0
+                ? throw new SqliteException("SQLite Error 10: 'disk I/O error'.", 10)
+                : inner.GetEpisodeAsync(episodeId, cancellationToken);
+
+        public Task UpsertEpisodeAsync(TrajectoryEpisode episode, CancellationToken cancellationToken = default) =>
+            inner.UpsertEpisodeAsync(episode, cancellationToken);
+
+        public Task InitializeAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task UpsertStepAsync(TrajectoryStep step, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task UpsertMilestoneAsync(TrajectoryMilestone milestone, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<TrajectoryEpisode>> GetRecentEpisodesAsync(string? agentId = null, int limit = 50, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<TrajectoryStep>> GetStepsAsync(string episodeId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<TrajectoryMilestone>> GetMilestonesAsync(string episodeId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     private sealed class ImmediateLauncher(EpisodeProcessOutcome outcome) : IEpisodeProcessLauncher

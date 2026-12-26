@@ -98,6 +98,9 @@ public sealed class HarnessScheduler(
 {
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
+    /// <summary>Wait between tries of a database call that failed while an MTC was closing.</summary>
+    public TimeSpan DatabaseRetryDelay { get; init; } = TimeSpan.FromMilliseconds(500);
+
     /// <summary>Runs every episode that is pending or due to resume; returns when none are left to start now.</summary>
     public async Task RunDueAsync(IReadOnlyList<HarnessEpisode> episodes, CancellationToken cancellationToken)
     {
@@ -204,7 +207,7 @@ public sealed class HarnessScheduler(
             ?? (outcome.KilledAfterTimeout ? EpisodeStatus.TimedOut
                 : outcome.ExitCode == 0 ? EpisodeStatus.Stopped
                 : EpisodeStatus.Error);
-        await ReconcileTrajectoryAsync(episode.EpisodeId, status, outcome, cancellationToken).ConfigureAwait(false);
+        await RecordEndAsync(episode, () => ReconcileTrajectoryAsync(episode.EpisodeId, status, outcome, cancellationToken)).ConfigureAwait(false);
 
         DateTimeOffset now = _time.GetUtcNow();
         HarnessEpisode finished = running with
@@ -216,7 +219,7 @@ public sealed class HarnessScheduler(
             LastError = outcome.Error,
             UpdatedAt = now
         };
-        await harnessStore.UpsertEpisodeAsync(finished, CancellationToken.None).ConfigureAwait(false);
+        await RecordEndAsync(episode, () => harnessStore.UpsertEpisodeAsync(finished, CancellationToken.None)).ConfigureAwait(false);
         log.WriteLine(
             $"[{now:u}] end   {episode.EpisodeId} -> {finished.State}" +
             (finished.ResumeAfter is { } resume ? $" (resume after {resume.ToLocalTime():g})" : string.Empty) +
@@ -344,6 +347,32 @@ public sealed class HarnessScheduler(
             (stopReason is null ? "." : $": {stopReason}.") +
             (paused.Count > 0 ? $" {paused.Count} paused episode(s) can be continued with 'resume'." : string.Empty));
         return started;
+    }
+
+    /// <summary>
+    /// Records an episode's end. SQLite answers "disk I/O error" now and then while an MTC that shares the database closes; that
+    /// one failed call used to end the harness and leave the other members running without it (corp-a, 2026-12-25). It is tried
+    /// again for a few seconds, and then given up for this member only.
+    /// </summary>
+    private async Task RecordEndAsync(HarnessEpisode episode, Func<Task> record)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await record().ConfigureAwait(false);
+                return;
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException exception)
+            {
+                if (attempt == 10)
+                {
+                    log.WriteLine($"Could not record the end of {episode.AgentId}: {exception.Message}");
+                    return;
+                }
+                await Task.Delay(DatabaseRetryDelay).ConfigureAwait(false);
+            }
+        }
     }
 
     /// <summary>
