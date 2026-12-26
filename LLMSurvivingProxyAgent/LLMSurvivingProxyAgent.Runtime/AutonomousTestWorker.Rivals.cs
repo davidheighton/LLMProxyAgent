@@ -359,7 +359,8 @@ public sealed partial class AutonomousTestWorker
         if (scan.Sector == sector && scan.RivalGuard is null && usable >= PlanetAssaultMinimumFighters)
         {
             string? planet = scan.PlanetNames.FirstOrDefault(name =>
-                !IsOurPlanetName(name) && (!_planetAttempts.TryGetValue(name, out DateTimeOffset retry) || now >= retry));
+                // The assault's odds count fighters only, not shields.
+                !IsOurPlanetName(name) && !scan.ShieldedPlanetNames.Contains(name) && (!_planetAttempts.TryGetValue(name, out DateTimeOffset retry) || now >= retry));
             if (planet is not null)
             {
                 _planetAttempts[planet] = now + PlanetRetryAfter;

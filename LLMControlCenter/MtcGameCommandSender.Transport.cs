@@ -1128,6 +1128,7 @@ internal sealed partial class MtcGameCommandSender
                 : [];
         SectorRivalGuard? rivalGuard = null;
         var planetNames = new List<string>();
+        var shieldedPlanets = new List<string>();
         bool inPlanetList = false;
         foreach (MtcServerPrompt displayLine in lines.Skip(start + 1))
         {
@@ -1153,15 +1154,20 @@ internal sealed partial class MtcGameCommandSender
             {
                 inPlanetList = false;
             }
-            if (inPlanetList && SectorPlanetEntry.Match(shown) is { Success: true } planetEntry)
+            if (inPlanetList && SectorPlanetLine.Parse(shown) is { } planetEntry)
             {
-                planetNames.Add(planetEntry.Groups["name"].Value.Trim());
+                planetNames.Add(planetEntry.Name);
+                if (planetEntry.Shielded)
+                {
+                    shieldedPlanets.Add(planetEntry.Name);
+                }
             }
         }
         return new SectorAlienScan(sector, federation, lines[start].Timestamp, aliens)
         {
             RivalGuard = rivalGuard,
             PlanetNames = planetNames,
+            ShieldedPlanetNames = shieldedPlanets,
             Warps = warps,
             Rivals = rivals,
             WeaponsWarningAt = warningAt

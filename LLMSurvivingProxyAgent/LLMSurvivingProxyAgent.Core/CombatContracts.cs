@@ -61,6 +61,9 @@ public sealed record SectorAlienScan(int? Sector, bool FederationSpace, DateTime
     /// <summary>The planets listed in the display ("Planets : (M) Name"), whoever owns them.</summary>
     public IReadOnlyList<string> PlanetNames { get; init; } = [];
 
+    /// <summary>Those of <see cref="PlanetNames"/> shown as shielded.</summary>
+    public IReadOnlyList<string> ShieldedPlanetNames { get; init; } = [];
+
     /// <summary>When an alien last announced "powering up weapons systems" in the recent text, if it did.</summary>
     public DateTimeOffset? WeaponsWarningAt { get; init; }
 }

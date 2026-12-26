@@ -476,7 +476,6 @@ internal sealed partial class MtcGameCommandSender
     }
 
     private static readonly Regex SectorDisplayHeader = new(@"^\s*Sector\s*:\s*(?<sector>\d+)\b", RegexOptions.Compiled);
-    private static readonly Regex SectorPlanetEntry = new(@"\((?<letter>[A-Z])\)\s+(?<name>.+?)\s*$", RegexOptions.Compiled);
 
     private static readonly Regex LandingListRow = new(
         @"^\s*<\s*\d+\s*>\s+(?<name>.+?)\s{2,}(?:Level\s+(?<level>\d+)|None)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -563,9 +562,9 @@ internal sealed partial class MtcGameCommandSender
                 {
                     inPlanets = false;
                 }
-                if (inPlanets && SectorPlanetEntry.Match(text) is { Success: true } planet)
+                if (inPlanets && SectorPlanetLine.Parse(text) is { } planet)
                 {
-                    planets.Add(planet.Groups["name"].Value);
+                    planets.Add(planet.Name);
                 }
             }
 

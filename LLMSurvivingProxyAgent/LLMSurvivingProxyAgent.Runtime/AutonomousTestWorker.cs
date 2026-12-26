@@ -8898,7 +8898,10 @@ public sealed partial class AutonomousTestWorker(
             [PlanetProduct.Equipment] = 13
         };
 
-        public bool CreationPending => PlanetRoles.Any(role => !Roles.ContainsKey(role));
+        /// <summary>The site holds as many planets as is safe: until then the farm works the ones it has.</summary>
+        public DateTimeOffset SiteFullUntil { get; set; }
+
+        public bool CreationPending => FarmNeedsPlanet(Roles.Keys, DateTimeOffset.UtcNow < SiteFullUntil);
 
         public bool ColonizePending =>
             Roles.Keys.Any(role => !RoleSaturated.Contains(role) &&
@@ -8907,6 +8910,22 @@ public sealed partial class AutonomousTestWorker(
     }
 
     private PlanetFarmState _planetFarm = new();
+    private const int SafePlanetsPerSector = 5; // one more is "potentially hazardous", and the launch is always called off
+    private static readonly TimeSpan SiteFullRecheck = TimeSpan.FromHours(1); // a planet may have left on a trade run
+
+    /// <summary>
+    /// Whether the farm still needs a new planet: a role is open and the site has room. At a full site the planets that have a
+    /// role are colonized instead (corp-a 02, 2026-12-26: a launch refused every 15 minutes, and no colonists carried).
+    /// </summary>
+    public static bool FarmNeedsPlanet(IReadOnlyCollection<PlanetProduct> filled, bool siteFull) =>
+        PlanetRoles.Any(role => !filled.Contains(role)) && (!siteFull || filled.Count == 0);
+
+    /// <summary>Whether a farm sector has no room for a launch, and no planet without a place that could be adopted or cleared.</summary>
+    public static bool FarmSiteFull(IReadOnlyCollection<string> standing, IEnumerable<string> placed) =>
+        standing.Count >= SafePlanetsPerSector && !standing.Except(placed, StringComparer.OrdinalIgnoreCase).Any();
+
+    public static bool GenesisRefusedForRoom(string message) =>
+        message.Contains("potentially hazardous", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Home farms keep "Farm N"; an away site's planets carry its sector so names never collide.</summary>
     private static string FarmPlanetName(int? awaySite, int sequence) =>
@@ -9226,6 +9245,11 @@ public sealed partial class AutonomousTestWorker(
             _nextFarmNamesPostAt = DateTimeOffset.UtcNow.AddMinutes(30);
             await PostTeamAsync(currentAgentId, "farmnames",
                 string.Join(";", _planetFarm.Roles.Select(role => $"{role.Key}={role.Value}")), cancellationToken).ConfigureAwait(false);
+        }
+        if (sector == farmSector && FarmSiteFull(planets.GetPlanetsInCurrentSector(currentAgentId, sector),
+                _planetFarm.Roles.Values.Concat(_planetFarm.DefensePlanets)))
+        {
+            _planetFarm.SiteFullUntil = DateTimeOffset.UtcNow + SiteFullRecheck;
         }
         PlanetCargoCounts cargo = planets.GetPlanetCargo(currentAgentId);
         // Stats printed before the routine's own last purchase or launch are stale; keep the local count then.
@@ -9630,6 +9654,15 @@ public sealed partial class AutonomousTestWorker(
                 {
                     logger.LogWarning(leaveException, "Could not lift off after a planet step failed.");
                 }
+            }
+
+            if (GenesisRefusedForRoom(exception.Message) && _planetFarm.Roles.Count > 0)
+            {
+                _planetFarm.SiteFullUntil = DateTimeOffset.UtcNow + SiteFullRecheck;
+                await SavePlanetFarmAsync(currentAgentId, "PlanetFarm",
+                    $"The {farmLabel} sector {farmSector} has no room for another planet: working the ones it has.", cancellationToken)
+                    .ConfigureAwait(false);
+                return AutonomousTestActionResult.StatusRefreshPending;
             }
 
             // A planet the landing list never shows (corp-a 03, 2026-12-20: "Meridian 03-1424-13" stands in another sector while the home list
