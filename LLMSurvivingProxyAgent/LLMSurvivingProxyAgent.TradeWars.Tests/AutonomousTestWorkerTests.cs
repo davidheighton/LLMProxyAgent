@@ -7418,7 +7418,8 @@ public sealed class AutonomousTestWorkerTests
         IAgentTeamStore? teamStore = null,
         string? teamId = null,
         string sessionName = "",
-        ITacticalJournal? tacticalJournal = null) =>
+        ITacticalJournal? tacticalJournal = null,
+        Microsoft.Extensions.Logging.ILogger<AutonomousTestWorker>? logger = null) =>
         new(
             "meridian",
             modelName,
@@ -7427,7 +7428,7 @@ public sealed class AutonomousTestWorkerTests
             situationProvider,
             actionProvider,
             commandSender,
-            NullLogger<AutonomousTestWorker>.Instance,
+            logger ?? NullLogger<AutonomousTestWorker>.Instance,
             moveTargetProvider,
             allowGameActions,
             maximumActionsPerSession,
@@ -7445,6 +7446,16 @@ public sealed class AutonomousTestWorkerTests
             teamId: teamId,
             sessionName: sessionName,
             tacticalJournal: tacticalJournal);
+
+    private sealed class RecordingLogger : Microsoft.Extensions.Logging.ILogger<AutonomousTestWorker>
+    {
+        public ConcurrentQueue<string> Lines { get; } = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId,
+            TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Lines.Enqueue(formatter(state, exception));
+    }
 
     private sealed class RecordingAgentTeamStore(IReadOnlyList<AgentTeamStatus> members)
         : IAgentTeamStore
@@ -7801,6 +7812,70 @@ public sealed class AutonomousTestWorkerTests
         }
     }
 
+    [Theory]
+    [InlineData(true)] // the move paid the toll; its prompt event was still queued
+    [InlineData(false)] // answered now: the route is planned afresh, as before
+    public async Task ATripGoesOnAfterATollTheMoveAlreadyPaid(bool alreadyAnswered)
+    {
+        var eventHub = new ProxyGameEventHub();
+        var commandSender = new RecordingCommandSender { EncountersAlreadyAnswered = alreadyAnswered };
+        var logger = new RecordingLogger();
+        var warps = new Dictionary<int, IReadOnlyList<int>>
+        {
+            [10] = [11],
+            [11] = [10, 12],
+            [12] = [11, 13],
+            [13] = [12]
+        };
+        using var worker = CreateWorker(
+            eventHub,
+            new MoveTrackingSituationProvider(10, commandSender),
+            new SequenceActionProvider(new AutonomousTestActionDecision(AutonomousTestAction.None, "Hold.")),
+            commandSender,
+            new SectorMoveTargetProvider(warps),
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
+            actionObjectiveProvider: new RecordingActionObjectiveProvider(
+                new AutonomousActionObjective("Upgrade the ship.", "The refurb budget is verified.")),
+            moveApprovalGate: new ImmediateMoveApprovalGate(),
+            gameWorldProvider: new GraphGameWorldProvider(warps, starDockSector: 13),
+            logger: logger);
+        int Moves() => commandSender.Commands.Count(command => command.Command == GameCommand.MoveToSector);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await DriveUntilMovesAsync(eventHub, commandSender, expectedMoves: 1);
+            eventHub.TryPublish(new ProxySessionEvent(
+                "meridian", new ProxyGameEvent(DateTimeOffset.UtcNow, "ServerPrompt", PromptSurface: "FighterEncounter")));
+            for (int prompt = 0; prompt < 20 && Moves() < 3; prompt++)
+            {
+                eventHub.TryPublish(new ProxySessionEvent(
+                    "meridian", new ProxyGameEvent(DateTimeOffset.UtcNow, "ServerPrompt", PromptSurface: "Command")));
+                await Task.Delay(100);
+            }
+
+            Assert.Contains(commandSender.Commands, command => command.Command == GameCommand.ResolveFighterEncounter);
+            Assert.Equal(3, Moves());
+            Assert.Equal(alreadyAnswered ? 0 : 1, logger.Lines.Count(line => line.Contains("encounter interrupted the route")));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public void OnlyAnEncounterTheShipIsNotThroughStopsItsTrip()
+    {
+        DateTimeOffset started = DateTimeOffset.UtcNow, met = started.AddSeconds(5);
+        Assert.True(AutonomousTestWorker.EncounterStopsTrip(met, null, started)); // also a retreat, which clears the mark
+        Assert.False(AutonomousTestWorker.EncounterStopsTrip(met, met, started));
+        Assert.True(AutonomousTestWorker.EncounterStopsTrip(met.AddSeconds(5), met, started)); // a later one
+        Assert.False(AutonomousTestWorker.EncounterStopsTrip(started.AddSeconds(-5), null, started));
+        Assert.False(AutonomousTestWorker.EncounterStopsTrip(null, null, started));
+    }
+
     [Fact]
     public async Task TravelRoutineStopsBeforeHazardousHop()
     {
@@ -8137,6 +8212,7 @@ public sealed class AutonomousTestWorkerTests
     {
         public ConcurrentQueue<GameCommandRequest> Commands { get; } = new();
         public GameCommand? FailCommand { get; init; }
+        public bool EncountersAlreadyAnswered { get; init; }
         public ConcurrentQueue<DateTimeOffset> UntrackedPortTradePrompts { get; } = new();
         public ConcurrentQueue<TradeProduct?> UntrackedFollowUpBuyProducts { get; } = new();
         public ConcurrentQueue<long?> UntrackedAvailableCredits { get; } = new();
@@ -8169,6 +8245,10 @@ public sealed class AutonomousTestWorkerTests
             if (request.Command == GameCommand.RequestShipInformation)
             {
                 StatusRequestSent.TrySetResult();
+            }
+            if (request.Command == GameCommand.ResolveFighterEncounter && EncountersAlreadyAnswered)
+            {
+                throw new FighterEncounterAnsweredException("Simulated later prompt.");
             }
             if (request.Command == FailCommand)
             {

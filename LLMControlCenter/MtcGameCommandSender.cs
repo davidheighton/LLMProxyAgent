@@ -1499,10 +1499,15 @@ internal sealed partial class MtcGameCommandSender(
             .Where(prompt => prompt.Timestamp <= now)
             .OrderByDescending(prompt => prompt.Timestamp)
             .FirstOrDefault();
-        if (latestPrompt is null ||
-            now - latestPrompt.Timestamp > MaximumPromptAge ||
-            !TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(latestPrompt.Text, out string surface) ||
-            !string.Equals(surface, "FighterEncounter", StringComparison.OrdinalIgnoreCase))
+        string surface = string.Empty;
+        bool recognized = latestPrompt is not null &&
+            TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(latestPrompt.Text, out surface);
+        bool atEncounter = recognized && string.Equals(surface, "FighterEncounter", StringComparison.OrdinalIgnoreCase);
+        if (recognized && !atEncounter)
+        {
+            throw new FighterEncounterAnsweredException($"The fighter encounter was already answered; the game is at '{surface}'.");
+        }
+        if (latestPrompt is null || !atEncounter || now - latestPrompt.Timestamp > MaximumPromptAge)
         {
             throw new InvalidOperationException(
                 "The fighter encounter was not answered because the latest live prompt is not a fresh fighter encounter.");

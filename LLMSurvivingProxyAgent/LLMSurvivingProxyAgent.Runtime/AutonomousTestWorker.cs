@@ -1117,6 +1117,13 @@ public sealed partial class AutonomousTestWorker(
                 {
                     throw;
                 }
+                catch (FighterEncounterAnsweredException)
+                {
+                    // This is the queued copy of a prompt the move answered, up to 40 s ago (corp-a 01 and 02, 2026-12-26: 41 times).
+                    // The toll is paid and the ship is through, so the trip goes on; stopping it had 01 shuttle between toll sectors.
+                    sessionState.AnsweredFighterEncounterAt = sessionState.LastFighterEncounterAt;
+                    statusStore?.SetActivity(agentId, "Fighter encounter was already answered during the move");
+                }
                 catch (Exception exception)
                 {
                     statusStore?.SetActivity(agentId, $"Fighter encounter response failed: {exception.Message}");
@@ -20866,6 +20873,7 @@ public sealed partial class AutonomousTestWorker(
                         encounterAt >= sentAt)
                     {
                         sessionState.HostileSectors.Add(pendingTarget);
+                        sessionState.AnsweredFighterEncounterAt = null; // answered by retreating: the trip did not get through
                         // A trip to that very sector is refused too: an encounter on the way no longer blocks the destination, and
                         // corp-a's CEO, sent to port 7963 for a planet trade, retreated from a rival's one fighter there 40 times in
                         // 25 minutes (2026-12-24 14:46-15:10). Blocked, the planet trade drops the port and picks another.
@@ -23185,7 +23193,7 @@ public sealed partial class AutonomousTestWorker(
             {
                 travelStopReason = "turns are below the travel reserve";
             }
-            else if (sessionState.LastFighterEncounterAt is { } encounterAt && encounterAt >= travel.StartedAt)
+            else if (EncounterStopsTrip(sessionState.LastFighterEncounterAt, sessionState.AnsweredFighterEncounterAt, travel.StartedAt))
             {
                 travelStopReason = "a fighter encounter interrupted the route";
             }
@@ -25104,6 +25112,10 @@ public sealed partial class AutonomousTestWorker(
             reason);
     }
 
+    /// <summary>An encounter since the trip began stops it, unless the move that met it already answered it and got through.</summary>
+    public static bool EncounterStopsTrip(DateTimeOffset? encounterAt, DateTimeOffset? answeredAt, DateTimeOffset tripStartedAt) =>
+        encounterAt >= tripStartedAt && encounterAt != answeredAt;
+
     /// <summary>
     /// A stopped trip blocks its destination for ten minutes, except when the stop says nothing about the destination: a
     /// three-minute movement pause (observed 2026-12-01 20:42-20:52: the Soyuz at home with 3 Fuel Ore could not reach the fuel
@@ -26662,6 +26674,8 @@ public sealed partial class AutonomousTestWorker(
         public List<int> RecentMoveTargets { get; } = [];
         public DateTimeOffset? ScriptPauseFirstSeenAt { get; set; }
         public DateTimeOffset? LastFighterEncounterAt { get; set; }
+        /// <summary>The value of <see cref="LastFighterEncounterAt"/> for an encounter the ship is already through.</summary>
+        public DateTimeOffset? AnsweredFighterEncounterAt { get; set; }
         public int StarDockShopperStartFailures { get; set; }
         /// <summary>Sectors the ship retreated from because of hostile (non-toll) fighters.</summary>
         public HashSet<int> HostileSectors { get; } = [];
@@ -26739,6 +26753,7 @@ public sealed partial class AutonomousTestWorker(
             RecentMoveTargets.Clear();
             ScriptPauseFirstSeenAt = null;
             LastFighterEncounterAt = null;
+            AnsweredFighterEncounterAt = null;
             HostileSectors.Clear();
             FedSpaceVisitedSectors.Clear();
             VisitedSectors.Clear();

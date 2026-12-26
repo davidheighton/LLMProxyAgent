@@ -351,6 +351,9 @@ public interface IAutonomousTestActionProvider
         CancellationToken cancellationToken = default);
 }
 
+/// <summary>The fighter encounter was already answered (a move answers the one it runs into): the game is at a later prompt.</summary>
+public sealed class FighterEncounterAnsweredException(string message) : InvalidOperationException(message);
+
 public interface IGameCommandSender
 {
     Task SendAsync(
