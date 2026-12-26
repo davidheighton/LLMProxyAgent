@@ -548,7 +548,7 @@ function New-Corp($CorpConfig) {
     $mtc = Join-Path $stage "MTC.exe"
     $harness = Join-Path $stage "harness\$HarnessExeName"
     Confirm-SharedConfig $CorpConfig
-    Start-CorpConsole $mtc $CorpConfig.TeamId
+    Invoke-Change "open the corp console" { Start-CorpConsole $mtc $CorpConfig.TeamId }
 
     Write-Step "Harness"
     $arguments = @("run", "--base-profile", "`"$($CorpConfig.BaseProfile)`"", "--episodes", $CorpConfig.MemberCount,
@@ -634,7 +634,7 @@ function Start-Corp($CorpConfig) {
         if ($reset.ExitCode -ne 0) { throw "corp-reset failed." }
     } | Out-Null
 
-    Start-CorpConsole $mtc $CorpConfig.TeamId
+    Invoke-Change "open the corp console" { Start-CorpConsole $mtc $CorpConfig.TeamId }
 
     Write-Step "Harness"
     $arguments = @("resume", "--batch", $CorpConfig.Batch, "--team-id", $CorpConfig.TeamId, "--agents", $agentList,
