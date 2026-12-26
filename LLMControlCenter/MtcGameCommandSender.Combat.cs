@@ -2746,6 +2746,7 @@ internal sealed partial class MtcGameCommandSender
         int? oursLeft = null;
         int? theirsLast = null;
         bool retreated = false;
+        bool waveRefused = false;
         var order = new SectorAssaultOrder(0, Math.Max(1, maxWave), Math.Max(1.0, minRatio), DateTimeOffset.MaxValue);
         PlanetDialogResult result = await RunPlanetDialogAsync(
             $"Assault on {planetName}",
@@ -2765,18 +2766,27 @@ internal sealed partial class MtcGameCommandSender
                         {
                             (oursLeft, theirsLast) = ((int)Math.Min(odds.Ours, int.MaxValue), (int)Math.Min(odds.Theirs, int.MaxValue));
                         }
-                        int wave = AssaultWave(order, oursLeft ?? shownMax, theirsLast ?? 0) ?? Math.Min(shownMax, maxWave);
-                        wave = Math.Clamp(wave, 1, shownMax);
+                        // Odds too poor or never shown: send nothing, and retreat at the option list.
+                        int wave = waveRefused ? 0 : FighterAssault.PlanetWave(order, oursLeft, theirsLast, shownMax);
+                        if (wave == 0)
+                        {
+                            waveRefused = true;
+                            retreated = true;
+                        }
                         sent += wave;
                         return wave.ToString(CultureInfo.InvariantCulture);
                     },
                     AppendEnter: true, MaxUses: 8),
                 new(PlanetFightOptionPrompt, (_, _) =>
                     {
+                        if (waveRefused)
+                        {
+                            return "R";
+                        }
                         if (LatestFighterOdds(startedAt) is { } odds)
                         {
                             (oursLeft, theirsLast) = ((int)Math.Min(odds.Ours, int.MaxValue), (int)Math.Min(odds.Theirs, int.MaxValue));
-                            if (AssaultWave(order, odds.Ours, odds.Theirs) is null)
+                            if (FighterAssault.Wave(order, odds.Ours, odds.Theirs) is null)
                             {
                                 retreated = true;
                                 return "R";
@@ -2798,7 +2808,7 @@ internal sealed partial class MtcGameCommandSender
                         if (defenders is { } shown)
                         {
                             theirsLast = shown;
-                            if (AssaultWave(order, maxWave, shown) is null)
+                            if (FighterAssault.Wave(order, maxWave, shown) is null)
                             {
                                 retreated = true;
                                 return "Y";

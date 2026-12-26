@@ -76,6 +76,14 @@ public sealed class PlanetScannerTests
     public void TheEmporiumsAnswerSettlesTheShipOnlyWhenItWentThrough(string line, bool settled) =>
         Assert.Equal(settled, AutonomousTestWorker.PlanetScannerSettled([line]));
 
+    [Theory]
+    [InlineData("Planet Scanner installed.", false)]
+    [InlineData("You already have a Planet Scanner.", false)]
+    [InlineData("Sorry, your ship can't carry a Planet Scanner.", true)]
+    [InlineData("Your ship cannot carry one of those.", true)]
+    public void AHullThatCannotCarryAScannerIsNotTakenToHaveOne(string line, bool unsupported) =>
+        Assert.Equal(unsupported, AutonomousTestWorker.PlanetScannerUnsupported([line]));
+
     [Fact]
     public void NothingSaidLeavesTheShipUnsettled() => Assert.False(AutonomousTestWorker.PlanetScannerSettled([]));
 }

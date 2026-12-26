@@ -9648,10 +9648,8 @@ public sealed partial class AutonomousTestWorker(
 
             // A planet the landing list never shows (corp-a 03, 2026-12-20: "Meridian 03-1424-13" stands in another sector while the home list
             // held #35, #42 and #80) is tried every 15 minutes for hours. Three misses and the bot forgets it, wherever it was kept.
-            if (exception is InvalidDataException &&
-                System.Text.RegularExpressions.Regex.Match(exception.Message, @"^Landing on (?<name>.+?) stopped at an unrecognized prompt: 'Land on which planet") is { Success: true } missed)
+            if (exception is InvalidDataException && PlanetMissingFromLandingList(exception.Message) is { } lostName)
             {
-                string lostName = missed.Groups["name"].Value;
                 int misses = _planetLandMisses.GetValueOrDefault(lostName) + 1;
                 _planetLandMisses[lostName] = misses;
                 if (misses >= 3)
@@ -10988,6 +10986,11 @@ public sealed partial class AutonomousTestWorker(
         return RecordPlanetStep(currentAgentId, situation, "Funded a corp mate's new ship", "GiveCredits",
             $"Gave {amount:N0} credits to {recipient}: " + string.Join(" | ", given.TakeLast(4)));
     }
+
+    /// <summary>The planet a failed landing did not find in the landing list, or null when it failed for another reason.</summary>
+    public static string? PlanetMissingFromLandingList(string message) =>
+        Regex.Match(message, @"^(?:Landing on (?<name>.+?) stopped at an unrecognized prompt: 'Land on which planet|(?<name>.+?) is not in the landing list\.)")
+            is { Success: true } missed ? missed.Groups["name"].Value : null;
 
     private const int TeamMessageBatchSize = 500; // SqliteAgentTeamStore.GetMessagesAsync's LIMIT
 
@@ -20121,6 +20124,12 @@ public sealed partial class AutonomousTestWorker(
             OwnShipType(hunterSnapshot.Ship?.ShipType);
         }
         CaptureLoginAvoids(currentAgentId, situation);
+        if (fedBanterProvider is not null)
+        {
+            // Every cycle, before World Trade and other early returns: the server lines kept are few, and a busy earner lost a
+            // taunt before its next idle prompt. Speaking still waits for a free Command prompt.
+            ListenToFedComm(currentAgentId, situation);
+        }
         ExpireAvoids(currentAgentId);
         // An unverified move pauses movement, but only briefly: a permanent stop left two Enterprises unable to leave
         // their sectors for the rest of the session (observed 2026-11-25, "Travel ... stopped: movement is disabled"

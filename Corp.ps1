@@ -107,6 +107,42 @@ function Get-Property($Object, [string] $Name, $Default) {
     return $Default
 }
 
+# The config text with one corp's batch set, and everything else as written; $null when that corp's entry cannot be changed safely.
+# Only the text of the entry itself is edited: an entry without a batch once took the next corp's.
+function Set-CorpBatchText([string] $Text, [string] $Name, [string] $Batch) {
+    $starts = New-Object System.Collections.Stack
+    $inString = $false
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $c = $Text[$i]
+        if ($inString) {
+            if ($c -eq '\') { $i++ } elseif ($c -eq '"') { $inString = $false }
+            continue
+        }
+        if ($c -eq '"') { $inString = $true }
+        elseif ($c -eq '{') { $starts.Push($i) }
+        elseif ($c -eq '}' -and $starts.Count -gt 0) {
+            $start = $starts.Pop()
+            $entry = $Text.Substring($start, $i - $start + 1)
+            try { $parsed = $entry | ConvertFrom-Json } catch { continue }
+            if ((Get-Property $parsed "name" "") -ne $Name) { continue }
+            $value = '"' + $Batch + '"'
+            $batchField = [regex] '("batch"\s*:\s*)(?:"[^"]*"|null)'
+            $nameField = [regex] '(?<line>(?<indent>[ \t]*)"name"\s*:\s*"(?:[^"\\]|\\.)*")'
+            if ($batchField.IsMatch($entry)) { $changed = $batchField.Replace($entry, ('${1}' + $value), 1) }
+            else {
+                $newline = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
+                $changed = $nameField.Replace($entry, ('${line},' + $newline + '${indent}"batch": ' + $value), 1)
+            }
+            $result = $Text.Substring(0, $start) + $changed + $Text.Substring($i + 1)
+            # Checked before it is written: the right corp has the batch.
+            try { $check = @(($result | ConvertFrom-Json).corps | Where-Object { $_.name -eq $Name }) } catch { return $null }
+            if ($check.Count -eq 1 -and (Get-Property $check[0] "batch" "") -eq $Batch) { return $result }
+            return $null
+        }
+    }
+    return $null
+}
+
 function Read-CorpConfig {
     if (-not (Test-Path $Config)) { throw "Corp config not found: $Config (see docs\CORP_LAUNCHER.md)." }
     $file = Get-Content $Config -Raw | ConvertFrom-Json
@@ -540,10 +576,9 @@ function New-Corp($CorpConfig) {
     Write-Ok "Batch $batch."
 
     # Record it: a targeted edit keeps the rest of corps.json as written.
-    $text = Get-Content $Config -Raw
-    $pattern = '("name"\s*:\s*"' + [regex]::Escape($CorpConfig.Name) + '"[\s\S]*?"batch"\s*:\s*)"[^"]*"'
-    if ($text -notmatch $pattern) { throw "Could not find the batch line of '$($CorpConfig.Name)' in $Config; set it to $batch by hand." }
-    [System.IO.File]::WriteAllText($Config, [regex]::Replace($text, $pattern, ('${1}"' + $batch + '"'), 1))
+    $text = Set-CorpBatchText (Get-Content $Config -Raw) $CorpConfig.Name $batch
+    if (-not $text) { throw "Could not record the batch of '$($CorpConfig.Name)' in $Config; set it to $batch by hand." }
+    [System.IO.File]::WriteAllText((Resolve-Path $Config).ProviderPath, $text)
     Write-Ok "Recorded the batch in $Config."
     if ($NoWait) { return }
     $updated = Read-CorpConfig

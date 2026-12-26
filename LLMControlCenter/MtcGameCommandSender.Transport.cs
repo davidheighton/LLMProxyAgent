@@ -1138,9 +1138,7 @@ internal sealed partial class MtcGameCommandSender
                 break;
             }
             if (RivalFightersLine.Match(shown) is { Success: true } guard &&
-                !guard.Groups["who"].Value.Contains("your", StringComparison.OrdinalIgnoreCase) &&
-                !guard.Groups["who"].Value.Contains("Ferrengi", StringComparison.OrdinalIgnoreCase) &&
-                !Regex.IsMatch(guard.Groups["who"].Value, @"\baliens?\b", RegexOptions.IgnoreCase))
+                FighterAssault.IsRivalGuardOwner(guard.Groups["who"].Value))
             {
                 rivalGuard = new SectorRivalGuard(
                     ParseCombatNumber(guard.Groups["n"].Value) ?? 0,

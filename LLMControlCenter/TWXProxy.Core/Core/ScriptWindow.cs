@@ -327,8 +327,7 @@ namespace TWXProxy.Core
             _menus.Clear();
             foreach (MenuItem menuItem in _menuItems)
             {
-                if (!_menus.ContainsKey(menuItem.Name))
-                    _menus[menuItem.Name] = menuItem;
+                _menus[menuItem.Name] = menuItem; // the newest wins here too, as in AddCustomMenu
             }
 
             if (_menuStack.Count > 0)

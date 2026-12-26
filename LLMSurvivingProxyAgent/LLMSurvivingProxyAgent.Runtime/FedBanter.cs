@@ -27,9 +27,20 @@ public static class FedBanter
         @"\ben route\b|\bbound for\b|\bon my way\b|\bon our way\b|\bwarp(?:ing)? (?:to|into|in)\b|\bgoing to\b|\bnav ?point|\broute\b|\bdeadend|\bdead end|\bbubble",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    // Travel plans and strength in plain words ("I'll visit Terra tomorrow", "our citadel has a million fighters"): named places,
+    // someone of ours going somewhere, and written-out quantities. Withholding a harmless line costs nothing, so this errs wide.
+    private static readonly Regex PlansOrStrength = new(
+        @"\bterra\b|\bstar ?dock\b|\brylos\b|\balpha centauri\b|\bfed(?:eration)? ?space\b|\bcitadel|\bgenesis\b|" +
+        @"\b(?:I|we)(?:'ll|'m|'re|'d)?\b[^.!?]{0,30}\b(?:visit|travel|fly|flying|head|leave|leaving|arriv|return|dock|land(?:ing)?\b|jump|cruis|sail)|" +
+        @"\b(?:I|we)(?:'ll| will|'m going| are going|'re going| am going)\b[^.!?]*\b(?:tomorrow|tonight|soon|later|next)\b|" +
+        @"\b(?:dozens?|hundreds?|thousands?|millions?|billions?|trillions?)\b|" +
+        @"\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b" +
+        @"[^.!?]{0,20}\b(?:fighters?|shields?|holds?|planets?|ships?|credits?|mines?|torpedo\w*|warps?|hops?|days?|hours?|minutes?)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     // Anything that gives away an automated player, or our own machinery.
     private static readonly Regex Unhuman = new(
-        @"\bA\.?I\b|\bbots?\b|\bLLM\b|\blanguage model|\bmodel\b|\bagents?\b|\bprompt|\bautomated|\blearner|\bharness|\bcorp-[ab]\b|\bollama|\bJSON\b",
+        @"\bartificial|\bintelligence\b|\bmachines?\b|\bcomputers?\b|\bprogram(?:s|med|ming)?\b|\balgorithm|\bneural\b|\bnot (?:a )?(?:real )?human\b|\bA\.?I\b|\bbots?\b|\bLLM\b|\blanguage model|\bmodel\b|\bagents?\b|\bprompt|\bautomated|\blearner|\bharness|\bcorp-[ab]\b|\bollama|\bJSON\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>The Fed comm lines among the server's lines, newest last, each marked as ours or a corp mate's where it is.</summary>
@@ -105,7 +116,7 @@ public static class FedBanter
             int cut = line.LastIndexOf(' ', MaximumLength);
             line = (cut > MaximumLength / 2 ? line[..cut] : line[..MaximumLength]).TrimEnd();
         }
-        if (Revealing.IsMatch(line) || Unhuman.IsMatch(line) ||
+        if (Revealing.IsMatch(line) || PlansOrStrength.IsMatch(line) || Unhuman.IsMatch(line) ||
             privateTerms.Any(term => !string.IsNullOrWhiteSpace(term) && term.Length >= 3 &&
                                      line.Contains(term, StringComparison.OrdinalIgnoreCase)))
         {

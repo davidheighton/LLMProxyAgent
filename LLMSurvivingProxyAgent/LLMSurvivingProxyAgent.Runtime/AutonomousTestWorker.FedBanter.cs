@@ -40,8 +40,6 @@ public sealed partial class AutonomousTestWorker
         {
             return null;
         }
-        ListenToFedComm(currentAgentId, situation);
-
         if (_fedBanterTask is { IsCompleted: true } finished)
         {
             _fedBanterTask = null;

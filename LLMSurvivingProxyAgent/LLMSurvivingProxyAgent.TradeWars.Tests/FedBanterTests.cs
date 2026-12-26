@@ -48,6 +48,13 @@ public sealed class FedBanterTests
     [InlineData("Beep boop, I am just a bot.")]
     [InlineData("As an AI I cannot taunt.")]
     [InlineData("Meridian 03-1424-14 holds the line.")]
+    [InlineData("I'll visit Terra tomorrow.")]
+    [InlineData("We're leaving soon, don't wait up.")]
+    [InlineData("Our citadel has a million fighters.")]
+    [InlineData("Try me, I have fifty thousand reasons to win.")]
+    [InlineData("We fly seven warships and you fly a bucket.")]
+    [InlineData("I am artificial intelligence.")]
+    [InlineData("I'm only a computer program, but I still win.")]
     public void WithholdsLinesThatRevealPlacesPlansOrAutomation(string said) =>
         Assert.Null(FedBanter.Safe(said, ["Meridian 03-1424-14"]));
 
@@ -55,6 +62,8 @@ public sealed class FedBanterTests
     [InlineData("Halcyon couldn't haggle a fair price at a flea market.", "Halcyon couldn't haggle a fair price at a flea market.")]
     [InlineData("\u201CNice ship, Nyrael \u2014 did it come with training wheels?\u201D", "Nice ship, Nyrael - did it come with training wheels?")]
     [InlineData("`'= Stay frosty out there.", "Stay frosty out there.")]
+    [InlineData("I've seen scrap heaps with better pilots than you.", "I've seen scrap heaps with better pilots than you.")]
+    [InlineData("We never lose, you just run out of excuses.", "We never lose, you just run out of excuses.")]
     public void KeepsBanterAsPlainText(string said, string expected) =>
         Assert.Equal(expected, FedBanter.Safe(said, []));
 

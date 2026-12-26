@@ -183,6 +183,7 @@ public sealed partial class AutonomousTestWorker
     public const long PlanetScannerBuyMinimumCredits = 150_000;
     public const long PlanetScannerWarMinimumCredits = 50_000;
     private string? _planetScannerShip;
+    private string? _planetScannerUnsupportedShip;
     private DateTimeOffset _planetScannerBlockedUntil;
 
     private static string ShipKey(GameSnapshot snapshot) => $"{snapshot.Ship?.ShipType}|{snapshot.Ship?.Name}";
@@ -199,6 +200,14 @@ public sealed partial class AutonomousTestWorker
                           line.Contains("can't carry", StringComparison.OrdinalIgnoreCase) ||
                           line.Contains("cannot carry", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Whether the Emporium said this hull cannot carry a Planet Scanner: settled, but there is none aboard.</summary>
+    public static bool PlanetScannerUnsupported(IEnumerable<string> lines) =>
+        lines.Any(line => line.Contains("can't carry", StringComparison.OrdinalIgnoreCase) ||
+                          line.Contains("cannot carry", StringComparison.OrdinalIgnoreCase));
+
+    private bool PlanetScannerCannotFit(GameSnapshot snapshot) =>
+        string.Equals(_planetScannerUnsupportedShip, ShipKey(snapshot), StringComparison.OrdinalIgnoreCase);
+
     /// <summary>At StarDock: buys the Planet Scanner for a ship that lacks it, once the ship can spare the credits.</summary>
     private async Task<AutonomousTestActionResult?> TryBuyPlanetScannerAsync(
         string currentAgentId,
@@ -211,7 +220,7 @@ public sealed partial class AutonomousTestWorker
         CancellationToken cancellationToken)
     {
         bool warShip = _team.RivalPosture != RivalPosture.Defensive && FightRole is not (RoleEarner or RoleColonizer or RoleOps);
-        if (string.IsNullOrWhiteSpace(teamId) || sector != dock || PlanetScannerAboard(snapshot) ||
+        if (string.IsNullOrWhiteSpace(teamId) || sector != dock || PlanetScannerAboard(snapshot) || PlanetScannerCannotFit(snapshot) ||
             GameplayRewardCalculator.IsEscapePod(snapshot) || DateTimeOffset.UtcNow < _planetScannerBlockedUntil ||
             snapshot.Ship?.Fighters is < OutfitMinimumFighters || snapshot.Shields is < OutfitMinimumShields ||
             // A hull order comes first: the scanner is bought from what is left.
@@ -222,7 +231,11 @@ public sealed partial class AutonomousTestWorker
         }
         _planetScannerBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
         IReadOnlyList<string> reply = await shipyard.BuyEmporiumEquipmentAsync(currentAgentId, 'F', cancellationToken).ConfigureAwait(false);
-        if (PlanetScannerSettled(reply))
+        if (PlanetScannerUnsupported(reply))
+        {
+            _planetScannerUnsupportedShip = ShipKey(snapshot);
+        }
+        else if (PlanetScannerSettled(reply))
         {
             _planetScannerShip = ShipKey(snapshot);
         }
@@ -332,7 +345,8 @@ public sealed partial class AutonomousTestWorker
         // A planet assault needs the Planet Scanner, which shows a planet's defenses before landing: fetch it from StarDock first.
         if (!PlanetScannerAboard(snapshot) && usable >= PlanetAssaultMinimumFighters && _rivalSites.Values.Any(site => site.Planets.Count > 0))
         {
-            if (_lastKnownStarDockSector is { } stardock && sector != stardock)
+            // A hull that cannot carry one assaults no planet, and makes no trips for it.
+            if (!PlanetScannerCannotFit(snapshot) && _lastKnownStarDockSector is { } stardock && sector != stardock)
             {
                 _nextWarStepAt = now.AddMinutes(2);
                 return await StartPlanetTravelAsync(currentAgentId, sessionState, situation, sector, stardock, "StarDock",

@@ -640,8 +640,9 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                 TradeProduct.Organics => Core.ProductType.Organics,
                 _ => Core.ProductType.Equipment
             };
+            // A fresh zero is an exhausted buyer, not a missing observation.
             LastBuyer = IsFresh(currentPort.Update) &&
-                currentPort.ProductAmount.TryGetValue(productType, out ushort demand) && demand > 0
+                currentPort.ProductAmount.TryGetValue(productType, out ushort demand)
                 ? new BuyerObservation(sale, demand, new DateTimeOffset(currentPort.Update.ToUniversalTime()))
                 : null;
             return Task.FromResult<AutonomousPortTradeOpportunity?>(sale);

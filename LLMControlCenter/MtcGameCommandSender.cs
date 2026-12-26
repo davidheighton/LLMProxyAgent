@@ -1464,13 +1464,6 @@ internal sealed partial class MtcGameCommandSender(
         return match.Success && Enum.IsDefined(product) && maximumQuantity >= 0;
     }
 
-    /// <summary>
-    /// Answers the "Option? (A,D,I,R,P,S,?)" prompt shown on entering a sector guarded by another player's fighters:
-    /// pays a toll when one is offered (cheap, no combat), otherwise retreats to the previous sector. Never attacks.
-    /// A Y/N confirmation after the choice is accepted; the method returns at the next Command prompt.
-    /// </summary>
-    private sealed record SectorAssaultOrder(int Sector, int MaxWave, double MinRatio, DateTimeOffset Until);
-
     private SectorAssaultOrder? _sectorAssault;
 
     /// <summary>Orders the next rival-fighter encounter fought rather than paid or fled (see IAutonomousCombatOperations).</summary>
@@ -1478,17 +1471,6 @@ internal sealed partial class MtcGameCommandSender(
     {
         ValidateAgentId(agentId);
         _sectorAssault = new SectorAssaultOrder(sector, Math.Max(1, maxWave), Math.Max(1.0, minRatio), DateTimeOffset.UtcNow + validFor);
-    }
-
-    /// <summary>The next wave of an assault, or null when our fighters no longer stand at the order's ratio over theirs.</summary>
-    private static int? AssaultWave(SectorAssaultOrder order, long ours, long theirs)
-    {
-        if (theirs <= 0 || ours < theirs * order.MinRatio || ours - 1000 < 1)
-        {
-            return null;
-        }
-        long wave = Math.Min(Math.Min(order.MaxWave, ours - 1000), theirs + theirs / 2 + 100);
-        return (int)Math.Max(1, Math.Min(wave, int.MaxValue));
     }
 
     private (long Ours, long Theirs)? LatestFighterOdds(DateTimeOffset since)
@@ -1504,6 +1486,12 @@ internal sealed partial class MtcGameCommandSender(
         return null;
     }
 
+    /// <summary>
+    /// Answers the "Option? (A,D,I,R,P,S,?)" prompt shown on entering a sector guarded by another player's fighters:
+    /// pays a toll when one is offered (cheap, no combat), otherwise retreats to the previous sector. Attacks only alien
+    /// guards at overwhelming odds, or the guards of the one sector an assault order names.
+    /// A Y/N confirmation after the choice is accepted; the method returns at the next Command prompt.
+    /// </summary>
     private async Task ResolveFighterEncounterAsync(CancellationToken cancellationToken)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -1562,12 +1550,18 @@ internal sealed partial class MtcGameCommandSender(
                       ours >= guards * 3L + 2000 &&
                       (latestPrompt.Text.Contains("A,", StringComparison.OrdinalIgnoreCase) ||
                        !latestPrompt.Text.Contains('(', StringComparison.Ordinal));
-        // An armed assault on a rival's guard fighters: fight while our fighters stay ahead by the order's ratio.
-        SectorAssaultOrder? assault = _sectorAssault is { } armed && DateTimeOffset.UtcNow < armed.Until ? armed : null;
+        // An armed assault on a rival's guard fighters: fight while our fighters stay ahead by the order's ratio, and only in the
+        // sector the order names. It is used up here, whatever comes of it: another assault needs another order.
+        SectorAssaultOrder? assault = FighterAssault.OrderFor(_sectorAssault,
+            (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= tollWindowStart).Select(line => line.Text), DateTimeOffset.UtcNow);
+        if (assault is not null)
+        {
+            _sectorAssault = null;
+        }
         int assaultRoundsLeft = 0;
         int assaultWave = 0;
         if (!attack && assault is not null && LatestFighterOdds(tollWindowStart) is { } firstOdds &&
-            AssaultWave(assault, firstOdds.Ours, firstOdds.Theirs) is { } firstWave)
+            FighterAssault.Wave(assault, firstOdds.Ours, firstOdds.Theirs) is { } firstWave)
         {
             attack = true;
             assaultWave = firstWave;
@@ -1630,7 +1624,7 @@ internal sealed partial class MtcGameCommandSender(
                 string.Equals(assaultSurface, "FighterEncounter", StringComparison.OrdinalIgnoreCase))
             {
                 assaultRoundsLeft--;
-                if (LatestFighterOdds(submittedAt) is { } nowOdds && AssaultWave(assault, nowOdds.Ours, nowOdds.Theirs) is { } nextWave)
+                if (LatestFighterOdds(submittedAt) is { } nowOdds && FighterAssault.Wave(assault, nowOdds.Ours, nowOdds.Theirs) is { } nextWave)
                 {
                     attackWave = nextWave;
                     MtcRpcActionResult again = await submitCommand("A", false).WaitAsync(cancellationToken).ConfigureAwait(false);

@@ -162,11 +162,13 @@ public static class EconomicForkClassifier
 
         Sale();
         Travel();
-        return Finish(unknown ? EconomicForkKind.Indeterminate : options.Select(o => o.Kind).Distinct().Count() switch
+        // Two proven approaches are a fork whatever else is unproven; missing evidence matters only while it could still make one.
+        return Finish(options.Select(o => o.Kind).Distinct().Count() switch
         {
-            0 => EconomicForkKind.Blocked,
+            > 1 => EconomicForkKind.Multiple,
+            _ when unknown => EconomicForkKind.Indeterminate,
             1 => EconomicForkKind.Single,
-            _ => EconomicForkKind.Multiple
+            _ => EconomicForkKind.Blocked
         });
     }
 }

@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\LLMControlCenter\CoachInputInterceptor.cs" Link="Linked\CoachInputInterceptor.cs" />
+    <Compile Include="..\..\LLMControlCenter\FighterAssault.cs" Link="Linked\FighterAssault.cs" />
     <None Include="..\artifacts\trade-wars-v1.13.3.seedpkg" Link="testdata\trade-wars-v1.13.3.seedpkg" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

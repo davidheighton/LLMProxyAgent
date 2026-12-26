@@ -30,45 +30,24 @@ public sealed partial class AutonomousTestWorker
         System.IO.Path.GetDirectoryName(ShieldStoreEmptyPath)!,
         $"planet-shield-depots-{(string.IsNullOrWhiteSpace(teamId) ? "solo" : string.Concat(teamId.Where(char.IsLetterOrDigit)))}.txt");
 
-    /// <summary>One home planet as a shield depot: its last read stock, and until when it is known to have no citadel.</summary>
-    private sealed record ShieldDepotState(int Stock, DateTimeOffset NoCitadelUntil);
-
-    /// <summary>Every planet with a shield generator is a depot (user, 2026-12-22): "name|stock|no-citadel-until" lines.</summary>
+    /// <summary>Every planet with a shield generator is a depot (user, 2026-12-22). Empty when the file cannot be read just now.</summary>
     private Dictionary<string, ShieldDepotState> ReadShieldDepots()
     {
-        var depots = new Dictionary<string, ShieldDepotState>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            if (!System.IO.File.Exists(ShieldDepotsPath))
-            {
-                return depots;
-            }
-            foreach (string line in System.IO.File.ReadAllLines(ShieldDepotsPath))
-            {
-                string[] parts = line.Split('|');
-                if (parts.Length == 3 && parts[0].Length > 0 &&
-                    int.TryParse(parts[1], out int stock) &&
-                    DateTimeOffset.TryParse(parts[2], null, System.Globalization.DateTimeStyles.RoundtripKind, out DateTimeOffset until))
-                {
-                    depots[parts[0]] = new ShieldDepotState(stock, until);
-                }
-            }
+            return ShieldDepotFile.Read(ShieldDepotsPath);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
+            return new Dictionary<string, ShieldDepotState>(StringComparer.OrdinalIgnoreCase);
         }
-        return depots;
     }
 
     private void WriteShieldDepot(string planet, Func<ShieldDepotState, ShieldDepotState> update)
     {
         try
         {
-            Dictionary<string, ShieldDepotState> depots = ReadShieldDepots();
-            depots[planet] = update(depots.GetValueOrDefault(planet) ?? new ShieldDepotState(0, DateTimeOffset.MinValue));
-            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(ShieldDepotsPath)!);
-            System.IO.File.WriteAllLines(ShieldDepotsPath, depots.Select(depot =>
-                $"{depot.Key}|{depot.Value.Stock.ToString(System.Globalization.CultureInfo.InvariantCulture)}|{depot.Value.NoCitadelUntil:O}"));
+            ShieldDepotFile.Update(ShieldDepotsPath, planet, update);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

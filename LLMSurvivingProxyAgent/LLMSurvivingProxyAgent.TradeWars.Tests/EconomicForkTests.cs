@@ -110,6 +110,19 @@ public sealed class EconomicForkTests
     }
 
     [Fact]
+    public void AnUnprovenExtraRouteDoesNotHideAProvenFork()
+    {
+        var unproven = new AutonomousTravelDestination(77, "Class 0", 1) { VerifiedDirectRoute = false };
+        var facts = Facts with { ClassZeroSector = 77 };
+        var fork = Fork(Context with { TravelDestinations = [Dock, unproven] }, facts);
+        Assert.Equal(EconomicForkKind.Multiple, fork.Kind);
+        Assert.Equal(new[] { "sell", "travel:55" }, fork.Options.Select(o => o.Id));
+        // With one approach proven, the missing sale proof could still make a fork.
+        Assert.Equal(EconomicForkKind.Indeterminate,
+            Fork(Context with { TravelDestinations = [Dock, unproven] }, facts with { SaleVerified = null }).Kind);
+    }
+
+    [Fact]
     public void SafetyAndMandatoryOwnershipPrecedeDiscretion()
     {
         Assert.Equal(EconomicForkKind.Emergency, Fork(Context with { ActiveTravel = Dock }, Facts with { Emergency = true }).Kind);
