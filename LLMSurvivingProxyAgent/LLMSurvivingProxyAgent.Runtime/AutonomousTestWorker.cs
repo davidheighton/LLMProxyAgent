@@ -10383,6 +10383,11 @@ public sealed partial class AutonomousTestWorker(
         _corpChatQueue.Add((line, DateTimeOffset.UtcNow));
     }
 
+    /// <summary>Every member has tuned the private channel, so nothing goes out where strangers might hear.</summary>
+    private bool CorpRadioReady() =>
+        _team.Joined && _team.ChannelSet && _team.Channel is not null && _team.ShipTypes.Count > 0 &&
+        _team.ShipTypes.Keys.All(member => _team.ChannelMembers.Contains(member));
+
     /// <summary>
     /// Says the queued lines on the corp channel, one transmission at a time, only once every member has tuned the
     /// private channel (so nothing goes out on a channel strangers might hear) and only at an idle Command prompt.
@@ -10397,12 +10402,8 @@ public sealed partial class AutonomousTestWorker(
         if (_corpChatQueue.Count == 0 ||
             DateTimeOffset.UtcNow < _nextCorpChatAt ||
             !allowGameActions ||
-            !_team.Joined ||
-            !_team.ChannelSet ||
-            _team.Channel is null ||
+            !CorpRadioReady() ||
             sessionState.WorldTradeModeStarted ||
-            _team.ShipTypes.Count == 0 ||
-            !_team.ShipTypes.Keys.All(member => _team.ChannelMembers.Contains(member)) ||
             gameScriptRunner is not IAutonomousPlanetOperations radio ||
             !IsCommandPromptEligible(situation))
         {
@@ -11823,9 +11824,18 @@ public sealed partial class AutonomousTestWorker(
         }
         if (_team.Joined && _team.ChannelSet && !_team.GreetingSent)
         {
+            try
+            {
+                await corp.SendSubspaceMessageAsync(currentAgentId, $"{alias} reporting in on the corp channel.", cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (InvalidOperationException exception)
+            {
+                // The radio is in use, or a script is running: say hello on a later pass.
+                logger.LogInformation("Corp greeting not sent for agent {AgentId}: {Message}", currentAgentId, exception.Message);
+                return null;
+            }
             _team.GreetingSent = true;
-            await corp.SendSubspaceMessageAsync(currentAgentId, $"{alias} reporting in on the corp channel.", cancellationToken)
-                .ConfigureAwait(false);
             await PostTeamAsync(currentAgentId, "greeting", $"{alias}: said hello on the private sub-space channel.", cancellationToken)
                 .ConfigureAwait(false);
             return null;
@@ -20246,11 +20256,12 @@ public sealed partial class AutonomousTestWorker(
             OwnShipType(hunterSnapshot.Ship?.ShipType);
         }
         CaptureLoginAvoids(currentAgentId, situation);
+        ObserveCommsSettings(currentAgentId, situation);
         if (fedBanterProvider is not null)
         {
             // Every cycle, before World Trade and other early returns: the server lines kept are few, and a busy earner lost a
             // taunt before its next idle prompt. Speaking still waits for a free Command prompt.
-            ListenToFedComm(currentAgentId, situation);
+            await ListenToFedCommAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false);
         }
         ExpireAvoids(currentAgentId);
         // An unverified move pauses movement, but only briefly: a permanent stop left two Enterprises unable to leave

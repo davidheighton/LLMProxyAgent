@@ -88,7 +88,12 @@ public partial class MainWindow
                         .SetNativeHaggleEnabled(
                             enabled,
                             NativeHaggleChangeSource.Runtime),
-                    submitScriptInput: SendMtcRpcScriptInputAsync);
+                    submitScriptInput: SendMtcRpcScriptInputAsync,
+                    getRunningScripts: async () =>
+                        (await ListMtcRpcScriptsAsync().ConfigureAwait(false))
+                        .Where(script => !script.IsSystemScript && !script.IsBot)
+                        .Select(script => script.Name)
+                        .ToArray());
                 _dashboardAddress = await _dashboardHost.StartAsync(
                     agentId,
                     eventLogDirectory,

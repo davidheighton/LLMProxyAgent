@@ -43,6 +43,31 @@ public interface IAgentTeamStore
         CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<AgentTeamMessage>>([]);
 
+    /// <summary>
+    /// Remembers a line of conversation for the whole team. The same line heard by several members within a minute and a half
+    /// is kept once. Returns false when it was already known.
+    /// </summary>
+    Task<bool> RecordCommsLineAsync(string teamId, CommsLine line, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+
+    /// <summary>The newest remembered lines with an Id above afterId (at most limit), oldest first.</summary>
+    Task<IReadOnlyList<CommsLine>> GetCommsLinesAsync(
+        string teamId,
+        long afterId,
+        int limit,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<CommsLine>>([]);
+
+    /// <summary>Saves what a member remembers about a player, replacing its earlier note about them.</summary>
+    Task SaveCommsNoteAsync(string teamId, string agentId, CommsNote note, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
+
+    Task<IReadOnlyList<CommsNote>> GetCommsNotesAsync(
+        string teamId,
+        string agentId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<CommsNote>>([]);
+
     Task InitializeAsync(CancellationToken cancellationToken = default);
 
     Task UpsertStatusAsync(

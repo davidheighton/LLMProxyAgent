@@ -1443,15 +1443,92 @@ internal sealed partial class MtcGameCommandSender
     private static readonly Regex SilenceSettingLine =
         new(@"Silence ALL messages\s*-\s*(?<state>Yes|No)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex SilenceToggledLine =
+        new(@"^\s*(?<state>Silencing|Displaying) all messages\.\s*$", RegexOptions.Compiled);
+
     /// <summary>
-    /// Sets Computer, Personal Settings, (7) Silence ALL messages (user, 2026-12-22: C N 7 toggles it; useful during a
-    /// fighter-report flood, not for long, since it hides every message). The menu shows the current state; 7 is pressed only
-    /// when it differs. Returns the state the menu showed last, or null when it never showed.
+    /// Sets the silence with the game's own "|" key ("Global to toggle silence mode", GAME_INSTRUCTIONS.md), as the TWX scripts
+    /// do: one key, and the game answers with the new state, so there is no menu to be lost in during a flood (2026-12-24
+    /// 09:40: the menu took 17 seconds and failed after the 7 had worked). Without an answer the settings menu is used.
     /// </summary>
     public async Task<bool?> SetMessageSilenceAsync(
         string agentId,
         bool silenced,
         CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        await EnsureRadioIsClearAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+        // The key only toggles: a first press the wrong way is answered with the state, and a second one puts it right.
+        for (int press = 0; press < 2; press++)
+        {
+            EnsureAtCommandPromptFor(silenced ? "Silencing messages" : "Restoring messages");
+            DateTimeOffset pressedAt = DateTimeOffset.UtcNow;
+            MtcRpcActionResult sent = await submitCommand("|", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (!sent.Success)
+            {
+                throw new InvalidOperationException($"MTC rejected the message silence key: {sent.Message}");
+            }
+            bool? state = null;
+            while (state is null && DateTimeOffset.UtcNow - pressedAt < TimeSpan.FromSeconds(6))
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
+                state = (getRecentServerLines?.Invoke() ?? [])
+                    .Where(line => line.Timestamp >= pressedAt)
+                    .Select(line => SilenceToggledLine.Match(line.Text))
+                    .Where(match => match.Success)
+                    .Select(match => (bool?)(match.Groups["state"].Value == "Silencing"))
+                    .LastOrDefault();
+            }
+            TWXProxy.Core.GlobalModules.DebugLog($"[Settings] silence key: wanted={silenced}, now={state?.ToString() ?? "no answer"}\n");
+            if (state is null)
+            {
+                break;
+            }
+            if (state == silenced)
+            {
+                return state;
+            }
+        }
+        return await SetMessageSilenceFromMenuAsync(agentId, silenced, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs a critical script in silence (user, 2026-12-26). It never stops the script from starting, and the worker turns
+    /// messages on again once the script has ended, however it ended.
+    /// </summary>
+    private async Task SilenceForScriptAsync(string agentId, string scriptName, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await SetMessageSilenceAsync(agentId, true, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or InvalidDataException)
+        {
+            TWXProxy.Core.GlobalModules.DebugLog($"[Settings] {scriptName} runs with messages on: {exception.Message}\n");
+        }
+    }
+
+    private async Task EndScriptSilenceAsync(string agentId, string scriptName)
+    {
+        try
+        {
+            await SetMessageSilenceAsync(agentId, false, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or InvalidDataException)
+        {
+            TWXProxy.Core.GlobalModules.DebugLog($"[Settings] messages not restored after {scriptName}: {exception.Message}\n");
+        }
+    }
+
+    /// <summary>
+    /// Sets Computer, Personal Settings, (7) Silence ALL messages (user, 2026-12-22: C N 7 toggles it; useful during a
+    /// fighter-report flood, not for long, since it hides every message). The menu shows the current state; 7 is pressed only
+    /// when it differs. Returns the state the menu showed last, or null when it never showed.
+    /// </summary>
+    private async Task<bool?> SetMessageSilenceFromMenuAsync(
+        string agentId,
+        bool silenced,
+        CancellationToken cancellationToken)
     {
         ValidateAgentId(agentId);
         EnsureAtCommandPromptFor(silenced ? "Silencing messages" : "Restoring messages");
@@ -1513,6 +1590,16 @@ internal sealed partial class MtcGameCommandSender
         return finalState;
     }
 
+    /// <summary>MTC's own list of running scripts decides: the agent's World Trade flag can be off while the script runs on.</summary>
+    private async Task EnsureRadioIsClearAsync()
+    {
+        if (getRunningScripts is not null &&
+            GameKeySafety.RadioRefusal(await getRunningScripts().ConfigureAwait(false)) is { } refusal)
+        {
+            throw new InvalidOperationException(refusal);
+        }
+    }
+
     public async Task SendFederationMessageAsync(
         string agentId,
         string message,
@@ -1520,14 +1607,10 @@ internal sealed partial class MtcGameCommandSender
     {
         ValidateAgentId(agentId);
         ValidateGameText(message, 155, nameof(message));
+        await EnsureRadioIsClearAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
         EnsureAtCommandPromptFor("Sending a Federation comm-link message");
-        MtcRpcActionResult opened = await submitCommand("`", false).WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (!opened.Success)
-        {
-            throw new InvalidOperationException($"MTC rejected the Federation comm-link key: {opened.Message}");
-        }
-        await Task.Delay(TimeSpan.FromMilliseconds(300), cancellationToken).ConfigureAwait(false);
-        MtcRpcActionResult sent = await submitCommand(message, true).WaitAsync(cancellationToken).ConfigureAwait(false);
+        MtcRpcActionResult sent = await submitCommand(GameKeySafety.RadioKeys('`', message), true)
+            .WaitAsync(cancellationToken).ConfigureAwait(false);
         if (!sent.Success)
         {
             throw new InvalidOperationException($"MTC rejected the Federation comm-link message: {sent.Message}");
@@ -1542,14 +1625,10 @@ internal sealed partial class MtcGameCommandSender
     {
         ValidateAgentId(agentId);
         ValidateGameText(message, 200, nameof(message));
+        await EnsureRadioIsClearAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
         EnsureAtCommandPromptFor("Sending a sub-space message");
-        MtcRpcActionResult opened = await submitCommand("'", false).WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (!opened.Success)
-        {
-            throw new InvalidOperationException($"MTC rejected the sub-space radio key: {opened.Message}");
-        }
-        await Task.Delay(TimeSpan.FromMilliseconds(300), cancellationToken).ConfigureAwait(false);
-        MtcRpcActionResult sent = await submitCommand(message, true).WaitAsync(cancellationToken).ConfigureAwait(false);
+        MtcRpcActionResult sent = await submitCommand(GameKeySafety.RadioKeys('\'', message), true)
+            .WaitAsync(cancellationToken).ConfigureAwait(false);
         if (!sent.Success)
         {
             throw new InvalidOperationException($"MTC rejected the sub-space message: {sent.Message}");

@@ -20,6 +20,9 @@ public sealed record AgentPersonality(string Temperament, string Speech, string 
 
     public string Describe() => $"{Temperament}, {Speech}-spoken; says \"{Catchphrase}\"";
 
+    /// <summary>The way of speaking, without the catchphrase.</summary>
+    public string Manner() => $"{Temperament}, {Speech}-spoken";
+
     /// <summary>"Temperament|speech|catchphrase", for the agent's saved profile.</summary>
     public string Serialize() => $"{Temperament}|{Speech}|{Catchphrase}";
 

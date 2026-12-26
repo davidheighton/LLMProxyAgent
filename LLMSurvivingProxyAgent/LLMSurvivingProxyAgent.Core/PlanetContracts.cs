@@ -362,8 +362,8 @@ public interface IAutonomousPlanetOperations
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// At a Command prompt: sets Computer, Personal Settings, Silence ALL messages (C N 7) on or off. Returns the state the
-    /// menu last showed, or null when unknown. Not every operations host can: the default does nothing.
+    /// At a Command prompt: turns the game's "silence ALL messages" setting on or off. Returns the state the game last
+    /// showed, or null when unknown. Not every operations host can: the default does nothing.
     /// </summary>
     Task<bool?> SetMessageSilenceAsync(
         string agentId,

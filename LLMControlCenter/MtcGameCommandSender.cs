@@ -34,7 +34,8 @@ internal sealed partial class MtcGameCommandSender(
     Action<bool>? setNativeHaggleEnabled = null,
     Func<GameScriptInputPrompt, string, Task<MtcRpcActionResult>>? submitScriptInput = null,
     Func<Task<bool>>? isMassUpgradeRunning = null,
-    Func<string, Task<bool>>? isScriptRunning = null) :
+    Func<string, Task<bool>>? isScriptRunning = null,
+    Func<Task<IReadOnlyList<string>>>? getRunningScripts = null) :
     IGameCommandSender,
     IAutonomousGameLoginInputSender,
     IAutonomousGameScriptRunner,
@@ -2972,6 +2973,8 @@ internal sealed partial class MtcGameCommandSender(
         {
             throw new UnauthorizedAccessException("Mass Colonise is disabled until MTC action approval is enabled.");
         }
+        await SilenceForScriptAsync(currentAgentId, "Mass Colonise", cancellationToken).ConfigureAwait(false);
+        EnsureAtCommandPromptFor("Mass Colonise");
         MtcRpcActionResult result = await runWorldTradeScript("planet-citadel/2-masscolonise--twx30-scripts-pack2.ts")
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -2989,6 +2992,8 @@ internal sealed partial class MtcGameCommandSender(
         {
             throw new UnauthorizedAccessException("Mass Upgrade is disabled until MTC action approval is enabled.");
         }
+        await SilenceForScriptAsync(currentAgentId, "Mass Upgrade", cancellationToken).ConfigureAwait(false);
+        EnsureAtCommandPromptFor("Mass Upgrade");
         // The script halts unless the cursor line is the Command prompt, and it was refused as "did not remain active" at
         // 09:50 and 12:32 on 2026-12-18 (once in five hours it ran): a bare Enter redraws that line first.
         await submitCommand(string.Empty, false).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -3025,6 +3030,8 @@ internal sealed partial class MtcGameCommandSender(
         {
             return false;
         }
+        EnsureAtCommandPromptFor("Gather Fuel Ore");
+        await SilenceForScriptAsync(currentAgentId, "the port fuel gather", cancellationToken).ConfigureAwait(false);
         EnsureAtCommandPromptFor("Gather Fuel Ore");
         string directory = System.IO.Path.Combine(TWXProxy.Core.SharedPathSettingsStore.Load().ScriptsDirectory, "trading-cashing");
         System.IO.Directory.CreateDirectory(directory);
@@ -3082,6 +3089,8 @@ internal sealed partial class MtcGameCommandSender(
         finally
         {
             RestoreNativeHaggleAfterScript();
+            // This call outlasts the lines the worker can still read, so it ends its own silence.
+            await EndScriptSilenceAsync(currentAgentId, "the port fuel gather").ConfigureAwait(false);
         }
     }
 

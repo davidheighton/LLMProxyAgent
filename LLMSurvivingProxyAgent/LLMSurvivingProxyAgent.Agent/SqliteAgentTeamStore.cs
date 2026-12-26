@@ -37,6 +37,24 @@ public sealed class SqliteAgentTeamStore(string connectionString) : IAgentTeamSt
             );
             CREATE INDEX IF NOT EXISTS ix_agent_team_messages_team
                 ON agent_team_messages(team_id, message_id);
+            CREATE TABLE IF NOT EXISTS comms_lines (
+                line_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                team_id TEXT NOT NULL COLLATE NOCASE,
+                said_at TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                speaker TEXT NOT NULL COLLATE NOCASE,
+                text TEXT NOT NULL,
+                heard_by TEXT NOT NULL COLLATE NOCASE
+            );
+            CREATE INDEX IF NOT EXISTS ix_comms_lines_team ON comms_lines(team_id, line_id);
+            CREATE TABLE IF NOT EXISTS comms_notes (
+                team_id TEXT NOT NULL COLLATE NOCASE,
+                agent_id TEXT NOT NULL COLLATE NOCASE,
+                about TEXT NOT NULL COLLATE NOCASE,
+                note TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (team_id, agent_id, about)
+            );
             """;
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -107,6 +125,131 @@ public sealed class SqliteAgentTeamStore(string connectionString) : IAgentTeamSt
                 DateTimeOffset.Parse(reader.GetString(6), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)));
         }
         return messages;
+    }
+
+    public async Task<bool> RecordCommsLineAsync(string teamId, CommsLine line, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
+        ArgumentNullException.ThrowIfNull(line);
+        if (teamId.Length > 64 || line.Speaker.Length is 0 or > 64 || line.HeardBy.Length > 64 || line.Text.Length is 0 or > 400)
+        {
+            throw new ArgumentException("A comms line exceeds its field limits.", nameof(line));
+        }
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        // One statement, so two members recording the same line at once still keep it once. A speaker may be known by the
+        // full name to one member and by the game's short name to another.
+        command.CommandText = """
+            INSERT INTO comms_lines (team_id, said_at, channel, speaker, text, heard_by)
+            SELECT $team, $at, $channel, $speaker, $text, $heardBy
+            WHERE NOT EXISTS (
+                SELECT 1 FROM comms_lines
+                WHERE team_id = $team AND channel = $channel AND text = $text
+                  AND said_at > $from AND said_at < $to
+                  AND ($channel <> 'hail' OR heard_by = $heardBy)
+                  AND (substr(speaker, 1, length($speaker)) = $speaker COLLATE NOCASE
+                       OR substr($speaker, 1, length(speaker)) = speaker COLLATE NOCASE));
+            """;
+        DateTimeOffset at = line.At.ToUniversalTime();
+        command.Parameters.AddWithValue("$team", teamId);
+        command.Parameters.AddWithValue("$at", at.ToString("O"));
+        command.Parameters.AddWithValue("$from", at.AddSeconds(-90).ToString("O"));
+        command.Parameters.AddWithValue("$to", at.AddSeconds(90).ToString("O"));
+        command.Parameters.AddWithValue("$channel", line.Channel);
+        command.Parameters.AddWithValue("$speaker", line.Speaker);
+        command.Parameters.AddWithValue("$text", line.Text);
+        command.Parameters.AddWithValue("$heardBy", line.HeardBy);
+        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    public async Task<IReadOnlyList<CommsLine>> GetCommsLinesAsync(
+        string teamId,
+        long afterId,
+        int limit,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT line_id, said_at, channel, speaker, text, heard_by
+            FROM comms_lines
+            WHERE team_id = $team AND line_id > $after
+            ORDER BY line_id DESC
+            LIMIT $limit;
+            """;
+        command.Parameters.AddWithValue("$team", teamId);
+        command.Parameters.AddWithValue("$after", afterId);
+        command.Parameters.AddWithValue("$limit", limit);
+        var lines = new List<CommsLine>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            lines.Add(new CommsLine(
+                reader.GetInt64(0),
+                DateTimeOffset.Parse(reader.GetString(1), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                reader.GetString(2),
+                reader.GetString(3),
+                reader.GetString(4),
+                reader.GetString(5)));
+        }
+        lines.Reverse();
+        return lines;
+    }
+
+    public async Task SaveCommsNoteAsync(string teamId, string agentId, CommsNote note, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
+        ArgumentNullException.ThrowIfNull(note);
+        if (note.About.Length is 0 or > 64 || note.Note.Length is 0 or > 400)
+        {
+            throw new ArgumentException("A comms note exceeds its field limits.", nameof(note));
+        }
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO comms_notes (team_id, agent_id, about, note, updated_at)
+            VALUES ($team, $agent, $about, $note, $at)
+            ON CONFLICT(team_id, agent_id, about) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at;
+            """;
+        command.Parameters.AddWithValue("$team", teamId);
+        command.Parameters.AddWithValue("$agent", agentId);
+        command.Parameters.AddWithValue("$about", note.About);
+        command.Parameters.AddWithValue("$note", note.Note);
+        command.Parameters.AddWithValue("$at", note.UpdatedAt.ToUniversalTime().ToString("O"));
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<CommsNote>> GetCommsNotesAsync(
+        string teamId,
+        string agentId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT about, note, updated_at FROM comms_notes
+            WHERE team_id = $team AND agent_id = $agent
+            ORDER BY updated_at DESC
+            LIMIT 200;
+            """;
+        command.Parameters.AddWithValue("$team", teamId);
+        command.Parameters.AddWithValue("$agent", agentId);
+        var notes = new List<CommsNote>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            notes.Add(new CommsNote(reader.GetString(0), reader.GetString(1),
+                DateTimeOffset.Parse(reader.GetString(2), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)));
+        }
+        return notes;
     }
 
     public async Task UpsertStatusAsync(

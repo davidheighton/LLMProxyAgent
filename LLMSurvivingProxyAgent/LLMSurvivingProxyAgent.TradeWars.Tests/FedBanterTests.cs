@@ -1,3 +1,4 @@
+using LLMSurvivingProxyAgent.Core;
 using LLMSurvivingProxyAgent.Models;
 using LLMSurvivingProxyAgent.Runtime;
 
@@ -21,12 +22,13 @@ public sealed class FedBanterTests
 
         var heard = FedBanter.Read(lines, "VarkenShiver", ["XenonVark", "VorixEonVark"]);
 
-        Assert.Equal(3, heard.Count);
-        Assert.True(heard[0].FromSelf);
-        Assert.False(heard[1].FromSelf || heard[1].FromCorpMate);
-        Assert.Equal("Nyrael", heard[1].Sender);
-        Assert.Equal("Says the man paying our tolls all day.", heard[1].Text);
-        Assert.True(heard[2].FromCorpMate);
+        Assert.Equal([CommsChannels.Corp, CommsChannels.Federation, CommsChannels.Federation, CommsChannels.Federation],
+            heard.Select(line => line.Channel));
+        Assert.True(heard[1].FromSelf);
+        Assert.False(heard[2].FromSelf || heard[2].FromCorpMate);
+        Assert.Equal("Nyrael", heard[2].Sender);
+        Assert.Equal("Says the man paying our tolls all day.", heard[2].Text);
+        Assert.True(heard[3].FromCorpMate);
     }
 
     [Fact]
@@ -70,8 +72,10 @@ public sealed class FedBanterTests
     [Fact]
     public void ParsesTheModelsAnswer()
     {
-        Assert.Equal("Bring it on.", OllamaFedBanterProvider.Parse("{\"say\": \" Bring it on. \"}"));
-        Assert.Null(OllamaFedBanterProvider.Parse("{\"say\": \"\"}"));
+        Assert.Equal(new FedBanterAnswer("Bring it on."), OllamaFedBanterProvider.Parse("{\"say\": \" Bring it on. \"}"));
+        Assert.Equal(new FedBanterAnswer(null), OllamaFedBanterProvider.Parse("{\"say\": \"\"}"));
+        Assert.Equal(new FedBanterAnswer(null, "Nyrael", "Owes me a rematch.", true),
+            OllamaFedBanterProvider.Parse("{\"say\":\"\",\"about\":\"Nyrael\",\"remember\":\"Owes me a rematch.\",\"quiet\":true}"));
         Assert.Null(OllamaFedBanterProvider.Parse("not json"));
     }
 }

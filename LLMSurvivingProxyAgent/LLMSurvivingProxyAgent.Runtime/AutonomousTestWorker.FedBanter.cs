@@ -9,6 +9,9 @@ namespace LLMSurvivingProxyAgent.Runtime;
 /// and "the models should choose what to say, there should be no canned messages". Every member listens to the channel;
 /// when someone else speaks, or the channel has been quiet a while, the member's own model is asked (in the background)
 /// what it says. The model sees no locations, credits or plans, and its answer is filtered before it is sent.
+/// Since 2026-12-26 (user: conversations must be able to happen and be remembered, "so agents can truly build a rapport")
+/// the members also talk on the corp's own radio, and every line is remembered for the whole corp: a member that was silenced
+/// or running a script reads what it missed, and each keeps its own notes on the people it talks with.
 /// </summary>
 public sealed partial class AutonomousTestWorker
 {
@@ -19,15 +22,24 @@ public sealed partial class AutonomousTestWorker
     private static readonly TimeSpan FedHeardLasts = TimeSpan.FromHours(2);
     private const int FedHeardKept = 14;
 
-    private readonly List<FedCommLine> _fedHeard = [];
+    private static readonly TimeSpan CommsReadInterval = TimeSpan.FromSeconds(20);
+
+    private IReadOnlyList<FedCommLine> _fedHeard = [];
+    private readonly CommsMemory _commsMemory = new();
+    private bool _commsNotesLoaded;
+    private DateTimeOffset _nextCommsReadAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _corpAnsweredThrough = DateTimeOffset.UtcNow;
+    private DateTimeOffset _nextCorpSpeechAt = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(Random.Shared.Next(1, 6));
+    private DateTimeOffset _nextCorpOpenerAt = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(Random.Shared.Next(5, 30));
     private readonly HashSet<string> _otherCorporations = new(StringComparer.OrdinalIgnoreCase);
     private string? _ownCorporation;
     private DateTimeOffset _fedReadThrough = DateTimeOffset.MinValue;
     private DateTimeOffset _fedAnsweredThrough = DateTimeOffset.UtcNow;
     private DateTimeOffset _nextFedSpeechAt = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(Random.Shared.Next(2, 8));
     private DateTimeOffset _nextFedOpenerAt = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(Random.Shared.Next(8, 40));
-    private Task<string?>? _fedBanterTask;
-    private (string Line, DateTimeOffset At)? _fedPending;
+    private Task<FedBanterAnswer?>? _fedBanterTask;
+    private FedBanterContext? _fedBanterAsked;
+    private (string Line, DateTimeOffset At, string Channel)? _fedPending;
 
     private async Task<AutonomousTestActionResult?> TrySayFedBanterAsync(
         string currentAgentId,
@@ -43,20 +55,30 @@ public sealed partial class AutonomousTestWorker
         if (_fedBanterTask is { IsCompleted: true } finished)
         {
             _fedBanterTask = null;
-            string? said = null;
+            FedBanterAnswer? answer = null;
+            string channel = _fedBanterAsked?.Channel ?? CommsChannels.Federation;
             try
             {
-                said = await finished.ConfigureAwait(false);
+                answer = await finished.ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 logger.LogInformation("Fed comm banter not written for agent {AgentId}: {Message}", currentAgentId, exception.Message);
             }
-            if (said is not null)
+            if (answer is not null && _commsMemory.NoteFrom(answer, _fedBanterAsked?.People ?? [], DateTimeOffset.UtcNow) is { } note)
             {
-                if (FedBanter.Safe(said, FedPrivateTerms()) is { } safe)
+                await SaveCommsNoteAsync(currentAgentId, note, cancellationToken).ConfigureAwait(false);
+            }
+            if (answer is { Quiet: true } && _fedBanterAsked?.MayAskForQuiet == true)
+            {
+                _wantsQuiet = true;
+                _nextQuietAt = DateTimeOffset.UtcNow + MessageQuietEvery;
+            }
+            if (answer?.Say is { } said)
+            {
+                if ((channel == CommsChannels.Corp ? FedBanter.SafeForCorp(said) : FedBanter.Safe(said, FedPrivateTerms())) is { } safe)
                 {
-                    _fedPending = (safe, DateTimeOffset.UtcNow);
+                    _fedPending = (safe, DateTimeOffset.UtcNow, channel);
                 }
                 else
                 {
@@ -69,6 +91,8 @@ public sealed partial class AutonomousTestWorker
         bool canSpeak = allowGameActions &&
                         !sessionState.WorldTradeModeStarted &&
                         gameScriptRunner is IAutonomousPlanetOperations &&
+                        // Nobody holds a conversation it cannot hear.
+                        _commsSettings.Silenced != true &&
                         IsCommandPromptEligible(situation);
 
         if (_fedPending is { } pending)
@@ -80,28 +104,54 @@ public sealed partial class AutonomousTestWorker
             else if (canSpeak && gameScriptRunner is IAutonomousPlanetOperations radio)
             {
                 _fedPending = null;
-                _nextFedSpeechAt = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(Random.Shared.Next(240, 600));
+                bool onCorpRadio = pending.Channel == CommsChannels.Corp;
+                DateTimeOffset nextSpeechAt = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(Random.Shared.Next(240, 600));
+                if (onCorpRadio)
+                {
+                    _nextCorpSpeechAt = nextSpeechAt;
+                }
+                else
+                {
+                    _nextFedSpeechAt = nextSpeechAt;
+                }
                 try
                 {
-                    await radio.SendFederationMessageAsync(currentAgentId, pending.Line, cancellationToken).ConfigureAwait(false);
+                    await (onCorpRadio
+                        ? radio.SendSubspaceMessageAsync(currentAgentId, pending.Line, cancellationToken)
+                        : radio.SendFederationMessageAsync(currentAgentId, pending.Line, cancellationToken)).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
                     logger.LogInformation("Fed comm line not sent for agent {AgentId}: {Message}", currentAgentId, exception.Message);
                     return null;
                 }
-                statusStore?.SetActivity(currentAgentId, "Fed comm: " + pending.Line, situation);
+                // The game does not echo a member's own line: remember it, or it would not know what it said.
+                await RememberLineAsync(currentAgentId, new CommsLine(0, DateTimeOffset.UtcNow, pending.Channel,
+                    _team.OwnTraderName ?? currentAgentId, pending.Line, currentAgentId), cancellationToken).ConfigureAwait(false);
+                statusStore?.SetActivity(currentAgentId, (onCorpRadio ? "Corp radio: " : "Fed comm: ") + pending.Line, situation);
                 return AutonomousTestActionResult.StatusRefreshPending;
             }
             return null;
         }
 
-        if (_fedBanterTask is not null || !canSpeak || DateTimeOffset.UtcNow < _nextFedSpeechAt)
+        bool corpTurn = CorpRadioReady() && DateTimeOffset.UtcNow >= _nextCorpSpeechAt;
+        bool fedTurn = DateTimeOffset.UtcNow >= _nextFedSpeechAt;
+        if (_fedBanterTask is not null || !canSpeak || !(corpTurn || fedTurn))
         {
             return null;
         }
         string? occasion = null;
-        if (_fedHeard.LastOrDefault(line => !line.FromSelf) is { } latest &&
+        string speakOn = CommsChannels.Federation;
+        if (corpTurn &&
+            _fedHeard.LastOrDefault(line => !line.FromSelf && line.Channel == CommsChannels.Corp) is { } mateLine &&
+            mateLine.At > _corpAnsweredThrough &&
+            DateTimeOffset.UtcNow - mateLine.At < FedReplyWindow)
+        {
+            _corpAnsweredThrough = mateLine.At;
+            speakOn = CommsChannels.Corp;
+            occasion = $"{mateLine.Sender} just said something on the corp radio. Reply if you have something to say to it; stay quiet otherwise.";
+        }
+        else if (fedTurn && _fedHeard.LastOrDefault(line => !line.FromSelf && line.Channel == CommsChannels.Federation) is { } latest &&
             latest.At > _fedAnsweredThrough &&
             DateTimeOffset.UtcNow - latest.At < FedReplyWindow)
         {
@@ -109,10 +159,16 @@ public sealed partial class AutonomousTestWorker
             occasion = $"{latest.Sender}{(latest.FromCorpMate ? " (your corp mate)" : string.Empty)} just said something on the comm-link. " +
                        "Reply if you have something to say to it, or to anyone else in the conversation; stay quiet otherwise.";
         }
-        else if (DateTimeOffset.UtcNow >= _nextFedOpenerAt)
+        else if (corpTurn && DateTimeOffset.UtcNow >= _nextCorpOpenerAt)
+        {
+            _nextCorpOpenerAt = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(Random.Shared.Next(30, 76));
+            speakOn = CommsChannels.Corp;
+            occasion = "The corp radio is quiet. Talk with a corp mate: pick up something you talked about before, or get to know them better.";
+        }
+        else if (fedTurn && DateTimeOffset.UtcNow >= _nextFedOpenerAt)
         {
             _nextFedOpenerAt = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(Random.Shared.Next(30, 76));
-            occasion = _fedHeard.Count == 0
+            occasion = !_fedHeard.Any(line => line.Channel == CommsChannels.Federation)
                 ? "The comm-link has been quiet. Start something: a taunt at a rival, a boast, a jab at a corp mate, a question to the galaxy."
                 : "The comm-link has gone quiet for a while. Pick the conversation back up or start a new one.";
         }
@@ -123,25 +179,107 @@ public sealed partial class AutonomousTestWorker
         AgentPersonality personality = await EnsurePersonalityAsync(currentAgentId, _team.OwnTraderName, cancellationToken).ConfigureAwait(false);
         GameSnapshot? snapshot = situation.Snapshot;
         string speaker = _team.OwnTraderName ?? currentAgentId;
+        string[] mates = CorpMateTraders();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
         var context = new FedBanterContext(
             speaker,
-            personality.Describe(),
+            // Told of its catchphrase every time, the model opened every line with it, whatever the prompt said (2026-12-26).
+            Random.Shared.Next(4) == 0 ? personality.Describe() : personality.Manner(),
             _ownCorporation,
             snapshot?.Ship?.ShipType,
             snapshot?.Alignment switch { > 100 => "good", < -100 => "evil", null => null, _ => "neutral" },
-            _team.TraderNames.Values.Where(name => !string.IsNullOrWhiteSpace(name) &&
-                                                    !string.Equals(name, speaker, StringComparison.OrdinalIgnoreCase))
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            mates,
             _otherCorporations.Where(name => !string.Equals(name, _ownCorporation, StringComparison.OrdinalIgnoreCase)).ToArray(),
-            _fedHeard.ToArray(),
-            occasion);
+            // What the corp says among itself is not put before a model that is about to speak in public.
+            _fedHeard.Where(line => speakOn == CommsChannels.Corp || line.Channel != CommsChannels.Corp).ToArray(),
+            occasion,
+            speakOn,
+            _commsSettings.Describe(),
+            _commsMemory.People(currentAgentId, speaker, mates, speakOn, now - FedHeardLasts, now),
+            now >= _nextQuietAt);
+        _fedBanterAsked = context;
         IFedBanterProvider provider = fedBanterProvider;
         _fedBanterTask = Task.Run(() => provider.SpeakAsync(model, context, CancellationToken.None), CancellationToken.None);
         return null;
     }
 
     /// <summary>Reads new Fed comm lines, and the corporation names, from the server's lines since the last look.</summary>
-    private void ListenToFedComm(string currentAgentId, GameSituationReport situation)
+    private async Task ListenToFedCommAsync(string currentAgentId, GameSituationReport situation, CancellationToken cancellationToken)
+    {
+        await HearNewLinesAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false);
+        if (DateTimeOffset.UtcNow >= _nextCommsReadAt)
+        {
+            _nextCommsReadAt = DateTimeOffset.UtcNow + CommsReadInterval;
+            await ReadCommsMemoryAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+        }
+        _fedHeard = _commsMemory.Recent(currentAgentId, _team.OwnTraderName, CorpMateTraders(), DateTimeOffset.UtcNow - FedHeardLasts, FedHeardKept);
+    }
+
+    private string[] CorpMateTraders() =>
+        _team.TraderNames.Values.Where(name => !string.IsNullOrWhiteSpace(name) && !CommsMemory.SamePerson(name, _team.OwnTraderName))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    /// <summary>The conversation so far, from the corp's shared memory: also what this member missed, and what earlier sessions said.</summary>
+    private async Task ReadCommsMemoryAsync(string currentAgentId, CancellationToken cancellationToken)
+    {
+        if (teamStore is null || string.IsNullOrWhiteSpace(teamId))
+        {
+            return;
+        }
+        try
+        {
+            if (!_commsNotesLoaded)
+            {
+                foreach (CommsNote note in await teamStore.GetCommsNotesAsync(teamId, currentAgentId, cancellationToken).ConfigureAwait(false))
+                {
+                    _commsMemory.Add(note);
+                }
+                _commsNotesLoaded = true;
+            }
+            _commsMemory.Add(await teamStore.GetCommsLinesAsync(teamId, _commsMemory.LastId, CommsMemory.Kept, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogInformation("Comms memory not read for agent {AgentId}: {Message}", currentAgentId, exception.Message);
+        }
+    }
+
+    private async Task RememberLineAsync(string currentAgentId, CommsLine line, CancellationToken cancellationToken)
+    {
+        if (teamStore is null || string.IsNullOrWhiteSpace(teamId))
+        {
+            _commsMemory.Add([line]);
+            return;
+        }
+        try
+        {
+            await teamStore.RecordCommsLineAsync(teamId, line, cancellationToken).ConfigureAwait(false);
+            _nextCommsReadAt = DateTimeOffset.MinValue;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogInformation("Comms line not remembered for agent {AgentId}: {Message}", currentAgentId, exception.Message);
+        }
+    }
+
+    private async Task SaveCommsNoteAsync(string currentAgentId, CommsNote note, CancellationToken cancellationToken)
+    {
+        _commsMemory.Add(note);
+        if (teamStore is null || string.IsNullOrWhiteSpace(teamId))
+        {
+            return;
+        }
+        try
+        {
+            await teamStore.SaveCommsNoteAsync(teamId, currentAgentId, note, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogInformation("Comms note not saved for agent {AgentId}: {Message}", currentAgentId, exception.Message);
+        }
+    }
+
+    private async Task HearNewLinesAsync(string currentAgentId, GameSituationReport situation, CancellationToken cancellationToken)
     {
         IReadOnlyList<(DateTimeOffset At, string Text)> lines =
             gameScriptRunner is IAutonomousCombatOperations combat && combat.ReadRecentServerLines(currentAgentId) is { Count: > 0 } held
@@ -165,19 +303,18 @@ public sealed partial class AutonomousTestWorker
                 _otherCorporations.Add(corporation);
             }
         }
-        foreach (FedCommLine heard in FedBanter.Read(fresh, _team.OwnTraderName, _team.TraderNames.Values))
+        string[] mates = CorpMateTraders();
+        foreach (FedCommLine heard in FedBanter.Read(fresh, _team.OwnTraderName, mates))
         {
-            if (_fedHeard.Any(known => known.Sender == heard.Sender && known.Text == heard.Text &&
-                                       (heard.At - known.At).Duration() < TimeSpan.FromSeconds(30)))
+            // Members remember what they say themselves, once sent. The rest of their corp radio is routine news from the bus,
+            // not conversation; anyone else on the channel (a human corp mate) is worth remembering.
+            if (heard.FromSelf || heard.FromCorpMate && heard.Channel == CommsChannels.Corp)
             {
                 continue;
             }
-            _fedHeard.Add(heard);
-        }
-        _fedHeard.RemoveAll(line => DateTimeOffset.UtcNow - line.At > FedHeardLasts);
-        if (_fedHeard.Count > FedHeardKept)
-        {
-            _fedHeard.RemoveRange(0, _fedHeard.Count - FedHeardKept);
+            await RememberLineAsync(currentAgentId, new CommsLine(0, heard.At, heard.Channel,
+                mates.FirstOrDefault(mate => FedBanter.IsShortNameOf(heard.Sender, mate)) ?? heard.Sender,
+                heard.Text, currentAgentId), cancellationToken).ConfigureAwait(false);
         }
     }
 

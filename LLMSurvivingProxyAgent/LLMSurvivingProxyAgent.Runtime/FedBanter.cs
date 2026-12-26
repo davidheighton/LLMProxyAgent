@@ -17,6 +17,10 @@ public static class FedBanter
     // A Fed comm line as the game prints it with compact messages: "F <short name> <text>" (sub-space radio is "R ...").
     private static readonly Regex FedLine = new(@"^F (?<sender>[A-Za-z0-9_.\-]{1,12}) (?<text>\S.*)$", RegexOptions.Compiled);
 
+    // The other radio lines: "R <short name> <text>" on the corp's sub-space channel, "P <short name> <text>" a private hail.
+    private static readonly Regex RadioLine = new(@"^R (?<sender>[A-Za-z0-9_.\-]{1,12}) (?<text>\S.*)$", RegexOptions.Compiled);
+    private static readonly Regex HailLine = new(@"^P (?<sender>[A-Za-z0-9_.\-]{1,12}) (?<text>\S.*)$", RegexOptions.Compiled);
+
     private static readonly Regex OwnCorpLine = new(@"^\s*Corp\s+#\s*\d+,\s*(?<name>\S.*?)\s*$", RegexOptions.Compiled);
     private static readonly Regex OtherCorpMention = new(@"belong to Corp#\d+,\s*(?<name>[^)\]]+?)\s*\)", RegexOptions.Compiled);
 
@@ -43,7 +47,7 @@ public static class FedBanter
         @"\bartificial|\bintelligence\b|\bmachines?\b|\bcomputers?\b|\bprogram(?:s|med|ming)?\b|\balgorithm|\bneural\b|\bnot (?:a )?(?:real )?human\b|\bA\.?I\b|\bbots?\b|\bLLM\b|\blanguage model|\bmodel\b|\bagents?\b|\bprompt|\bautomated|\blearner|\bharness|\bcorp-[ab]\b|\bollama|\bJSON\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    /// <summary>The Fed comm lines among the server's lines, newest last, each marked as ours or a corp mate's where it is.</summary>
+    /// <summary>The Fed comm, corp radio and private hail lines among the server's lines, newest last, each marked as ours or a corp mate's where it is.</summary>
     public static IReadOnlyList<FedCommLine> Read(
         IEnumerable<(DateTimeOffset At, string Text)> lines,
         string? ownTrader,
@@ -53,14 +57,27 @@ public static class FedBanter
         var heard = new List<FedCommLine>();
         foreach ((DateTimeOffset at, string text) in lines)
         {
-            if (FedLine.Match(text.Trim()) is not { Success: true } match)
+            string channel = CommsChannels.Federation;
+            Match match = FedLine.Match(text.Trim());
+            if (!match.Success)
+            {
+                channel = CommsChannels.Corp;
+                match = RadioLine.Match(text.Trim());
+            }
+            if (!match.Success)
+            {
+                channel = CommsChannels.Hail;
+                match = HailLine.Match(text.Trim());
+            }
+            if (!match.Success)
             {
                 continue;
             }
             string sender = match.Groups["sender"].Value;
             heard.Add(new FedCommLine(at, sender, match.Groups["text"].Value.Trim(),
                 IsShortNameOf(sender, ownTrader),
-                mates.Any(mate => IsShortNameOf(sender, mate))));
+                mates.Any(mate => IsShortNameOf(sender, mate)),
+                channel));
         }
         return heard;
     }
@@ -82,7 +99,22 @@ public static class FedBanter
     /// The model's line made sendable: plain printable ASCII on one line, no leading command character, within the game's
     /// limit. Null when nothing is left, or when it could reveal a place, a plan or a private name, or sound automated.
     /// </summary>
-    public static string? Safe(string? said, IEnumerable<string> privateTerms)
+    public static string? Safe(string? said, IEnumerable<string> privateTerms) =>
+        Plain(said) is { } line && !Revealing.IsMatch(line) && !PlansOrStrength.IsMatch(line) && !Unhuman.IsMatch(line) &&
+        !privateTerms.Any(term => !string.IsNullOrWhiteSpace(term) && term.Length >= 3 &&
+                                  line.Contains(term, StringComparison.OrdinalIgnoreCase))
+            ? line
+            : null;
+
+    /// <summary>
+    /// The same for the corp's private radio. Mates may talk about home and the farms; numbers stay out, because the model is
+    /// given none and an invented sector or amount would mislead a mate.
+    /// </summary>
+    public static string? SafeForCorp(string? said) =>
+        Plain(said) is { } line && !Unhuman.IsMatch(line) && !Regex.IsMatch(line, @"\d{2,}") ? line : null;
+
+    /// <summary>One line of plain printable ASCII within the game's limit, or null when nothing is left.</summary>
+    private static string? Plain(string? said)
     {
         if (string.IsNullOrWhiteSpace(said))
         {
@@ -115,12 +147,6 @@ public static class FedBanter
         {
             int cut = line.LastIndexOf(' ', MaximumLength);
             line = (cut > MaximumLength / 2 ? line[..cut] : line[..MaximumLength]).TrimEnd();
-        }
-        if (Revealing.IsMatch(line) || PlansOrStrength.IsMatch(line) || Unhuman.IsMatch(line) ||
-            privateTerms.Any(term => !string.IsNullOrWhiteSpace(term) && term.Length >= 3 &&
-                                     line.Contains(term, StringComparison.OrdinalIgnoreCase)))
-        {
-            return null;
         }
         return line;
     }
