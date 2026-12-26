@@ -259,7 +259,7 @@ public sealed partial class AutonomousTestWorker(
         await foreach (var sessionEvent in eventHub.ReadAllAsync(agentId, stoppingToken))
         {
             if (sessionState.MoveTrace is { Terminal: false } pendingTrace &&
-                eventHub.GetDroppedEventCount(agentId) != sessionState.DropsAtSelection)
+                eventHub.GetDroppedSessionChangeCount(agentId) != sessionState.DropsAtSelection)
                 pendingTrace.Interrupt("EventGap");
             if (_episodeEnded)
             {
@@ -23782,7 +23782,7 @@ public sealed partial class AutonomousTestWorker(
                 else
                 {
                     var proposed = pilotProposal ?? decision;
-                    sessionState.DropsAtSelection = eventHub.GetDroppedEventCount(currentAgentId);
+                    sessionState.DropsAtSelection = eventHub.GetDroppedSessionChangeCount(currentAgentId);
                     sessionState.MoveTrace = new MovementTrace(tacticalJournal, currentAgentId,
                         episodeSupervisor?.Options.EpisodeId, sessionState.Epoch,
                         new MovementEvidence(stepId, decision.InteractionId, decisionSource, currentSector,
@@ -24744,7 +24744,8 @@ public sealed partial class AutonomousTestWorker(
             await PostAvoidAsync(currentAgentId, TerritoryEvidenceFor(territoryReader, currentAgentId, decision.TargetSector), cancellationToken)
                 .ConfigureAwait(false);
             // The trip in hand still routes through that sector (02 refused 8809 every 3 s for 20 minutes, 2026-12-07 21:06): drop it so the next cycle plots round it.
-            sessionState.Travel = null;
+            await DropTripThroughHostileAsync(sessionState, situation.Snapshot!.CurrentSector!.Value, decision.TargetSector, cancellationToken)
+                .ConfigureAwait(false);
             sessionState.MoveTrace?.Interrupt("HostileTerritory");
             statusStore?.SetActivity(
                 currentAgentId,
@@ -24890,7 +24891,8 @@ public sealed partial class AutonomousTestWorker(
             !(currentAdjacentSectors.Count == 1 && (refreshedMovementSituation.Snapshot?.Ship?.Fighters ?? 0) >= 10_000))
         {
             sessionState.HostileSectors.Add(decision.TargetSector);
-            sessionState.Travel = null;
+            await DropTripThroughHostileAsync(sessionState, situation.Snapshot!.CurrentSector!.Value, decision.TargetSector, cancellationToken)
+                .ConfigureAwait(false);
             await PostAvoidAsync(currentAgentId, TerritoryEvidenceFor(scannedTerritory, currentAgentId, decision.TargetSector), cancellationToken)
                 .ConfigureAwait(false);
             sessionState.MoveTrace?.Interrupt("LateHazard");
@@ -24955,6 +24957,30 @@ public sealed partial class AutonomousTestWorker(
             destination.Label,
             destination.Sector,
             destination.Hops);
+    }
+
+    /// <summary>
+    /// Drops the trip whose next hop was refused as hostile. With no other way there the destination is blocked for a while:
+    /// the planner sends a well-armed ship through hostile sectors when nothing else is left, so it plotted the refused hop
+    /// again at once (observed 2026-12-25 13:51-15:50: corp-a's CEO set out for port 2000 785 times from the sector beside it).
+    /// </summary>
+    private async Task DropTripThroughHostileAsync(
+        AutonomousTestSessionState sessionState,
+        int origin,
+        int hostileSector,
+        CancellationToken cancellationToken)
+    {
+        if (sessionState.Travel is not { Destination.Sector: var destination })
+        {
+            return;
+        }
+        sessionState.Travel = null;
+        if (destination == hostileSector || gameWorldProvider is null ||
+            (await gameWorldProvider.GetRouteAvoidingAsync(origin, destination, GetRouteAvoidSectors(sessionState), cancellationToken)
+                .ConfigureAwait(false)).Count < 2)
+        {
+            sessionState.TravelBlockedUntil[destination] = DateTimeOffset.UtcNow + TravelBlockDuration;
+        }
     }
 
     private void StopTravel(

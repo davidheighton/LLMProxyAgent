@@ -4828,6 +4828,68 @@ public sealed class AutonomousTestWorkerTests
         }
     }
 
+    [Theory]
+    [InlineData("PresenceHeartbeat", "Confirmed", null)]
+    [InlineData("Connected", "Unknown", "EventGap")]
+    public async Task FullQueueLeavesAMoveUnconfirmedOnlyWhenAConnectionEventIsLost(string lost, string phase, string? reason)
+    {
+        static GameSituationReport CreateSituation(int sector) => CreateMovementEligibleSituation() with
+        {
+            CapturedAt = DateTimeOffset.UtcNow,
+            CurrentPromptObservedAt = DateTimeOffset.UtcNow,
+            Snapshot = new GameSnapshot(sector, 1000, 5, null, DateTimeOffset.UtcNow)
+        };
+
+        var eventHub = new ProxyGameEventHub();
+        var journal = new RecordingTacticalJournal();
+        var situationProvider = new MutableSituationProvider(CreateSituation(1));
+        var commandSender = new RecordingCommandSender();
+        void Publish(string kind, string? surface = null) =>
+            eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(DateTimeOffset.UtcNow, kind, PromptSurface: surface)));
+        using var worker = CreateWorker(
+            eventHub,
+            situationProvider,
+            new SequenceActionProvider(
+                new AutonomousTestActionDecision(AutonomousTestAction.MoveToAdjacentSector, "Move one verified hop.", 3),
+                new AutonomousTestActionDecision(AutonomousTestAction.None, "Wait for the next prompt.")),
+            commandSender,
+            new SectorMoveTargetProvider(new Dictionary<int, IReadOnlyList<int>> { [1] = [2, 3], [3] = [4] }),
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
+            actionObjectiveProvider: new RecordingActionObjectiveProvider(
+                new AutonomousActionObjective("Reach StarDock.", "Move one hop at a time.")),
+            // The worker is inside the move here, so nothing reads the queue while it overflows by one event.
+            moveApprovalGate: new ImmediateMoveApprovalGate(() =>
+            {
+                Publish(lost);
+                for (int i = 0; i < ProxyGameEventHub.Capacity; i++)
+                    Publish("PresenceHeartbeat");
+            }),
+            tacticalJournal: journal);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Publish("Connected");
+            Publish("ServerPrompt", "Command");
+            await commandSender.Sent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, eventHub.GetDroppedEventCount("meridian"));
+            await Task.Delay(20);
+
+            situationProvider.Enqueue(CreateSituation(3));
+            Publish("ServerPrompt", "Command");
+            await journal.Finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            TacticalEvent terminal = Assert.Single(journal.Events, item => item.Terminal);
+            Assert.Equal(phase, terminal.Phase);
+            Assert.Equal(reason, Assert.IsType<MovementEvidence>(terminal.Evidence).Reason);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
     [Fact]
     public async Task KeepsLocalTradingAvailableWhenMovementVerificationFails()
     {
@@ -7754,14 +7816,67 @@ public sealed class AutonomousTestWorkerTests
         }
     }
 
+    [Theory]
+    [InlineData(13, false, 0)] // the destination itself is hostile
+    [InlineData(11, false, 0)] // the only way there is hostile
+    [InlineData(11, true, 3)] // hostile, but there is a way round
+    public async Task ATripRefusedAsHostileIsNotStartedAgainUnlessThereIsAWayRound(int hostile, bool wayRound, int expectedMoves)
+    {
+        var eventHub = new ProxyGameEventHub();
+        var commandSender = new RecordingCommandSender();
+        var journal = new RecordingTacticalJournal();
+        var warps = new Dictionary<int, IReadOnlyList<int>>
+        {
+            [10] = hostile == 13 ? [13, 20] : [11, 20],
+            [11] = [10, 13],
+            [13] = [11, 21],
+            [20] = wayRound ? [10, 21] : [10],
+            [21] = [20, 13]
+        };
+        using var worker = CreateWorker(
+            eventHub,
+            // Enough fighters that the trip planner goes through hostile sectors when nothing else is left.
+            new MoveTrackingSituationProvider(10, commandSender, fighters: 65_000),
+            new SequenceActionProvider(new AutonomousTestActionDecision(AutonomousTestAction.None, "Hold.")),
+            commandSender,
+            new SectorMoveTargetProvider(warps),
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
+            actionObjectiveProvider: new RecordingActionObjectiveProvider(
+                new AutonomousActionObjective("Upgrade the ship.", "The refurb budget is verified.")),
+            moveApprovalGate: new ImmediateMoveApprovalGate(),
+            gameWorldProvider: new GraphGameWorldProvider(warps, starDockSector: 13),
+            gameScriptRunner: new HostileTerritoryScriptRunner(hostile),
+            tacticalJournal: journal);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await DriveUntilMovesAsync(eventHub, commandSender, Math.Max(expectedMoves, 1), prompts: 10);
+
+            Assert.Equal(
+                wayRound ? [20, 21, 13] : Array.Empty<int>(),
+                commandSender.Commands
+                    .Where(command => command.Command == GameCommand.MoveToSector)
+                    .Select(command => command.TargetSector ?? 0)
+                    .ToArray());
+            Assert.Single(journal.Events, item => item.Evidence is MovementEvidence { Reason: "HostileTerritory" });
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
     private static async Task DriveUntilMovesAsync(
         ProxyGameEventHub eventHub,
         RecordingCommandSender commandSender,
-        int expectedMoves)
+        int expectedMoves,
+        int prompts = 30)
     {
         DateTimeOffset promptAt = DateTimeOffset.UtcNow;
         eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(promptAt, "Connected")));
-        for (int prompt = 1; prompt <= 30; prompt++)
+        for (int prompt = 1; prompt <= prompts; prompt++)
         {
             int before = commandSender.Commands.Count;
             eventHub.TryPublish(new ProxySessionEvent(
@@ -7787,7 +7902,7 @@ public sealed class AutonomousTestWorkerTests
     }
 
     /// <summary>Reports the ship in the sector of the last recorded move, funded and with a verified Holo Scanner.</summary>
-    private sealed class MoveTrackingSituationProvider(int startSector, RecordingCommandSender commandSender)
+    private sealed class MoveTrackingSituationProvider(int startSector, RecordingCommandSender commandSender, int fighters = 2_000)
         : IGameSituationProvider
     {
         public Task<GameSituationReport> CaptureSituationAsync(
@@ -7804,7 +7919,7 @@ public sealed class AutonomousTestWorkerTests
                 sector,
                 2_400_000,
                 500,
-                new Ship("Meridian", string.Empty, "Merchant Cruiser", sector, 2_000, observedAt),
+                new Ship("Meridian", string.Empty, "Merchant Cruiser", sector, fighters, observedAt),
                 observedAt)
             {
                 HoldsEmpty = 85,
@@ -7868,6 +7983,13 @@ public sealed class AutonomousTestWorkerTests
             Task.FromResult(FindRoute(currentSector, targetSector));
 
         public Task<IReadOnlyList<int>> GetRouteAvoidingAsync(
+            int currentSector,
+            int targetSector,
+            IReadOnlySet<int> avoidSectors,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(FindRoute(currentSector, targetSector, avoidSectors));
+
+        public Task<IReadOnlyList<int>> GetRouteThroughHostilesAsync(
             int currentSector,
             int targetSector,
             IReadOnlySet<int> avoidSectors,
@@ -8222,7 +8344,18 @@ public sealed class AutonomousTestWorkerTests
         }
     }
 
-    private sealed class RecordingGameScriptRunner(
+    /// <summary>A session whose latest scan shows a race holding one sector.</summary>
+    private sealed class HostileTerritoryScriptRunner(int hostileSector) : RecordingGameScriptRunner, IAutonomousCombatOperations
+    {
+        public CombatEncounterState ReadCombatEncounter(string agentId) => new(null, null, null, null, false);
+
+        public Task<CombatRoundResult> AttackAlienAsync(string agentId, int fighters, CancellationToken cancellationToken = default,
+            string? targetName = null, int? expectedEnemyFighters = null) => throw new NotSupportedException();
+
+        public IReadOnlyList<int> ReadHostileTerritorySectors(string agentId) => [hostileSector];
+    }
+
+    private class RecordingGameScriptRunner(
         Action? afterCimRefresh = null,
         Exception? cimRefreshException = null) :
         IAutonomousGameScriptRunner,
@@ -8581,14 +8714,17 @@ public sealed class AutonomousTestWorkerTests
         public void Resolve(bool approved) => _decision.TrySetResult(approved);
     }
 
-    private sealed class ImmediateMoveApprovalGate : IAutonomousMoveApprovalGate
+    private sealed class ImmediateMoveApprovalGate(Action? onRequest = null) : IAutonomousMoveApprovalGate
     {
         public AutonomousMoveApprovalRequest? PendingRequest => null;
 
         public Task<bool> RequestApprovalAsync(
             AutonomousMoveApprovalRequest request,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(true);
+            CancellationToken cancellationToken = default)
+        {
+            onRequest?.Invoke();
+            return Task.FromResult(true);
+        }
 
         public bool Resolve(string approvalId, bool approved) => false;
     }
