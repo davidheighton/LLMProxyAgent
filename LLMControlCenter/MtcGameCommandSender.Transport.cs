@@ -306,7 +306,8 @@ internal sealed partial class MtcGameCommandSender
             .ToArray();
         TWXProxy.Core.GlobalModules.DebugLog(
             $"[PlanetTransWarp] to {targetSector}: {string.Join(" / ", lines.TakeLast(6))}\n");
-        if (lines.Any(text => text.Contains("does not have a Planetary TransWarp", StringComparison.OrdinalIgnoreCase)))
+        if (lines.Any(text => text.Contains("does not have a Planetary TransWarp", StringComparison.OrdinalIgnoreCase) ||
+                              text.Contains("does not have a Citadel on it", StringComparison.OrdinalIgnoreCase)))
         {
             return TransWarpOutcome.NoDrive;
         }
@@ -1187,15 +1188,24 @@ internal sealed partial class MtcGameCommandSender
             throw new ArgumentOutOfRangeException(nameof(fighters));
         }
 
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-        MtcServerPrompt? latest = GetRecentPromptObservations()
-            .Where(prompt => prompt.Timestamp <= now && !prompt.IsPresenceHeartbeat)
-            .OrderByDescending(prompt => prompt.Timestamp)
-            .FirstOrDefault();
-        bool fromCombatPrompt =
-            latest is not null &&
-            TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(latest.Text, out string latestSurface) &&
-            latestSurface.Equals("CombatAction", StringComparison.OrdinalIgnoreCase);
+        bool AtCombatPrompt()
+        {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            MtcServerPrompt? latest = GetRecentPromptObservations()
+                .Where(prompt => prompt.Timestamp <= now && !prompt.IsPresenceHeartbeat)
+                .OrderByDescending(prompt => prompt.Timestamp)
+                .FirstOrDefault();
+            return latest is not null &&
+                   TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(latest.Text, out string latestSurface) &&
+                   latestSurface.Equals("CombatAction", StringComparison.OrdinalIgnoreCase);
+        }
+        // The prompt may be a moment behind: the attack on Gul'Poklok's Galor, worn down to 21,357 fighters for 29,956 of ours, was refused
+        // 0.1 s after a line of corp radio went out (corp-b, 2026-12-27 00:52:43).
+        for (int waited = 0; waited < 50 && !AtCombatPrompt() && !isAtCommandPrompt(); waited++)
+        {
+            await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+        }
+        bool fromCombatPrompt = AtCombatPrompt();
         if (!fromCombatPrompt)
         {
             EnsureAtCommandPromptFor("Attacking an alien");

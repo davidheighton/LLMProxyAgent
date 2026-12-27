@@ -169,6 +169,9 @@ function Read-CorpConfig {
         HoldMinutes      = [int](Get-Property $entry[0] "holdMinutes" 3)
         HoldSeconds      = [int](Get-Property $entry[0] "holdSeconds" 90)
         KeepStaged       = [int](Get-Property $entry[0] "keepStagedBuilds" 3)
+        # A run used to end after 10 hours: on 2026-12-25 both corps stopped by themselves within 17 minutes, four ships in open space.
+        # The batch keeps the value, so every later start uses it. At most 20 days: the harness's timer holds no more than 24.
+        WallClockMinutes = [Math]::Min([int](Get-Property $entry[0] "wallClockMinutes" 10080), 28800)
     }
 }
 
@@ -552,7 +555,7 @@ function New-Corp($CorpConfig) {
 
     Write-Step "Harness"
     $arguments = @("run", "--base-profile", "`"$($CorpConfig.BaseProfile)`"", "--episodes", $CorpConfig.MemberCount,
-        "--parallel", [Math]::Min($CorpConfig.Parallel, $CorpConfig.MemberCount), "--wall-clock-minutes", 600,
+        "--parallel", [Math]::Min($CorpConfig.Parallel, $CorpConfig.MemberCount), "--wall-clock-minutes", $CorpConfig.WallClockMinutes,
         "--cleanup", "false", "--team-id", $CorpConfig.TeamId, "--console", "true", "--mtc", "`"$mtc`"")
     if ($CorpConfig.MemoryId) { $arguments += @("--memory-id", $CorpConfig.MemoryId) }
     $logBase = Join-Path $LauncherLogDir ("harness-{0}-{1:yyyyMMdd-HHmmss}" -f $CorpConfig.Name, (Get-Date))
@@ -785,6 +788,19 @@ function Send-Resume($CorpConfig) {
     } | Out-Null
 }
 
+# Whether the game server takes connections. On 2026-12-26 it was down for half an hour, and only "Disconnected" on every member showed it.
+function Show-GameServer($CorpConfig) {
+    if (-not $CorpConfig.BaseProfile -or -not (Test-Path $CorpConfig.BaseProfile)) { Write-Note "No baseProfile set; not checked."; return }
+    $gameProfile = Get-Content $CorpConfig.BaseProfile -Raw | ConvertFrom-Json
+    $client = [System.Net.Sockets.TcpClient]::new()
+    try {
+        if ($client.ConnectAsync($gameProfile.Host, [int]$gameProfile.Port).Wait(5000)) { Write-Ok "$($gameProfile.Host):$($gameProfile.Port) answers." }
+        else { Write-Warn "$($gameProfile.Host):$($gameProfile.Port) does not answer: the game server is down or cannot be reached." }
+    }
+    catch { Write-Warn "$($gameProfile.Host):$($gameProfile.Port) refuses connections: the game server is down or cannot be reached." }
+    finally { $client.Dispose() }
+}
+
 function Show-Status($CorpConfig) {
     Write-Host "Corp $($CorpConfig.Name): $($CorpConfig.Description)" -ForegroundColor White
     Write-Note "Batch $($CorpConfig.Batch), team $($CorpConfig.TeamId)"
@@ -797,6 +813,9 @@ function Show-Status($CorpConfig) {
         $agents = if ($h.CommandLine -match '--agents\s+(\S+)') { $Matches[1] } else { "all due members" }
         Write-Ok "pid $($h.ProcessId): $agents  ($($h.Path))"
     }
+
+    Write-Step "Game server"
+    Show-GameServer $CorpConfig
 
     Write-Step "Members"
     $result = Invoke-Harness @("corp-status", "--batch", $CorpConfig.Batch, "--team-id", $CorpConfig.TeamId) -Quiet

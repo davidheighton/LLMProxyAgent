@@ -16,6 +16,30 @@ namespace LLMSurvivingProxyAgent.TradeWars.Tests;
 public sealed class StrategicReviewTests
 {
     [Fact]
+    public void AVeteranIsNotSentToBuyAScanner()
+    {
+        const string goal = "Purchase Density Scanner at StarDock (sector 6423) using starDockShopper";
+        var spare = new GameSnapshot(22872, 582_027, 0, null, DateTimeOffset.UtcNow) { HoloScannerInstalled = false, DensityScannerInstalled = false };
+
+        Assert.False(StrategicReviewService.NeedsNoScannerObjective(spare, goal)); // a first-hour player does need one
+        Assert.True(StrategicReviewService.NeedsNoScannerObjective(spare with { Experience = 60_974 }, goal));
+        Assert.True(StrategicReviewService.NeedsNoScannerObjective(spare with { HoloScannerInstalled = true }, goal));
+        Assert.False(StrategicReviewService.NeedsNoScannerObjective(spare with { Experience = 60_974 }, "Execute worldTrade with the Holo Scanner"));
+    }
+
+    [Fact]
+    public void RoutineObservationsDoNotCrowdRealEventsOutOfTheJournal()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var fight = new AgentJournalEntry(now, "Combat", "Fled sector 12.");
+        var message = new AgentJournalEntry(now, "ReactiveAssessment", "CommunicationReceived via CorporateMessage: Preserve the message.");
+        var routine = Enumerable.Repeat(new AgentJournalEntry(now, "ReactiveAssessment",
+            "WorldObservationChanged via GameSession: A verified world observation changed; record it without review."), 40);
+
+        Assert.Equal([fight, message], StrategicReviewService.JournalForReview([fight, message, .. routine]));
+    }
+
+    [Fact]
     public void SynchronizedShipLocationOverridesConflictingMtcSector()
     {
         DateTimeOffset observedAt = DateTimeOffset.UtcNow;
@@ -517,6 +541,10 @@ public sealed class StrategicReviewTests
                 "Sector 500 may be compromised.",
                 "corp-channel-17",
                 0.65m);
+            // Routine: counted in the review, not listed.
+            var observed = new ReactiveEvent("routine-observation", "meridian", ReactiveEventType.WorldObservationChanged,
+                ReactiveEventSource.GameSession, receivedAt, receivedAt, 501, null, null, null, null, null);
+            await reactiveStore.SaveAsync(new ReactiveEventRecord(observed, ReactiveRuleEngine.Classify(observed), receivedAt));
             var communicationDecision = ReactiveRuleEngine.Classify(communicationEvent);
             await reactiveStore.SaveAsync(new ReactiveEventRecord(
                 communicationEvent,
@@ -559,7 +587,7 @@ public sealed class StrategicReviewTests
             Assert.Contains(
                 experienceContext.Evidence,
                 evidence => evidence.Contains("synchronizedCredits=50250", StringComparison.Ordinal));
-            Assert.Equal(1, record.Context.ReactiveActivity.EventsAnalyzed);
+            Assert.Equal(2, record.Context.ReactiveActivity.EventsAnalyzed);
             var recentReactiveEvent = Assert.Single(record.Context.ReactiveActivity.RecentEvents);
             Assert.Equal(ReactiveEventSource.CorporateMessage, recentReactiveEvent.Source);
             Assert.Equal(0.65m, recentReactiveEvent.TrustAtReceipt);

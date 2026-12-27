@@ -20,6 +20,9 @@ notes and `docs/`.
 ### Tactics that were verified
 - Capture: the alien abandons a beaten ship while it still has fighters. Kill about three quarters of the count on
   the attack prompt. An exact full strip destroys the ship.
+- The last capture shot may have at most a tenth of its fighters to spare (33 of 33 captured, December 2026 logs); with a fifth or more to
+  spare the ship is "obliterated". The Soyuz shows no enemy shields; the Galaxy, Negh'Var, Vor'Cha and Defiant do. An emptied hull takes about
+  maximum shields x its shield percentage x its defensive odds / our offensive odds.
 - An interdictor that is ON did not stop an alien warping out in FedSpace. Outside FedSpace it is untested.
 - FedSpace protects only good players under 1,000 experience.
 - Transporting out of a ship switches its interdictor off.
@@ -161,3 +164,50 @@ What changed in the code:
 - Open: 2,103 `prompt-wait` entries in this game. The top waits: the ship-info screen after a scan (275), the citadel build
   offer (148, now answered N), the TransWarp jump prompt (104 and about 100 more on its sub-prompts), the settings menu (45).
   The TransWarp jump prompt is the one to look at first in the next game.
+
+# Lessons from the third Game X (corp-a and corp-b, 2026-12-19 to 2026-12-26)
+
+Two corps of three played side by side. On 2026-12-26 at 22:43 the server went down, and at 23:18 it came back with a save from
+about 2026-12-20 17:35: nearly six days were gone. Both corps were stopped at 23:26 and the game was given up. It was the third
+server loss in three games, so back up the TWGS data regularly while a corp plays.
+
+## How the game went
+
+| Milestone | When |
+|---|---|
+| CEO in a Constellation | about 3 hours |
+| First Genesis torpedo | about 4 hours |
+| CEO in a Defiant FlagShip | 5-6 hours |
+| Earners in a Daedalus GunStar | 3-8 hours |
+| First citadel work | corp-b 5 hours, corp-a 11 hours |
+| Treasury | corp-b 638M on day 4, 1.06 billion on day 7; corp-a between 22M and 220M |
+| First captured alien ship | day 7-8 (22 captures in the last day, 15 by corp-a and 7 by corp-b) |
+
+## What to carry into the next game
+
+- **Three members are enough to hunt and capture, but only with a named capture pilot.** Nobody hunted until the role was given at
+  a 60M treasury. Corp-b had ten times that by day 4, before the rule existed, so in a new game captures should start days earlier.
+- **Money stops being the limit early.** Corp-b could not spend its billion: its citadels waited for colonists (14,000,000 for the
+  home planet's TransWarp drive). Move colonists from the first day, and to the treasury planet first.
+- **An alien's return fire is the main cost of a capture:** 0.23 (D'Kora Marauder) to 1.15 (D'deridex Warbird) of our fighters for each
+  of theirs. Estimates use 1.25 and allow 8,000 for shields.
+- **The last shot decides between a prize and debris.** With at most a tenth of its fighters to spare it captured 33 of 33; with over a
+  fifth to spare it nearly always destroyed the ship. The Soyuz does not show the enemy's shields, so its pilot holds the ship and calls a
+  mate whose hull does (Galaxy, Negh'Var, Vor'Cha, Defiant).
+- **A blind TransWarp destroys the ship.** Every script now waits for "TransWarp Locked"; none may type "yy" ahead.
+- **Leave big aliens at once.** Corp-a's pilot lost 127,322 fighters in eight seconds beside a Vor'Cha it would not fight.
+- **A lost sighting is worthless after minutes.** All 13 probes sent after sightings over ten minutes old found nothing.
+- **Look after held farm sites.** Corp-a's CEO went through 23 sites and destroyed 153 of 224 planets because its own planets made a site
+  look taken (fixed).
+- **Two corps on one map hinder each other:** toll fighters block each other's beams and probes, and their reports flood the radio.
+
+## Operations
+
+- Run one Ollama server for the corps. A second copy (the desktop app's) filled the graphics memory and cut prompt reading from 1,900 to 31
+  tokens a second.
+- Chat without "thinking" takes 2-3 seconds instead of 40-140.
+- Two members whose experience falls to under half within 20 minutes now count as a server that went back to an old save: the corp notes it in
+  the journal and the developer feedback, and holds its hunts and strikes for an hour.
+- Nothing from an old map reaches a new corp: maps, bus, treasury, farm sites and port lists are per member or per team id. The playbook
+  memories ("veteran", "veteran-b") are shared, but empty (see `LONG_TERM_ISSUES.md`).
+- The odds of alien hulls hold from game to game (Vor'Cha 1.89-1.92 on the first server, 1.905 here), so a new corp starts with them.

@@ -62,11 +62,12 @@ public sealed partial class AutonomousTestWorker
     }
 
     /// <summary>The strategist's digest lines: the reflex layer's proposals, and the policy changes now in force.</summary>
-    private IReadOnlyList<string> ProposalSignals()
+    private IReadOnlyList<string> ProposalSignals(string currentAgentId)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
+        IReadOnlyList<RuleStats> stats = _ruleLedger.Snapshot(now, ProposalWindow);
         return _receivedProposals
-            .Where(item => now - item.At <= ProposalRepeat)
+            .Where(item => now - item.At <= ProposalRepeat && ReflexAnalyst.StillHolds(item.Text, currentAgentId, stats))
             .TakeLast(6)
             .Select(item => $"Reflex proposal: {item.Text}")
             .Concat(_policy.Describe(now).Select(line => $"Policy in force: {line}"))

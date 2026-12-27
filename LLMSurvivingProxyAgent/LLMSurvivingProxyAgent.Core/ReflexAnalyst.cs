@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace LLMSurvivingProxyAgent.Core;
 
 /// <summary>A change the reflexive layer proposes. It proposes only: the strategist decides, and developers read it in the feedback file.</summary>
@@ -32,6 +34,19 @@ public static class ReflexAnalyst
         ("no fresh survey of", "sell_off.survey_max_age_hours", "raise")
     ];
 
+    /// <summary>
+    /// Whether a kept proposal of this member still holds: "RunPlanetSellOff never ran in the last 1 h" stood beside "Rule RunPlanetSellOff: ran 1"
+    /// in one prompt, and the strategist acted on the older line (corp-a, 2026-12-27 05:27). A mate's proposal is judged by its own ledger.
+    /// </summary>
+    public static bool StillHolds(string proposal, string agentId, IReadOnlyList<RuleStats> stats)
+    {
+        Match starved = NeverRan.Match(proposal);
+        return !starved.Success || !proposal.StartsWith(agentId + " ", StringComparison.OrdinalIgnoreCase) ||
+            !stats.Any(rule => rule.Claimed > 0 && string.Equals(rule.Rule, starved.Groups["rule"].Value, StringComparison.Ordinal));
+    }
+
+    private static readonly Regex NeverRan = new(@"(?<rule>\w+) never ran in the last", RegexOptions.Compiled);
+
     /// <summary>The proposals for a window of ledger stats.</summary>
     public static IReadOnlyList<RuleProposal> Analyze(IReadOnlyList<RuleStats> stats, TimeSpan window)
     {
@@ -51,6 +66,10 @@ public static class ReflexAnalyst
                 continue;
             }
             var tunable = GateTunables.FirstOrDefault(item => top.Key.StartsWith(item.Phrase, StringComparison.OrdinalIgnoreCase));
+            if (tunable.Tunable is null && RuleLedger.IsNormalWait(top.Key))
+            {
+                continue; // the CEO out on its work: "lift the rule" was no answer to that (both corps, 2026-12-26)
+            }
             string advice = tunable.Tunable is { } id && PolicyRegistry.Tunable(id) is { } definitionOfTunable
                 ? $"The gate points to the tunable {id} (now {definitionOfTunable.Default:0.##} {definitionOfTunable.Unit} by default): {tunable.Direction} it, or lift the rule."
                 : "No tunable covers that gate: lift the rule, or the developers should look at the gate.";

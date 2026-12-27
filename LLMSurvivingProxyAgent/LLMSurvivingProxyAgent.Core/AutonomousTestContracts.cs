@@ -249,6 +249,10 @@ public sealed record AutonomousTravelDestination(
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public bool VerifiedDirectRoute { get; init; }
+
+    /// <summary>Planned past the ship computer's avoid list, because no other way out of here exists; each hop may do the same.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool PastAvoids { get; init; }
 }
 
 public sealed record AutonomousActionObjective(
@@ -353,6 +357,9 @@ public interface IAutonomousTestActionProvider
 
 /// <summary>The fighter encounter was already answered (a move answers the one it runs into): the game is at a later prompt.</summary>
 public sealed class FighterEncounterAnsweredException(string message) : InvalidOperationException(message);
+
+/// <summary>The port-trade prompt was already answered (the ship's own purchase answers its prompts): the game is at a later one.</summary>
+public sealed class PortTradeAnsweredException(string message) : InvalidOperationException(message);
 
 public interface IGameCommandSender
 {

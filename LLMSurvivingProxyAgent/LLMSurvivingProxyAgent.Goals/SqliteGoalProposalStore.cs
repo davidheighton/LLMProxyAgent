@@ -105,8 +105,8 @@ public sealed class SqliteGoalProposalStore(string connectionString) : IGoalProp
             SELECT proposal_id, agent_id, goal, rationale, confidence, assumptions_json,
                    state_snapshot_json, evidence_json, status, proposed_at, decided_at, decision_note
             FROM goal_proposals
-            WHERE ($agentId IS NULL OR agent_id = $agentId)
-              AND ($status IS NULL OR status = $status)
+            """ + Filter(agentId is not null, status is not null) + """
+
             ORDER BY proposed_at DESC, proposal_id
             LIMIT $limit;
             """;
@@ -298,6 +298,15 @@ public sealed class SqliteGoalProposalStore(string connectionString) : IGoalProp
         return completed;
     }
 
+    /// <summary>Only the filters in use, so SQLite can use the (agent, status) index: both lists are read on every decision.</summary>
+    private static string Filter(bool oneAgent, bool oneStatus) => (oneAgent, oneStatus) switch
+    {
+        (true, true) => " WHERE agent_id = $agentId AND status = $status ",
+        (true, false) => " WHERE agent_id = $agentId ",
+        (false, true) => " WHERE status = $status ",
+        _ => " "
+    };
+
     public async Task<IReadOnlyList<AgentObjective>> GetObjectivesAsync(
         string? agentId = null,
         ObjectiveStatus? status = null,
@@ -311,8 +320,8 @@ public sealed class SqliteGoalProposalStore(string connectionString) : IGoalProp
         command.CommandText = """
             SELECT objective_id, agent_id, source_proposal_id, goal, rationale, status, created_at
             FROM agent_objectives
-            WHERE ($agentId IS NULL OR agent_id = $agentId)
-              AND ($status IS NULL OR status = $status)
+            """ + Filter(agentId is not null, status is not null) + """
+
             ORDER BY created_at DESC, objective_id
             LIMIT $limit;
             """;

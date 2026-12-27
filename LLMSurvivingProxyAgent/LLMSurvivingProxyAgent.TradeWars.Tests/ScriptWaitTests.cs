@@ -62,6 +62,18 @@ public sealed class ScriptWaitTests
         Assert.Empty(runner.Stopped);
     }
 
+    [Fact]
+    public async Task ACallHomeStopsAWorkingScript()
+    {
+        var runner = new FakeRunner { Lines = () => [(DateTimeOffset.UtcNow, "Auto Warping to sector 8077")] };
+        int looks = 0;
+
+        Assert.Equal(AutonomousTestWorker.ScriptRunEnd.CalledHome, await AutonomousTestWorker.WaitForScriptAsync(
+            runner, "pilot", "script.ts", (_, _) => Task.FromResult(runner.Running), Long, null, Poll, Long, CancellationToken.None,
+            _ => Task.FromResult(++looks == 3)).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(["script.ts"], runner.Stopped);
+    }
+
     private sealed class FakeRunner : IAutonomousGameScriptRunner, IAutonomousCombatOperations
     {
         public volatile bool Running = true;

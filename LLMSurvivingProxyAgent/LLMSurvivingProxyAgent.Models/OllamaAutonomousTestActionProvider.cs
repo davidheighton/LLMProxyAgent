@@ -1112,7 +1112,10 @@ public sealed class OllamaAutonomousTestActionProvider(
                 actionContext.AvailableAdjacentSectors.Any(sector => sector > 0),
             "tradeAtCurrentPort" =>
                 actionContext.GameActionsEnabled &&
-                actionContext.PortTradeOpportunity is not null &&
+                // Only for this sector's port: with the buyer hops away the pilot chose to trade in empty space (corp-a 02, sector
+                // 9933, 2026-12-26). The way there is the supplied routeSector.
+                actionContext.PortTradeOpportunity is { } trade &&
+                (trade.TradeSector is null || trade.TradeSector == snapshot?.CurrentSector) &&
                 !actionContext.PortTradeAttemptedAtCurrentSector &&
                 !IsEscapePodOrSingleHoldShip(snapshot),
             "deployStarDockShopperPrerequisiteFighter" =>

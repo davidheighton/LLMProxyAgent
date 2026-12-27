@@ -108,6 +108,14 @@ public sealed partial class AutonomousTestWorker
             _probesAboard = 0;
         }
         DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (ProbeVetting.LostIn(report) is { } lostIn)
+        {
+            _probeLostIn[lostIn] = now;
+            if (!string.IsNullOrWhiteSpace(teamId))
+            {
+                await PostTeamAsync(agentId, "probe-lost", lostIn.ToString(System.Globalization.CultureInfo.InvariantCulture), cancellationToken).ConfigureAwait(false);
+            }
+        }
         foreach (ProbedSector sector in report.Sectors)
         {
             _team.ProbeIntel[sector.Sector] = (now, sector);
@@ -151,6 +159,20 @@ public sealed partial class AutonomousTestWorker
         return true;
     }
 
+    /// <summary>
+    /// How long probing rests after a failed launch. One refused before a key was sent (a fighter report had just overprinted the
+    /// Command prompt) is tried again in seconds: ten minutes without probes sent corp-a's capture pilot blind after three reports, the
+    /// last of them a 51,393-fighter Vor'Cha (2026-12-26 20:42-20:45, ten probes aboard).
+    /// </summary>
+    internal static TimeSpan ProbeRetryDelay(Exception failure) =>
+        failure is InvalidOperationException && failure.Message.Contains("requires a verified Command prompt", StringComparison.OrdinalIgnoreCase)
+            ? TimeSpan.FromSeconds(5)
+            : TimeSpan.FromMinutes(10);
+
+    /// <summary>Whether a hunt waits for its probe: some are aboard and the next launch is seconds away.</summary>
+    internal static bool ProbeRetriesSoon(int? aboard, DateTimeOffset blockedUntil, DateTimeOffset now) =>
+        aboard is not 0 && blockedUntil > now && blockedUntil - now <= TimeSpan.FromSeconds(30);
+
     private async Task<ProbedSector?> TryProbeTargetAsync(
         string agentId,
         int target,
@@ -166,9 +188,16 @@ public sealed partial class AutonomousTestWorker
         try
         {
             var (report, _) = await ProbeSectorAsync(agentId, target, operations, cancellationToken).ConfigureAwait(false);
-            if (report.Destroyed)
+            if (ProbeVetting.LostIn(report) is { } lostIn)
             {
-                lost(true);
+                if (lostIn == target)
+                {
+                    lost(true);
+                }
+                else
+                {
+                    statusStore?.SetActivity(agentId, $"The probe to {target} was destroyed on its way, in {lostIn}; the target is not vetted");
+                }
             }
             if (report.Sectors.Count == 0)
             {
@@ -178,7 +207,7 @@ public sealed partial class AutonomousTestWorker
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            _probeBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(10);
+            _probeBlockedUntil = DateTimeOffset.UtcNow + ProbeRetryDelay(exception);
             logger.LogInformation("Ether probe to sector {Target} failed for agent {AgentId}: {Message}", target, agentId, exception.Message);
             return null;
         }
@@ -212,6 +241,15 @@ public sealed partial class AutonomousTestWorker
     private DateTimeOffset _nextScoutAt = DateTimeOffset.MinValue;
 
     /// <summary>
+    /// Where probes were destroyed, and when. Scouting forgot it after an hour and sent the next 6,000-credit probe into the same
+    /// guarded sectors beside StarDock (6493, 19446, 12314 and 21515 twice each by 2026-12-26).
+    /// </summary>
+    private readonly Dictionary<int, DateTimeOffset> _probeLostIn = [];
+
+    internal static bool ProbeRecentlyLost(IReadOnlyDictionary<int, DateTimeOffset> lostIn, int sector, DateTimeOffset now) =>
+        lostIn.TryGetValue(sector, out DateTimeOffset at) && now - at < TimeSpan.FromHours(24);
+
+    /// <summary>
     /// Step 3 (user, 2026-12-07: probes sent to unexplored sectors tell you what is there and expose more ports). With
     /// spare probes aboard (more than <c>probe.keep_for_vetting</c>), probes the exits of the current sector the member has
     /// not explored and nobody has probed within the hour, at most <c>probe.scout_batch</c> per visit. Returns a step when
@@ -239,6 +277,7 @@ public sealed partial class AutonomousTestWorker
             IReadOnlyList<AdjacentSectorKnowledge> knowledge = await moveTargetProvider.GetSectorKnowledgeAsync(exits, cancellationToken).ConfigureAwait(false);
             int[] targets = exits
                 .Where(exit => exit > 0 && exit != here && FreshProbeIntel(exit) is null &&
+                               !ProbeRecentlyLost(_probeLostIn, exit, DateTimeOffset.UtcNow) &&
                                !knowledge.Any(item => item.SectorId == exit && item.Exploration == ExplorationStatus.Explored))
                 .Distinct().Take(Math.Min((int)Tunable("probe.scout_batch"), (_probesAboard ?? keep + 1) - keep)).ToArray();
             if (targets.Length == 0)

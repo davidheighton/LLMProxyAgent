@@ -36,6 +36,15 @@ public sealed class CorpDirectiveTests
     }
 
     [Fact]
+    public void NobodyIsMadeColonizerWhileColonizingIsHeld()
+    {
+        var advice = new CorpRoleRecommendation("m2", "colonizer", "focus on TransWarp readiness");
+        Assert.NotNull(CorpDirectives.Validate(advice, "c", "pilot", Members, Now, colonizing: false).Refusal);
+        Assert.Null(CorpDirectives.Validate(advice, "c", "pilot", Members, Now, colonizing: true).Refusal);
+        Assert.Null(CorpDirectives.Validate(advice with { Role = "earner" }, "c", "pilot", Members, Now, colonizing: false).Refusal);
+    }
+
+    [Fact]
     public void DutiesAreAddedAndRemovedOnlyFromTheChangeableSet()
     {
         (MemberDirective? directive, _) = Check(new CorpRoleRecommendation("m3", "keep", "more income")

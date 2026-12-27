@@ -171,6 +171,11 @@ public sealed class StrategicReviewService(
         {
             throw new InvalidDataException($"Agent '{agentId}' has more than one active objective.");
         }
+        if (activeObjectives.SingleOrDefault() is { } stale && NeedsNoScannerObjective(snapshot, stale.Goal))
+        {
+            await proposalService.CompleteObjectiveAsync(agentId, stale.ObjectiveId, cancellationToken);
+            activeObjectives = [];
+        }
         var pendingProposals = await goalStore.GetProposalsAsync(
             agentId,
             GoalProposalStatus.PendingSelection,
@@ -219,7 +224,7 @@ public sealed class StrategicReviewService(
                 proposal.Goal,
                 proposal.Rationale,
                 proposal.Confidence)).ToArray(),
-            agent.Journal.TakeLast(20)
+            JournalForReview(agent.Journal)
                 .Select(entry => entry with { Message = Truncate(entry.Message, 1_000) })
                 .ToArray(),
             failureDetection,
@@ -304,6 +309,18 @@ public sealed class StrategicReviewService(
         return record;
     }
 
+    /// <summary>
+    /// A goal to buy a scanner that this ship does not need: it has one, or its trader is past the first hours (1,000 experience), when the
+    /// refit routines fit scanners by themselves. Corp-b's capture pilot was read once in a spare hull, "no scanner", and its reviews
+    /// then chased a Density Scanner from 2026-12-26 21:59 on, with the Soyuz's Holo Scanner fitted.
+    /// </summary>
+    public static bool NeedsNoScannerObjective(GameSnapshot snapshot, string goal) =>
+        (snapshot.HoloScannerInstalled is true || snapshot.DensityScannerInstalled is true || snapshot.Experience is >= 1_000) &&
+        goal.Contains("scanner", StringComparison.OrdinalIgnoreCase) &&
+        (goal.Contains("purchase", StringComparison.OrdinalIgnoreCase) ||
+         goal.Contains("buy", StringComparison.OrdinalIgnoreCase) ||
+         goal.Contains("acquire", StringComparison.OrdinalIgnoreCase));
+
     private async Task<string> ApplyObjectiveDecisionAsync(
         string agentId,
         GameSnapshot snapshot,
@@ -332,11 +349,7 @@ public sealed class StrategicReviewService(
                 var proposedGoal = assessment.NewObjective!;
                 // A ship that already has a Density or Holo scanner (Holo includes density scanning) never needs another;
                 // the small model keeps proposing the purchase anyway (user 2026-12-07), so refuse it here.
-                if ((snapshot.HoloScannerInstalled is true || snapshot.DensityScannerInstalled is true) &&
-                    proposedGoal.Goal.Contains("scanner", StringComparison.OrdinalIgnoreCase) &&
-                    (proposedGoal.Goal.Contains("purchase", StringComparison.OrdinalIgnoreCase) ||
-                     proposedGoal.Goal.Contains("buy", StringComparison.OrdinalIgnoreCase) ||
-                     proposedGoal.Goal.Contains("acquire", StringComparison.OrdinalIgnoreCase)))
+                if (NeedsNoScannerObjective(snapshot, proposedGoal.Goal))
                 {
                     return "Refused a scanner purchase objective: the ship already has a scanner with density capability.";
                 }
@@ -380,6 +393,18 @@ public sealed class StrategicReviewService(
         }
     }
 
+    /// <summary>
+    /// The newest journal entries worth a review's attention. Every sector display journals "WorldObservationChanged ...
+    /// record it without review": by 2026-12-26 those filled all 20 places, and the events list as well, in each review.
+    /// </summary>
+    public static IEnumerable<AgentJournalEntry> JournalForReview(IEnumerable<AgentJournalEntry> journal) =>
+        journal.Where(entry => entry.Kind != "ReactiveAssessment" ||
+                               !entry.Message.StartsWith(nameof(ReactiveEventType.WorldObservationChanged), StringComparison.Ordinal))
+            .TakeLast(20);
+
+    private static bool IsRoutineObservation(ReactiveEventRecord record) =>
+        record.Event.Type == ReactiveEventType.WorldObservationChanged && record.Decision.Mode == ReactiveMode.Informational;
+
     private static ReactiveActivityAnalysis AnalyzeReactiveActivity(
         IReadOnlyList<ReactiveEventRecord> records,
         IReadOnlyList<StrategicReviewRecord> previousReviews,
@@ -396,8 +421,8 @@ public sealed class StrategicReviewService(
             .ToArray();
         var mayBeTruncated = records.Count == 100;
         var limitations = activityWindowStart is null
-            ? "No prior review defines an activity window. Counts summarize up to the 100 most recent stored reactive events."
-            : "Counts cover events since the prior review among up to the 100 most recent stored events; a full batch may be incomplete.";
+            ? "No prior review defines an activity window. Counts summarize up to the 100 most recent stored reactive events; routine world observations are counted, not listed."
+            : "Counts cover events since the prior review among up to the 100 most recent stored events; a full batch may be incomplete. Routine world observations are counted, not listed.";
 
         return new ReactiveActivityAnalysis(
             activityWindowStart,
@@ -412,7 +437,7 @@ public sealed class StrategicReviewService(
                 .ThenBy(group => group.Key, StringComparer.Ordinal)
                 .Select(group => new ReactiveEventCount(group.Key, group.Count()))
                 .ToArray(),
-            activity.Take(20)
+            activity.Where(record => !IsRoutineObservation(record)).Take(20)
                 .Select(record => new ReactiveReviewEventSummary(
                     record.Event.EventId,
                     record.Event.Type,

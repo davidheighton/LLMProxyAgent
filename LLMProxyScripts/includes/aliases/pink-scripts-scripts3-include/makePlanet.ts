@@ -114,11 +114,11 @@ setVar $SeekProduct~Product 1
 setVar $SeekProduct~Holds $holds
 gosub :SeekProduct~SeekProduct
     
+setVar $jumpSend $stardock
 if ($stardock < 600) or (SECTORS > 5000)
-send $stardock "*yy"
-else
-send $stardock "yy"
+setVar $jumpSend $jumpSend & "*"
 end
+gosub :beamedJump
 else
 setVar $Warp~Mode $WarpType
 setVar $Warp~Dest $stardock
@@ -166,11 +166,11 @@ end
 send "qq"  
   
 if ($WarpType = "T")
+setVar $jumpSend $Sector
 if ($Sector < 600) or (SECTORS > 5000)
-send $Sector "*yy"
-else
-send $Sector "yy"
+setVar $jumpSend $jumpSend & "*"
 end
+gosub :beamedJump
 else
 setVar $Warp~Mode $WarpType
 setVar $Warp~Dest $Sector
@@ -178,8 +178,37 @@ gosub :Warp~Warp
 end
   
 return
-  
-  
+
+# MTC 2026-12-26: the jump is confirmed only on a locating beam. "yy" typed ahead says yes to a blind jump, which destroys the ship.
+:beamedJump
+setTextTrigger jumpEngage :jumpEngage "Do you want to engage the TransWarp drive?"
+setTextLineTrigger jumpWalked :jumpDone "Warping to Sector"
+setTextLineTrigger jumpBlind :jumpBlind "No locating beam found"
+setTextLineTrigger jumpNoFuel :jumpNoFuel "You do not have enough Fuel Ore"
+setTextLineTrigger jumpLocked :jumpLocked "TransWarp Locked"
+send $jumpSend
+pause
+
+:jumpEngage
+send "y"
+pause
+
+:jumpLocked
+send "y "
+:jumpDone
+killTrigger jumpEngage
+killTrigger jumpWalked
+killTrigger jumpBlind
+killTrigger jumpNoFuel
+killTrigger jumpLocked
+return
+
+:jumpBlind
+send "n"
+:jumpNoFuel
+echo "*No locating beam or Fuel Ore for the jump; the script stops here.*"
+halt
+
 include "..\includes\aliases\pink-scripts-scripts2-include\playerInfo.ts"
 include "..\includes\aliases\pink-scripts-scripts2-include\warp.ts"
 include "..\includes\aliases\pink-scripts-scripts2-include\seekProduct.ts"

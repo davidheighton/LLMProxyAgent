@@ -1,3 +1,5 @@
+using LLMSurvivingProxyAgent.Core;
+
 namespace LLMSurvivingProxyAgent.Runtime;
 
 /// <summary>
@@ -20,9 +22,24 @@ public static class CorpStrike
     /// <summary>The CEO's solo-hunt budget for a treasury balance.</summary>
     public static long SoloHuntBudget(long treasury, double share = SoloHuntBudgetShare) => (long)(Math.Max(0, treasury) * share);
 
-    /// <summary>What a solo fight is expected to cost in replacement fighters.</summary>
+    /// <summary>
+    /// What an alien's own fire destroys during a fight, for each fighter it has: Lokis 1.3, Tebu Qiihuch 1.0, Vannak 1.2, Lous 2.1 (2026-12-26).
+    /// </summary>
+    public const double ReturnFirePerFighter = 1.25;
+
+    /// <summary>The Soyuz's shields, which take the first of that fire.</summary>
+    public const int ShieldsAgainstReturnFire = 8_000;
+
+    /// <summary>
+    /// Fighters an alien's own fire is expected to take, past our shields. Left out of every estimate until corp-a's pilot captured Lous's
+    /// Warbird with "lost 30,001" on record and 96,916 fighters gone (2026-12-27 04:23); this and the waves estimate 90,000 for that fight.
+    /// </summary>
+    public static int ReturnFireLosses(int alienFighters) =>
+        Math.Max(0, (int)(Math.Max(0, alienFighters) * ReturnFirePerFighter) - ShieldsAgainstReturnFire);
+
+    /// <summary>What a solo fight is expected to cost in replacement fighters: our waves and the alien's fire.</summary>
     public static long SoloHuntCost(int alienFighters, double lossPerKill) =>
-        (long)Math.Ceiling(Math.Max(0, alienFighters) * Math.Max(0, lossPerKill) * FighterReplacementCost);
+        (long)Math.Ceiling((Math.Max(0, alienFighters) * Math.Max(0, lossPerKill) + ReturnFireLosses(alienFighters)) * FighterReplacementCost);
 
     /// <summary>
     /// Whether a sighting is worth the trip: unknown strength may go and look (user, 2026-11-30: small unknown hulls such as
@@ -37,11 +54,45 @@ public static class CorpStrike
 
     /// <summary>
     /// Interdictor tactic 4: the capture pilot's hull holds at least twice the alien's fighters, and the expected losses at the
-    /// hull's own rate leave the defender's reserve intact. Such a fight needs no defender and no solo-hunt budget.
+    /// hull's own rate, and to the alien's fire, leave the defender's reserve intact. Such a fight needs no defender and no solo-hunt budget.
     /// </summary>
     public static bool SoloCaptureByStrength(int ourFighters, int alienFighters, double lossPerKill) =>
         alienFighters > 0 && lossPerKill > 0 && ourFighters >= alienFighters * 2L &&
-        alienFighters * lossPerKill <= ourFighters - DefenderReserve;
+        alienFighters * lossPerKill + ReturnFireLosses(alienFighters) <= ourFighters - DefenderReserve;
+
+    /// <summary>Why no strike goes to an alien of this size: it is the pilot's own to take, or beyond both ships.</summary>
+    public static string NotStruckBecause(int alienFighters, int capturerFighters, double lossPerKill) =>
+        alienFighters < MinimumTargetFighters || SoloCaptureByStrength(capturerFighters, alienFighters, lossPerKill)
+            ? "the capture pilot can hunt it alone"
+            : "too many for two ships";
+
+    /// <summary>
+    /// An alien the sector display shows with 0 fighters: a disabled prize with only its shields left. A solo-hunt budget
+    /// calls 0 "strength unknown", which is right for a grid report and wrong for a display (observed 2026-12-26 07:06-10:07:
+    /// Koz'ket's B'rel Bird of Prey sat with 0 fighters one jump from corp-b's home while the 92,594-fighter capture pilot
+    /// scanned it for three hours and never fired). Only a pilot that captures takes it: other roles fight to destroy.
+    /// </summary>
+    public static bool UnarmedPrize(int shownFighters, int ourFighters, bool capturePilot) =>
+        capturePilot && shownFighters == 0 && ourFighters >= MinimumCapturerFighters;
+
+    /// <summary>
+    /// The unarmed criminal alien next door that the capture pilot should go and take, from a holo scan: never in FedSpace,
+    /// at StarDock or in an avoided sector, and never where an armed alien waits beside it.
+    /// </summary>
+    public static (int Sector, SectorAlien Alien)? UnarmedPrizeNextDoor(
+        IReadOnlyDictionary<int, IReadOnlyList<SectorAlien>> holo,
+        int here,
+        int? starDock,
+        IReadOnlySet<int> avoid,
+        int ourFighters,
+        bool capturePilot,
+        Func<SectorAlien, bool> worthTaking) =>
+        holo.Where(pair => pair.Key > 10 && pair.Key != here && pair.Key != starDock && !avoid.Contains(pair.Key) &&
+                           pair.Value.All(alien => alien.Fighters == 0))
+            .SelectMany(pair => pair.Value.Select(alien => (Sector: pair.Key, Alien: alien)))
+            .Where(found => UnarmedPrize(found.Alien.Fighters, ourFighters, capturePilot) && worthTaking(found.Alien))
+            .Select(found => ((int, SectorAlien)?)found)
+            .FirstOrDefault();
 
     /// <summary>The smallest alien fleet worth a two-ship strike; anything smaller the capture pilot fights alone.</summary>
     public const int MinimumTargetFighters = 30_000;
@@ -68,8 +119,9 @@ public static class CorpStrike
     public static readonly TimeSpan GoLead = TimeSpan.FromSeconds(8);
 
     /// <summary>
-    /// The plan, or null when a strike does not fit: the capture pilot could take the alien alone, or the two fleets
-    /// together are not enough. <c>Leave</c> is what the defender's salvos stop at - the most the capture pilot can finish
+    /// The plan, or null when a strike does not fit: the capture pilot is strong enough to take the alien alone whatever the solo budget
+    /// (<see cref="SoloCaptureByStrength"/>), or the two fleets together are not enough. A pilot that could win alone but has not twice the
+    /// alien's fighters used to get neither a strike nor a solo fight; now the defender wears down half first. <c>Leave</c> is what the defender's salvos stop at - the most the capture pilot can finish
     /// at its hunt margin - and <c>DefenderSpend</c> what wearing the rest down should cost the defender.
     /// </summary>
     public static StrikePlan? Plan(
@@ -89,11 +141,16 @@ public static class CorpStrike
             : capturerFighters / UnknownHullFinishOdds;
         if (leave >= alienFighters)
         {
-            return null; // the capture pilot's own hunt can take it
+            if (SoloCaptureByStrength(capturerFighters, alienFighters, loss.Rate))
+            {
+                return null; // the capture pilot's own hunt can take it
+            }
+            leave = alienFighters / 2;
         }
         leave = Math.Max(1, leave);
         int spend = (int)Math.Ceiling((alienFighters - leave) * loss.Rate * 1.15);
-        return defenderFighters - spend >= DefenderReserve
+        // The alien shoots back at the defender the whole time it is worn down.
+        return defenderFighters - spend - ReturnFireLosses(alienFighters - leave) >= DefenderReserve
             ? new StrikePlan(alienFighters, leave, spend)
             : null;
     }

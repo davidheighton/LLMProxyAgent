@@ -13,6 +13,17 @@ public sealed partial class AutonomousTestWorker
 {
     private Task<CorpStrategyDirectives>? _strategyTask;
     private DateTimeOffset _nextStrategyAt = DateTimeOffset.UtcNow + CorpStrategist.FirstCallDelay;
+    /// <summary>
+    /// The digest's events, none older than three hours: corp-a's strategist planned at 21:31 around "farms are full (recent event)" of 17:44
+    /// (2026-12-26). They carried a time and no date, so the evening before ("20:47") was listed
+    /// among the same morning's (corp-b, 2026-12-26 15:13).
+    /// </summary>
+    public static IReadOnlyList<string> EventsOfTheLastHours(IEnumerable<string> events, DateTimeOffset now)
+    {
+        string oldest = $"{now.UtcDateTime.AddHours(-3):yyyy-MM-dd HH:mm}";
+        return events.Where(line => string.CompareOrdinal(line, oldest) >= 0).ToArray();
+    }
+
     private long? _treasuryAtLastStrategy;
 
     /// <summary>The settings in force: the strategist's last answer, else today's hand-tuned values.</summary>
@@ -35,7 +46,7 @@ public sealed partial class AutonomousTestWorker
     /// <summary>Bus posts worth the strategist's attention, kept as a short recent-events list.</summary>
     private static readonly HashSet<string> StrategyEventKinds = new(StringComparer.OrdinalIgnoreCase)
     {
-        "treasury", "strike", "strike-cancel", "strike-softened", "ship-odds", "villain", "distress", "distress-failed",
+        "treasury", "strike", "strike-cancel", "strike-softened", "ship-odds", "villain", "distress", "distress-failed", "prize", "prize-done",
         "swap-done", "upgrade", "yard", "colonize-full", "soyuz", "escort-done"
     };
 
@@ -46,7 +57,7 @@ public sealed partial class AutonomousTestWorker
             return;
         }
         string body = CorpStrategist.Plain(message.Body);
-        _team.RecentEvents.Add($"{message.SentAt:HH:mm} {message.FromAgentId[^2..]} {message.Kind}: {(body.Length <= 160 ? body : body[..160])}");
+        _team.RecentEvents.Add($"{message.SentAt.UtcDateTime:yyyy-MM-dd HH:mm} {message.FromAgentId[^2..]} {message.Kind}: {(body.Length <= 160 ? body : body[..160])}");
         if (_team.RecentEvents.Count > 15)
         {
             _team.RecentEvents.RemoveAt(0);
@@ -127,9 +138,11 @@ public sealed partial class AutonomousTestWorker
             .ToArray();
         CorpStrategyThreat[] threats = _team.Threats
             .Where(pair => DateTimeOffset.UtcNow - pair.Value.At < TimeSpan.FromHours(1))
-            .OrderByDescending(pair => pair.Value.At)
+            .Select(pair => CorpStrategist.Threat(pair.Key, pair.Value.Text, pair.Value.Fighters, pair.Value.At))
+            .OrderByDescending(threat => threat.SeenAt)
+            // One ship crossing the grid is one threat, where it was last seen, not eight.
+            .DistinctBy(threat => threat.Description, StringComparer.OrdinalIgnoreCase)
             .Take(8)
-            .Select(pair => new CorpStrategyThreat(pair.Key, CorpStrategist.Plain(pair.Value.Text), pair.Value.Fighters, pair.Value.At))
             .ToArray();
         return new CorpStrategyDigest(
             DateTimeOffset.UtcNow,
@@ -139,14 +152,15 @@ public sealed partial class AutonomousTestWorker
             _team.HomeSector ?? _home?.HomeSector,
             members,
             threats,
-            _team.RecentEvents.ToArray(),
-            _team.Lessons.TakeLast(10).ToArray(),
+            EventsOfTheLastHours(_team.RecentEvents, DateTimeOffset.UtcNow),
+            CorpStrategist.DistinctLessons(_team.Lessons).TakeLast(10).ToArray(),
             Strategy,
             CorpDuties.NotYetAvailable.Select(CorpDuties.Name).ToArray(),
-            RecentSignals().Concat(ReflexSignals()).Concat(LedgerSignals()).Concat(ProposalSignals()).ToArray(),
+            RecentSignals().Concat(ReflexSignals()).Concat(LedgerSignals()).Concat(ProposalSignals(currentAgentId)).ToArray(),
             _team.RivalPosture.ToString().ToLowerInvariant())
         {
             RequestingAgentId = currentAgentId,
+            CapturePilotNow = CorpStrategist.CapturePilotNow(solo ? null : CapturePilot, _team.EarnerMode),
             RoleOptions = CorpDirectives.RoleOptions(currentAgentId, CapturePilot,
                 solo ? Array.Empty<string>() : _team.ShipTypes.Keys)
         };
@@ -200,17 +214,20 @@ public sealed partial class AutonomousTestWorker
         }
     }
 
-    /// <summary>The last hour's refusals by reason and stalls, in plain words for the strategist.</summary>
+    /// <summary>
+    /// The last hour's refusals by reason and stalls, in plain words for the strategist. They are counted by the CEO's own process, for its
+    /// own ship: without saying so, corp-b's strategist blamed the capture pilot for them in every answer of 2026-12-26.
+    /// </summary>
     private IReadOnlyList<string> RecentSignals()
     {
         ResetSignalsIfStale();
         var lines = _refusalTally
             .OrderByDescending(pair => pair.Value)
-            .Select(pair => $"TransWarp refused {pair.Value} time(s) in the last hour: {pair.Key}.")
+            .Select(pair => $"The CEO's own ship: TransWarp refused {pair.Value} time(s) in the last hour: {pair.Key}{CorpStrategist.RefusalMeaning(pair.Key)}.")
             .ToList();
         if (_watchdogStalls > 0)
         {
-            lines.Add($"Stalled cycles (no change for several Command cycles): {_watchdogStalls} in the last hour.");
+            lines.Add($"The CEO's own ship: {_watchdogStalls} stalled cycles (no change for several Command cycles) in the last hour.");
         }
         return lines;
     }
@@ -254,7 +271,7 @@ public sealed partial class AutonomousTestWorker
         RecordStrategistNote(currentAgentId, finished.Result);
         // Outfit priority (P4): the drive fit runs ahead of hunting in any case; holding the hunt budget at zero for the
         // hour keeps the treasury for the fit and lets the members reach StarDock.
-        if (string.Equals(advice.Priority, "outfit", StringComparison.OrdinalIgnoreCase))
+        if (CorpStrategist.OutfitHoldsHunts(advice.Priority, _lastTreasuryBalance))
         {
             advice = advice with { Settings = advice.Settings with { HuntBudgetShare = 0 } };
         }
@@ -264,7 +281,7 @@ public sealed partial class AutonomousTestWorker
         // Only lessons the corp has not learned already (observed 2026-12-01 09:06: the second answer repeated both of the
         // first answer's lessons, and both were posted again).
         string[] newLessons = advice.Lessons
-            .Where(lesson => !_team.Lessons.Contains(lesson, StringComparer.OrdinalIgnoreCase))
+            .Where(lesson => !_team.Lessons.Any(known => CorpStrategist.SameLesson(known, lesson)))
             .ToArray();
         foreach (string lesson in newLessons)
         {
@@ -337,7 +354,7 @@ public sealed partial class AutonomousTestWorker
         foreach (CorpRoleRecommendation recommendation in recommendations)
         {
             (MemberDirective? directive, string? refusal) = CorpDirectives.Validate(
-                recommendation, currentAgentId, CapturePilot, _team.ShipTypes.Keys, now);
+                recommendation, currentAgentId, CapturePilot, _team.ShipTypes.Keys, now, Strategy.Colonizing);
             if (directive is null)
             {
                 // Advice about the capture pilot's earning was acted on above, through earner mode.

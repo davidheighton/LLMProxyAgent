@@ -64,6 +64,9 @@ if ($Source = "P")
 if ($PortQuantity < $Quantity)
 setVar $Quantity $PortQuantity
 end
+# Read afresh for the next port. Kept, the first port's stock was used at every later one: corp-b's Mass Upgrade bought all 900
+# Organics of Bacta Outpost, docked five more times for nothing and hung (2026-12-26 20:24).
+setVar $PortQuantity 0
 else
 send "d"
 gosub :PlanetInfo~PlanetInfo
@@ -298,8 +301,18 @@ subtract $clock 1
 else
 if ($Source = "P")
 setTextLineTrigger getCredits :getCredits "Your offer ["
+setDelayTrigger noOffer :noOffer 20000
 pause
+:noOffer
+# The port ran dry (a mate traded there too): no offer will come. End the run on the destination planet.
+killTrigger getCredits
+setVar $GamePrefs~Bank MoveProduct
+gosub :GamePrefs~SetGamePrefs
+send "l" $Dest "*"
+waitOn "Planet command (?=help)"
+return
 :getCredits
+killTrigger noOffer
 getWord CURRENTLINE $offer 3
 stripText $offer ","
 stripText $offer "["

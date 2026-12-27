@@ -22,10 +22,24 @@ public sealed class ReflexAnalystTests
     }
 
     [Fact]
+    public void AProposalIsDroppedOnceItsRuleHasRun()
+    {
+        const string text = "learner-1cd627-01 (ops): RunPlanetSellOff never ran in the last 1 h; its top gate was 'waiting for the next sell-off interval' (709 cycles).";
+        Assert.True(ReflexAnalyst.StillHolds(text, "learner-1cd627-01", [Stats("RunPlanetSellOff", 0, 1181)]));
+        Assert.False(ReflexAnalyst.StillHolds(text, "learner-1cd627-01", [Stats("RunPlanetSellOff", 1, 1181)]));
+        // A mate's rule is not in this member's ledger, and other proposals say nothing the ledger can refute.
+        Assert.True(ReflexAnalyst.StillHolds(text, "learner-1cd627-02", [Stats("RunPlanetSellOff", 1, 1181)]));
+        Assert.True(ReflexAnalyst.StillHolds("learner-1cd627-01 (ops): RunPlanetRoutine took 91% of the 157 cycles claimed.", "learner-1cd627-01",
+            [Stats("RunPlanetRoutine", 48, 1162)]));
+    }
+
+    [Fact]
     public void AStarvedRuleWithNoTunableSaysSo()
     {
-        RuleProposal proposal = Assert.Single(ReflexAnalyst.Analyze([Stats("WorkHomeCitadel", 5, 0), Stats("RunPlanetTrade", 0, 900, ("CEO not in the home sector", 800))], Hour));
+        RuleProposal proposal = Assert.Single(ReflexAnalyst.Analyze([Stats("WorkHomeCitadel", 5, 0), Stats("RunPlanetTrade", 0, 900, ("tow active", 800))], Hour));
         Assert.Contains("No tunable covers that gate", proposal.Text);
+        // The CEO out on its work is no starved rule.
+        Assert.Empty(ReflexAnalyst.Analyze([Stats("WorkHomeCitadel", 5, 0), Stats("RunPlanetTrade", 0, 900, ("CEO not in the home sector", 800))], Hour));
     }
 
     [Fact]

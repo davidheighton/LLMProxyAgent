@@ -28,6 +28,32 @@ public sealed class FarmSiteTests
     }
 
     [Fact]
+    public void AShipCalledHomeMayTakeTheLongWay()
+    {
+        Assert.Equal(16, AutonomousTestWorker.TravelHopLimit(11, calledHome: false));
+        Assert.Equal(27, AutonomousTestWorker.TravelHopLimit(11, calledHome: true)); // corp-a 02, 2026-12-27: home was 19 hops away
+    }
+
+    [Fact]
+    public void APlanetLaunchWithTheHardwareAboardNeedsNoMoney()
+    {
+        Assert.False(AutonomousTestWorker.PlanetLaunchNeedsMoney(10, 10)); // corp-b 02, 2026-12-27: held at home for want of credits
+        Assert.True(AutonomousTestWorker.PlanetLaunchNeedsMoney(10, 0));
+        Assert.True(AutonomousTestWorker.PlanetLaunchNeedsMoney(null, 10));
+    }
+
+    [Fact]
+    public void AFarmNamesPostTellsAShipWithoutAScannerWhereTheCitadelIs()
+    {
+        string body = AutonomousTestWorker.FormatFarmNames(
+            new Dictionary<PlanetProduct, string> { [PlanetProduct.FuelOre] = "Halcyon 03-1318-1" },
+            [("Farm 1", 2), ("Halcyon 03-1318-1", 3), ("Farm 1", 2), ("Farm 3", 0)]);
+        Assert.Equal("FuelOre=Halcyon 03-1318-1;Citadel=Farm 1|2;Citadel=Halcyon 03-1318-1|3", body);
+        Assert.Equal([("Halcyon 03-1318-1", 3), ("Farm 1", 2)], AutonomousTestWorker.CitadelsInFarmNames(body));
+        Assert.Empty(AutonomousTestWorker.CitadelsInFarmNames("FuelOre=Halcyon 03-1318-1;Organics=Farm 5")); // an older build's post
+    }
+
+    [Fact]
     public void AFullSiteWithAnOpenRoleIsColonizedInsteadOfSeeded()
     {
         PlanetProduct[] two = [PlanetProduct.FuelOre, PlanetProduct.Equipment];

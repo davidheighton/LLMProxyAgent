@@ -1,3 +1,4 @@
+using LLMSurvivingProxyAgent.Core;
 using LLMSurvivingProxyAgent.Runtime;
 using TWXProxy.Core;
 
@@ -61,6 +62,26 @@ public sealed class ReviewFixTests
     [InlineData("Landing on Farm 1 stopped at an unrecognized prompt: '[Pause]'", null)]
     public void BothLandingMissMessagesNameThePlanet(string message, string? planet) =>
         Assert.Equal(planet, AutonomousTestWorker.PlanetMissingFromLandingList(message));
+
+    /// <summary>Corp-a 03's farm records, 2026-12-26: the lost planet held a role and an inspection, and both survived every restart.</summary>
+    [Fact]
+    public void AForgottenPlanetLosesItsInspectionAndItsSavedRole()
+    {
+        var farm = new AutonomousTestWorker.PlanetFarmState { PendingInspection = "Meridian 03-1424-13" };
+        farm.Roles[PlanetProduct.FuelOre] = "Meridian 03-1424-13";
+        farm.RoleLastOutput[PlanetProduct.FuelOre] = (51, 51);
+        farm.Roles[PlanetProduct.Equipment] = "Farm 1";
+
+        farm.Forget("Meridian 03-1424-13");
+
+        Assert.Null(farm.PendingInspection);
+        Assert.Equal((string.Empty, string.Empty), farm.Saved(PlanetProduct.FuelOre));
+        Assert.Equal(("Farm 1", string.Empty), farm.Saved(PlanetProduct.Equipment));
+
+        farm.PendingInspection = "Farm 1";
+        farm.Forget("Farm 9");
+        Assert.Equal("Farm 1", farm.PendingInspection);
+    }
 
     [Fact]
     public void RemovingAnotherScriptsMenusKeepsTheNewestCopy()

@@ -42,6 +42,14 @@ public static class CorpFarmSites
     }
 
     /// <summary>
+    /// The candidate sites with every held site that is still ours added at the end. The candidate list leaves out a bubble once the corp's own
+    /// planets stand in it, so each re-plan sent the farmer to a new empty bubble: corp-a's CEO held 23 sites in 14 hours, launched 224 planets
+    /// there and destroyed 153 of them (2026-12-26).
+    /// </summary>
+    public static IReadOnlyList<int> WithHeldSites(IReadOnlyList<int> sites, IEnumerable<int> held, IReadOnlySet<int> lost) =>
+        [.. sites, .. held.Where(site => site > 0 && !lost.Contains(site) && !sites.Contains(site)).Distinct()];
+
+    /// <summary>
     /// One site per farmer. A farmer keeps a site it already holds while that site is still a candidate; the rest take
     /// the best free sites in order.
     /// </summary>

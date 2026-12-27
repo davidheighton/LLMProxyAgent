@@ -13,7 +13,8 @@ public sealed record PlanetTradePlan(
     IReadOnlyDictionary<PlanetProduct, int> Sell,
     int FuelUnits,
     string Why,
-    bool BeaconLaid = false);
+    bool BeaconLaid = false,
+    bool WellFuelled = false);
 
 /// <summary>
 /// Planetary trading (user, 2026-12-05: "TWAP planets can warp to SBB ports, upgrade them enough to sell off their
@@ -32,8 +33,38 @@ public static class CorpPlanetTrade
     /// </summary>
     public const long MinimumFuelForWarp = 500;
 
-    /// <summary>A run must trade at least this many value units (Equipment counts double), or it does not go.</summary>
-    public const long MinimumValue = 100;
+    /// <summary>
+    /// A run must trade at least this many value units (Equipment counts double), or it does not go. The planet keeps producing, so a
+    /// sale put off is not lost. Nearly half of the runs of 2026-12-25 and 26 sold under 500 units, at about 73 credits each, while the
+    /// visit's own port upgrade costs 50,000 and the trip one to two minutes of the CEO's time.
+    /// </summary>
+    public const long MinimumValue = 1_500;
+
+    /// <summary>
+    /// Cargo units of Fuel Ore to upgrade a visited port by. To the maximum where the planet needs the port's fuel (user, 2026-12-05); where
+    /// it has plenty, the small slice every visit adds (user, 2026-12-08); none at a port the ship buys no Fuel Ore from. Corp-a's CEO paid
+    /// the maximum, about 790,000 credits, at 21 stops on 2026-12-26, for a planet with over 100 hops of fuel in store.
+    /// </summary>
+    public static int FuelUpgradeUnits(PlanetTradePlan plan, int full, int slice) =>
+        plan.FuelUnits <= 0 ? 0 : plan.WellFuelled ? slice : full;
+
+    /// <summary>
+    /// A planet with fuel for this many hops needs no more to trade: four of the longest round trips. It still takes on some at
+    /// a port it visits anyway (user, 2026-12-05: "dump the fuel to the planet and move on"), but fuel is no reason to go, and the
+    /// ship moves on after <see cref="WellFuelledTopUp"/>. Corp-a's CEO spent 13 minutes carrying 32,760 Fuel Ore, 175 at a
+    /// time, to a planet with 317 hops in store, and set out four times to sell 18-40 Organics (2026-12-26).
+    /// </summary>
+    public const int WellFuelledHops = 100;
+
+    /// <summary>The most Fuel Ore bought for a well fuelled planet in one visit: about 20 loads, a minute and a half.</summary>
+    public const int WellFuelledTopUp = 3_500;
+
+    /// <summary>
+    /// Whether the planet can TransWarp: a landing prints "TransWarp power = N hops" only on a planet with the drive. Farm 3, without
+    /// a citadel, was sent to a port three times in an hour, each after a 5M draw and a trip to lay the beam, and its C key asked
+    /// whether to build a citadel (corp-a's CEO, 2026-12-26 16:53, 17:09 and 17:43).
+    /// </summary>
+    public static bool HasTransWarp(PlanetReport report) => report.PowerHops is not null;
 
     /// <summary>
     /// The planner. <paramref name="laidBeamPorts"/> are the sectors where our grid fighter is already laid (from a fresh
@@ -97,8 +128,9 @@ public static class CorpPlanetTrade
                 if (CorpPlanetSellOff.SellsFuelOre(port.PortClass) && fuelRoom >= CorpPlanetSellOff.MinimumFuelRoom)
                 {
                     long stock = port.FuelOreAmount is { } inStock ? Math.Max(0, inStock) : 0;
-                    fuelUnits = (int)Math.Min(Math.Min(fuelRoom, stock), int.MaxValue);
-                    value += fuelUnits;
+                    bool wellFuelled = report.PowerHops is >= WellFuelledHops;
+                    fuelUnits = (int)Math.Min(Math.Min(fuelRoom, stock), wellFuelled ? WellFuelledTopUp : int.MaxValue);
+                    value += wellFuelled ? 0 : fuelUnits;
                 }
 
                 if (value < MinimumValue || sell.Count == 0 && fuelUnits == 0)
@@ -119,7 +151,8 @@ public static class CorpPlanetTrade
                              (beaconLaid ? ", beacon already laid" : string.Empty) + ")" +
                              (sold.Length > 0 ? $": sell {sold}" : string.Empty) +
                              (fuelUnits > 0 ? $", the ship buys {fuelUnits:N0} Fuel Ore at the port and leaves it on {planet}" : string.Empty);
-                best = new PlanetTradePlan(planet, planetNumber, port, sell, fuelUnits, why, beaconLaid);
+                best = new PlanetTradePlan(planet, planetNumber, port, sell, fuelUnits, why, beaconLaid,
+                    report.PowerHops is >= WellFuelledHops);
             }
         }
         return best;

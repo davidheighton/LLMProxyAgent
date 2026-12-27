@@ -12,6 +12,16 @@ public sealed class CorpStrategistTests
     private static readonly CorpStrategySettings Current = CorpStrategist.Defaults(0.03, 2_000_000);
 
     [Fact]
+    public void AGridReportIsAThreatOfUnknownStrengthNotAnUnarmedOne()
+    {
+        var at = DateTimeOffset.UtcNow;
+        Assert.Equal(new CorpStrategyThreat(1090, "Maquis Rospor (Galor) - grid report, strength unknown", null, at),
+            CorpStrategist.Threat(1090, "1090|Maquis Rospor (Galor) - grid report", 0, at));
+        Assert.Equal(0, CorpStrategist.Threat(16026, "16026|Klingon Koz'ket (B'rel, 0 fighters) - unarmed, seen next door", 0, at).Fighters);
+        Assert.Equal(105_000, CorpStrategist.Threat(20813, "Romulen Vannak (Warbird, 105,000 fighters)", 105_000, at).Fighters);
+    }
+
+    [Fact]
     public void AnOutOfBoundsAnswerIsClampedAndCleaned()
     {
         var raw = new CorpStrategyDirectives(
@@ -33,6 +43,80 @@ public sealed class CorpStrategistTests
         Assert.Single(safe.Lessons); // too short, no fact and duplicate dropped
         Assert.DoesNotContain('\n', safe.CorpMessage);
         Assert.Equal("learner-02", Assert.Single(safe.RoleRecommendations).Member); // unknown member and role dropped
+    }
+
+    [Fact]
+    public void ALessonInOtherWordsIsTheSameLesson()
+    {
+        // Corp-b's lessons on 2026-12-26.
+        string[] lessons =
+        [
+            "CEO must return home to enable planet sell-offs (10x failures in last hour)",
+            "Fuel Ore allocation requires priority for TransWarp (Flagship has 0 vs 130k needed)",
+            "Fresh farm surveys critical for planet routines (Farm 5 x6 unsurveyed)",
+            "Fuel Ore allocation must prioritize TransWarp (Flagship has 0 vs 130k needed)",
+            "Fresh farm surveys are critical for 6 unsurveyed farms (Farm 5)",
+            "Fuel Ore allocation must prioritize TransWarp readiness (Flagship has 0 vs 130,000 needed)",
+            "CEO must return home to enable sell-offs (10x failures)"
+        ];
+        Assert.True(CorpStrategist.SameLesson(lessons[1], lessons[5]));
+        // The fuel lesson mistakes the drive's price for a fuel need, so no copy of it is kept.
+        // The others count what happened in one hour, which is no lesson for the next.
+        Assert.Empty(CorpStrategist.DistinctLessons(lessons));
+        string[] lasting =
+        [
+            "Raise treasuryReserve to 5,000,000 after losses",
+            "Hunts under 20,000 fighters pay for themselves",
+            "After losses raise the treasuryReserve to 6,000,000"
+        ];
+        Assert.Equal([lasting[1], lasting[2]], CorpStrategist.DistinctLessons(lasting));
+        Assert.False(CorpStrategist.SameLesson("Hunts under 20,000 fighters pay for themselves", "Raise treasuryReserve to 5,000,000 after losses"));
+    }
+
+    [Theory]
+    [InlineData("CEO presence in home sector (25959) critical for sell-offs (blocked x41)", true)]
+    [InlineData("The capture pilot's 3% hunt budget share is too low for current threat levels, as strikes against pirate ships are failing", true)] // corp-a, 23:34
+    [InlineData("RunPlanetTrade is blocked by no fresh survey of Farm 5, which requires a survey to proceed (signals).", true)] // corp-b, 00:30
+    [InlineData("The home sector's farm surveys are outdated (Halcyon 03-1318-1), which blocks planet trade and sell-offs.", true)] // corp-b, 02:20
+    [InlineData("Raise the hunt budget once captures pay for their fighters", false)]
+    [InlineData("Set the home sector to sector 8 to unlock planet trading and sell-offs", true)]
+    [InlineData("Fuel Ore allocation must prioritize TransWarp (CEO's ship has 155)", true)]
+    [InlineData("Hunts under 20,000 fighters pay for themselves", false)]
+    [InlineData("Fuel Ore shortage prevents TransWarp use despite fitted drives (TransWarp refused 3x in last hour: NotEnoughFuel)", true)]
+    [InlineData("Fuel Ore allocation rule blocks TransWarp readiness on defender's ship (defender has 0 Fuel Ore)", true)]
+    [InlineData("Fresh farm surveys critical for 6 unsurveyed farms (Farm 5)", true)]
+    [InlineData("CEO presence in home sector (25959) is critical for RunPlanetSellOff", true)] // corp-a, 19:06
+    [InlineData("sell_off.interval_minutes (30) requires verification for farm alignment", true)]
+    [InlineData("The farm sell-off interval (15 minutes) needs verification for farm alignment", true)]
+    [InlineData("sell_off.interval_minutes (30) should be lowered to 15 for better farm cycle alignment", true)] // the knob it had set itself
+    // Corp-b, 20:56: it set the reserve to 10M with the same answer, and the lesson would complain of 15M every hour after.
+    [InlineData("The treasury reserve at 15M is excessive given the surplus treasury; lowering it to 10M would fund expansion without compromising safety.", true)]
+    [InlineData("Fuel shortages for TransWarp routes prevent the capture pilot from completing strikes, as seen in the 4 failed TransWarp attempts due to NotEnoughFuel.", true)]
+    [InlineData("After losses raise the treasuryReserve to 6,000,000", false)]
+    [InlineData("A Galor of 75,000 fighters needs both ships", false)]
+    [InlineData("planet.shield_refill at 1 kept home safe from the 90,000-fighter Negh'Var", false)]
+    public void AnHoursCountIsNoLesson(string lesson, bool passing) => Assert.Equal(passing, CorpStrategist.IsPassingState(lesson));
+
+    [Fact]
+    public void AKnobAskedForAmongTheTunablesIsSet()
+    {
+        // Corp-b, 2026-12-26 17:20: treasuryReserve 15,000,000 in its field, 10,000,000 among the tunables, "excessive reserve".
+        var raw = new CorpStrategyDirectives("ok", "capture", new CorpStrategySettings(0.03, true, 15_000_000), [], null, [])
+        {
+            TunableAdjustments = [new CorpTunableAdjustment("treasuryReserve", 10_000_000, "Excessive reserve")]
+        };
+        CorpStrategyDirectives safe = CorpStrategist.Sanitize(raw, Current, ["learner-01"]);
+        Assert.Equal(10_000_000, safe.Settings.TreasuryReserve);
+        Assert.Equal(0.03, safe.Settings.HuntBudgetShare);
+        Assert.Empty(safe.TunableAdjustments);
+    }
+
+    [Fact]
+    public void ARoutineThatIsTheCeosIsNoSignal()
+    {
+        string blocked = "Rule RunPlanetSellOff: ran 0, passed 1; blocked by 'routine belongs to the corp CEO' x1.";
+        string real = "Rule RunPlanetTrade: ran 0, passed 9; blocked by 'waiting for the next trade interval' x9.";
+        Assert.Equal([real], AutonomousTestWorker.WithoutOthersRoutines([blocked, real]));
     }
 
     [Fact]
@@ -208,4 +292,12 @@ public sealed class CorpStrategistTests
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(payload, Encoding.UTF8, "application/json") };
         }
     }
+
+    [Fact]
+    public void ALessonThatTakesTheDrivesPriceForFuelIsNotSentBack() =>
+        Assert.Equal(["Fit a drive: 130,000 credits, then fuel"], CorpStrategist.DistinctLessons(
+        [
+            "Fuel Ore allocation requires priority for TransWarp (Flagship has 0 vs 130,000 needed)",
+            "Fit a drive: 130,000 credits, then fuel"
+        ]));
 }

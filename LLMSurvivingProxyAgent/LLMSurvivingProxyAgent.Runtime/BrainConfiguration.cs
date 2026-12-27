@@ -9,7 +9,7 @@ namespace LLMSurvivingProxyAgent.Runtime;
 /// Strategic brain runs a larger one that deliberates.
 /// <code>
 /// Brains:{Pilot|Strategic|Reactive}:Backend    Ollama (default) | LlamaCpp
-/// Brains:{brain}:Endpoint                      defaults: Ollama Reasoning:OllamaEndpoint (http://localhost:11434/);
+/// Brains:{brain}:Endpoint                      defaults: Ollama Reasoning:OllamaEndpoint (http://127.0.0.1:11434/);
 ///                                              LlamaCpp Reasoning:LlamaCpp:{brain}Endpoint, else
 ///                                              Pilot/Reactive http://127.0.0.1:8081/, Strategic http://127.0.0.1:8082/
 /// Brains:{brain}:Model                         model name (an Ollama tag, or the llama-server --alias)
@@ -34,7 +34,7 @@ public static class BrainConfiguration
     public const string Strategic = "Strategic";
     public const string Reactive = "Reactive";
 
-    public const string DefaultOllamaEndpoint = "http://localhost:11434/";
+    public const string DefaultOllamaEndpoint = "http://127.0.0.1:11434/";
     public const string DefaultLlamaCppPilotEndpoint = "http://127.0.0.1:8081/";
     public const string DefaultLlamaCppStrategicEndpoint = "http://127.0.0.1:8082/";
     public const int DefaultStrategicDeliberationTokens = 4096;

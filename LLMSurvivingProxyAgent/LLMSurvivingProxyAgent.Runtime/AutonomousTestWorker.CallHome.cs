@@ -31,6 +31,15 @@ public sealed partial class AutonomousTestWorker
     /// </summary>
     public static bool CallHomeDropsFuelRun(string fuelDepotStage) => fuelDepotStage == "Buy";
 
+    private DateTimeOffset _callHomeTripsClearedFor = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// Whether the trip in hand is dropped for a call home: one to anywhere else, once a call. A trip set after that is a leg of
+    /// the flight home. Letting trips run on chained them: corp-b 03 finished a hunt trip and set out for Sol (2026-12-26).
+    /// </summary>
+    public static bool CallHomeDropsTrip(int? destination, int home, DateTimeOffset clearedFor, DateTimeOffset calledSince) =>
+        destination is { } sector && sector != home && clearedFor != calledSince;
+
     /// <summary>
     /// The call-home state after every post since <paramref name="readThrough"/>, and the last post read. Reads page after page:
     /// the store returns at most 500 posts a call, and a long World Trade run or a docked wait outlasts that.
@@ -71,6 +80,19 @@ public sealed partial class AutonomousTestWorker
         };
     }
 
+    /// <summary>Whether the member is called home now, from the posts since the last look. Also asked while a script flies the ship.</summary>
+    private async Task<bool> HearCallHomeAsync(CancellationToken cancellationToken)
+    {
+        if (teamStore is not null && !string.IsNullOrWhiteSpace(teamId) && (CalledHome || DateTimeOffset.UtcNow >= _nextCallHomePeekAt))
+        {
+            _nextCallHomePeekAt = DateTimeOffset.UtcNow.AddSeconds(20);
+            (_callHomeSince, _callHomeReadThrough) = await ReadCallHomePostsAsync(
+                teamStore, teamId, _callHomeSince, Math.Max(_callHomeReadThrough, _team.LastMessageId), _workerStartedAt, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        return CalledHome;
+    }
+
     /// <summary>
     /// While called home: finish the multi-step job in hand (a planet away, a tow, a swap), stop World Trade, fly home and hold
     /// there. Null means the member plays on as usual (not called, or a job or trip is still running).
@@ -84,14 +106,7 @@ public sealed partial class AutonomousTestWorker
         // World Trade never reads the channel between runs, and a docked member returns before the channel is read: without this
         // a member never heard a second call home or a "resume" (corp-a, 2026-12-25: a shutdown after a call home waited on
         // three members that were already docked). Every cycle while called, otherwise every 20 seconds.
-        if (teamStore is not null && !string.IsNullOrWhiteSpace(teamId) && (CalledHome || DateTimeOffset.UtcNow >= _nextCallHomePeekAt))
-        {
-            _nextCallHomePeekAt = DateTimeOffset.UtcNow.AddSeconds(20);
-            (_callHomeSince, _callHomeReadThrough) = await ReadCallHomePostsAsync(
-                teamStore, teamId, _callHomeSince, Math.Max(_callHomeReadThrough, _team.LastMessageId), _workerStartedAt, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        if (!CalledHome)
+        if (!await HearCallHomeAsync(cancellationToken).ConfigureAwait(false))
         {
             return null;
         }
@@ -166,9 +181,16 @@ public sealed partial class AutonomousTestWorker
         }
         if (here is { } origin && home is { } target && origin != target)
         {
+            if (CallHomeDropsTrip(sessionState.Travel?.Destination.Sector, target, _callHomeTripsClearedFor, _callHomeSince))
+            {
+                logger.LogInformation("Agent {AgentId} dropped its trip to {Label} {Sector} for the call home.",
+                    currentAgentId, sessionState.Travel!.Destination.Label, sessionState.Travel.Destination.Sector);
+                sessionState.Travel = null;
+            }
+            _callHomeTripsClearedFor = _callHomeSince;
             if (sessionState.Travel is not null)
             {
-                return null; // the trip in hand carries on
+                return null; // on the way home
             }
             if (await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, origin, target, "home",
                     "Called home: fly home so the corp can shut down.", cancellationToken).ConfigureAwait(false) is { } trip)

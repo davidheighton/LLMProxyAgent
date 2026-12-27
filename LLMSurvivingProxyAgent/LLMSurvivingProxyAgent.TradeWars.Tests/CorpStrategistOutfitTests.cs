@@ -19,6 +19,23 @@ public sealed class CorpStrategistOutfitTests
     }
 
     [Fact]
+    public void OutfitStopsHuntsOnlyWhileTheTreasuryCannotPayForBoth()
+    {
+        Assert.True(CorpStrategist.OutfitHoldsHunts("outfit", 12_000_000));
+        Assert.True(CorpStrategist.OutfitHoldsHunts("outfit", null));
+        Assert.False(CorpStrategist.OutfitHoldsHunts("outfit", 1_056_801_413));
+        Assert.False(CorpStrategist.OutfitHoldsHunts("capture", 12_000_000));
+    }
+
+    [Fact]
+    public void ARefusedJumpSaysWhatItMeans()
+    {
+        Assert.Contains("longer than the Fuel Ore aboard", CorpStrategist.RefusalMeaning("NotEnoughFuel"));
+        Assert.Contains("nothing to do with fuel", CorpStrategist.RefusalMeaning("NoLocatorBeam"));
+        Assert.Equal(string.Empty, CorpStrategist.RefusalMeaning("Refused"));
+    }
+
+    [Fact]
     public void AnUnknownPriorityStillFallsBackToEconomy()
     {
         var current = new CorpStrategySettings(0.03, true, 2_000_000);

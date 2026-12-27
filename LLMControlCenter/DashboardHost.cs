@@ -236,7 +236,7 @@ internal sealed class DashboardHost : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(modelName);
 
         IConfiguration configuration = application.Services.GetRequiredService<IConfiguration>();
-        string endpointValue = configuration["Reasoning:OllamaEndpoint"] ?? "http://localhost:11434/";
+        string endpointValue = configuration["Reasoning:OllamaEndpoint"] ?? "http://127.0.0.1:11434/";
         if (!Uri.TryCreate(endpointValue, UriKind.Absolute, out Uri? endpoint) ||
             (endpoint.Scheme != Uri.UriSchemeHttp && endpoint.Scheme != Uri.UriSchemeHttps))
         {

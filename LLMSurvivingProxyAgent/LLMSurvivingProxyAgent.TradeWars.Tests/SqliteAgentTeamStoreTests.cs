@@ -112,6 +112,8 @@ public sealed class SqliteAgentTeamStoreTests
             AgentTeamMessage unread = Assert.Single(await store.GetMessagesAsync("corp-x", first));
             Assert.Equal(second, unread.Id);
             Assert.Empty(await store.GetMessagesAsync("corp-x", second));
+            Assert.Equal("1|elsewhere", Assert.Single(await store.GetOtherTeamsMessagesAsync("corp-x", "avoid")).Body);
+            Assert.Empty(await store.GetOtherTeamsMessagesAsync("corp-x", "ship-odds"));
 
             await Assert.ThrowsAsync<ArgumentException>(() =>
                 store.PostMessageAsync("corp-x", "learner-01", null, "note", new string('x', 4001)));

@@ -5,6 +5,13 @@ namespace LLMSurvivingProxyAgent.TradeWars.Tests;
 
 public sealed class CorpHuntValueTests
 {
+    [Fact]
+    public void AnUnknownHullIsNotLearnedAtAnyPrice()
+    {
+        Assert.Equal(HuntClass.Skip, CorpHuntValue.Assess("Mystery Warship", 60_000, 1.0, Specs, NothingParked, GalaxyFlown).Class);
+        Assert.Equal(HuntClass.Worthwhile, CorpHuntValue.Assess("Mystery Warship", 0, 1.0, Specs, NothingParked, GalaxyFlown).Class); // go and look
+    }
+
     // Catalog hulls carry a price; captured hulls are never bought, so they carry none.
     private static readonly ShipSpec Galaxy = new("Galaxy StarShip", 1_000_000, 250, 5_000, 1_000, 3, true, 1.0, 0);
     private static readonly ShipSpec Scout = new("Scout Marauder", 200_000, 20, 500, 100, 1, true, 1.0, 0);

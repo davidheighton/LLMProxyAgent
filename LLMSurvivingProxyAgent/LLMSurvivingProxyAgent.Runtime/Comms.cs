@@ -47,20 +47,22 @@ public static class CommsAwareness
     /// <summary>
     /// Whether to change the silence setting now, and why; null leaves it. Silence needs a reason with an end: a flood, or the
     /// member's own wish for quiet. Any other silence (left by a script, a failed dialog or an earlier session), and a setting
-    /// not seen since login, is opened again.
+    /// not seen since login, is opened again. A member that <paramref name="listens"/> for the corp takes no silence from a flood and ends one.
     /// </summary>
     public static (bool Silence, string Reason)? Decide(
-        CommsSettings settings, bool flood, bool wantsQuiet, DateTimeOffset? silentUntil, DateTimeOffset now)
+        CommsSettings settings, bool flood, bool wantsQuiet, DateTimeOffset? silentUntil, DateTimeOffset now, bool listens = false)
     {
+        flood &= !listens;
         if (settings.Silenced != true && (flood || wantsQuiet))
         {
             return (true, flood ? "a fighter-report flood" : "wants some quiet");
         }
-        if (silentUntil > now || settings.Silenced == false)
+        if (silentUntil > now && !listens || settings.Silenced == false)
         {
             return null;
         }
         return (false, settings.Silenced is null ? "the setting had not been seen for a while"
+            : silentUntil > now ? "listening for the corp's fighter reports"
             : silentUntil is not null ? "the quiet time is over"
             : "messages were silenced with no reason to be");
     }
@@ -99,7 +101,7 @@ public sealed class CommsMemory
     /// <summary>The conversation still going on: lines since the given time that this member may know of, newest last.</summary>
     public IReadOnlyList<FedCommLine> Recent(
         string agentId, string? ownTrader, IReadOnlyCollection<string> mates, DateTimeOffset since, int limit) =>
-        _lines.Where(line => line.At >= since && Known(line, agentId)).TakeLast(limit)
+        Distinct(_lines.Where(line => line.At >= since && Known(line, agentId))).TakeLast(limit)
             .Select(line => new FedCommLine(line.At, line.Speaker, line.Text,
                 SamePerson(line.Speaker, ownTrader), mates.Any(mate => SamePerson(line.Speaker, mate)), line.Channel))
             .ToArray();
@@ -127,14 +129,19 @@ public sealed class CommsMemory
                 names.Add(name);
             }
         }
+        // What this member talked about lately is worn out: shown again as a memory, it is what the model says next (all six members
+        // said "teamwork", "on track" and "afloat" to each other for hours on 2026-12-26).
+        IReadOnlySet<string> worn = FedBanter.WornWords(known.Select(line => line.Text), known.Select(line => line.Speaker).Concat(mates));
+        var shown = new List<string>(known.Where(line => line.At >= recentSince).Select(line => line.Text));
         return names.Select(name =>
         {
             CommsLine[] theirs = known.Where(line => SamePerson(line.Speaker, name)).ToArray();
             string called = name.Length > 5 ? name[..5] : name;
-            string[] earlier = known
+            string[] earlier = Distinct(known
                 .Where(line => line.At < recentSince &&
                                (SamePerson(line.Speaker, name) ||
-                                SamePerson(line.Speaker, ownTrader) && line.Text.Contains(called, StringComparison.OrdinalIgnoreCase)))
+                                SamePerson(line.Speaker, ownTrader) && line.Text.Contains(called, StringComparison.OrdinalIgnoreCase))))
+                .Where(line => !FedBanter.HasWorn(line.Text, worn) && !FedBanter.Echoes(line.Text, shown))
                 .TakeLast(EarlierShown)
                 .Select(line => $"{Ago(now - line.At)}, {(SamePerson(line.Speaker, ownTrader) ? "you" : name)}: {line.Text}")
                 .ToArray();
@@ -143,9 +150,12 @@ public sealed class CommsMemory
                 theirs.Length == 0 ? null : Ago(now - theirs[0].At),
                 theirs.Length,
                 earlier,
-                NoteOn(name)?.Note);
+                NoteOn(name)?.Note is { } note && SaysSomething(note) && !FedBanter.IsWorn(note, worn) ? note : null);
         }).ToArray();
     }
+
+    /// <summary>A note of one word tells nothing about anyone: corp-a's defender had kept "Vexala" as its note on two people.</summary>
+    private static bool SaysSomething(string note) => note.Trim().Contains(' ');
 
     public CommsNote? NoteOn(string name) => _notes.Values.FirstOrDefault(note => SamePerson(note.About, name));
 
@@ -163,7 +173,7 @@ public sealed class CommsMemory
             text = text[..MaximumNote].TrimEnd();
         }
         CommsNote? old = NoteOn(person.Name);
-        return text.Length < 3 || string.Equals(old?.Note, text, StringComparison.Ordinal)
+        return !SaysSomething(text) || string.Equals(old?.Note, text, StringComparison.Ordinal)
             ? null
             : new CommsNote(old?.About ?? person.Name, text, now);
     }
@@ -177,7 +187,8 @@ public sealed class CommsMemory
     public static string Ago(TimeSpan age) => age switch
     {
         { TotalMinutes: < 10 } => "just now",
-        { TotalMinutes: < 90 } => "within the hour",
+        { TotalMinutes: <= 60 } => "within the hour",
+        { TotalMinutes: < 150 } => "an hour or two ago",
         { TotalHours: < 20 } => "earlier today",
         { TotalHours: < 44 } => "yesterday",
         { TotalDays: < 7 } => $"{Math.Round(age.TotalDays):0} days ago",
@@ -185,6 +196,21 @@ public sealed class CommsMemory
         _ => "weeks ago"
     };
 
+    /// <summary>Oldest first, with only the newest of lines that say the same: a loop shown to a model carries on.</summary>
+    private static IReadOnlyList<CommsLine> Distinct(IEnumerable<CommsLine> lines)
+    {
+        var kept = new List<CommsLine>();
+        foreach (CommsLine line in lines.Reverse())
+        {
+            if (!FedBanter.Echoes(line.Text, kept.Select(other => other.Text)))
+            {
+                kept.Add(line);
+            }
+        }
+        kept.Reverse();
+        return kept;
+    }
+
     private static bool Known(CommsLine line, string agentId) =>
-        line.Channel != CommsChannels.Hail || string.Equals(line.HeardBy, agentId, StringComparison.OrdinalIgnoreCase);
+        !FedBanter.IsStageDirection(line.Text) && (line.Channel != CommsChannels.Hail || string.Equals(line.HeardBy, agentId, StringComparison.OrdinalIgnoreCase));
 }

@@ -95,8 +95,12 @@ public sealed class AutonomousExistingAccountLoginSession
         Func<ReadOnlyMemory<byte>, CancellationToken, Task> sendAsync,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(promptSurface);
         ArgumentNullException.ThrowIfNull(sendAsync);
+        // A prompt the recorder could not name asks for nothing: throwing cost corp-a's 03 a login attempt (2026-12-27 03:46).
+        if (string.IsNullOrWhiteSpace(promptSurface))
+        {
+            return AutonomousExistingAccountLoginResult.Ignored;
+        }
 
         if (promptSurface == "NewCharacter" && !_allowNewCharacterCreation)
         {

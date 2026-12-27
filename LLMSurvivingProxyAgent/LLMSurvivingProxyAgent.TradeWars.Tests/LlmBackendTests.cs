@@ -146,7 +146,7 @@ public sealed class LlmBackendTests
         ModelConfiguration ollamaPilot = BrainConfiguration.Resolve(ollama, BrainConfiguration.Pilot, "fallback");
         Assert.Equal(LlmBackends.Ollama, ollamaPilot.Provider);
         Assert.Equal("qwen3:1.7b", ollamaPilot.Model);
-        Assert.Equal(new Uri("http://localhost:11434/"), ollamaPilot.Endpoint);
+        Assert.Equal(new Uri("http://127.0.0.1:11434/"), ollamaPilot.Endpoint);
         Assert.Null(ollamaPilot.Think);
 
         IConfiguration llama = Configuration(new()
@@ -217,8 +217,8 @@ public sealed class LlmBackendTests
     }
 
     [Theory]
-    [InlineData("ollama:qwen3:1.7b", LlmBackends.Ollama, "qwen3:1.7b", "http://localhost:11434/", null)]
-    [InlineData("qwen3:1.7b", LlmBackends.Ollama, "qwen3:1.7b", "http://localhost:11434/", null)]
+    [InlineData("ollama:qwen3:1.7b", LlmBackends.Ollama, "qwen3:1.7b", "http://127.0.0.1:11434/", null)]
+    [InlineData("qwen3:1.7b", LlmBackends.Ollama, "qwen3:1.7b", "http://127.0.0.1:11434/", null)]
     [InlineData("llamacpp:qwen3-0.6b", LlmBackends.LlamaCpp, "qwen3-0.6b", "http://127.0.0.1:8081/", null)]
     [InlineData("llama.cpp:gemma-3-1b-think@http://127.0.0.1:9100/", LlmBackends.LlamaCpp, "gemma-3-1b", "http://127.0.0.1:9100/", false)]
     [InlineData("llamacpp:smol+think", LlmBackends.LlamaCpp, "smol", "http://127.0.0.1:8081/", true)]

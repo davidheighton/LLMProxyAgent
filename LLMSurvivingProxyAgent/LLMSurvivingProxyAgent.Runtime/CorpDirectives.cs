@@ -52,7 +52,8 @@ public static class CorpDirectives
         string ceo,
         string? capturePilot,
         IEnumerable<string> members,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        bool colonizing = true)
     {
         if (!members.Contains(recommendation.Member, StringComparer.OrdinalIgnoreCase))
         {
@@ -75,6 +76,12 @@ public static class CorpDirectives
                 return (null, $"the role '{asked}' is chosen by the fleet plan, not assigned by directive");
             }
             role = asked.ToLowerInvariant();
+            // One answer held colonizing and made corp-a's defender the colonizer, "to focus on TransWarp readiness" (2026-12-26 09:38):
+            // the corp lost its defender for work it had just stopped.
+            if (!colonizing && role == CorpFleetPlanner.RoleColonizer)
+            {
+                return (null, "colonizing is held, so there is no work for a colonizer");
+            }
         }
         HashSet<CorpDuty> add = Parse(recommendation.AddDuties);
         HashSet<CorpDuty> remove = Parse(recommendation.RemoveDuties);

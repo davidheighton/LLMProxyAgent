@@ -141,6 +141,11 @@ internal sealed partial class MtcGameCommandSender(
         bool isOfferPrompt = currentPrompt?.Text.StartsWith(
             "Your offer",
             StringComparison.OrdinalIgnoreCase) == true;
+        if (currentPrompt is not null && currentPrompt.Timestamp > promptObservedAt && !isQuantityPrompt && !isOfferPrompt)
+        {
+            throw new PortTradeAnsweredException("The port-trade prompt was already answered; the game is at a later prompt.");
+        }
+
         PortTradeQuoteSelection? recoveredQuoteSelection = null;
         if (isOfferPrompt && currentPrompt is not null)
         {
@@ -326,14 +331,7 @@ internal sealed partial class MtcGameCommandSender(
                 throw new ArgumentOutOfRangeException(nameof(request));
             }
 
-            // An empty answer leaves the sector's fighters as they are; a number would replace the deployed count.
-            await AnswerLatestPromptAsync(
-                    "FighterDeployQuantity",
-                    string.Empty,
-                    "leave fighter deployment unchanged",
-                    cancellationToken,
-                    appendEnter: true)
-                .ConfigureAwait(false);
+            await LeaveFightersAsTheyAreAsync(cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -627,16 +625,16 @@ internal sealed partial class MtcGameCommandSender(
                 }
                 return;
             }
-            if (stalled is null || !QuitOptionOffered.IsMatch(stalled.Text) || IsCommandPromptText(stalled))
+            if (stalled is null || IsCommandPromptText(stalled) || StalledPrompts.WayOut(stalled.Text) is not { } wayOut)
             {
                 // Nothing to back out of (often the Command prompt itself); the caller reprocesses the prompt.
                 TWXProxy.Core.GlobalModules.DebugLog(
-                    $"[Watchdog] No quit key on stalled prompt '{(stalled?.Text ?? string.Empty).Trim()}'; nothing sent.\n");
+                    $"[Watchdog] No way out known for stalled prompt '{(stalled?.Text ?? string.Empty).Trim()}'; nothing sent.\n");
                 return;
             }
 
-            TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Backing out of stalled menu '{stalled.Text.Trim()}' with Q.\n");
-            MtcRpcActionResult quit = await submitCommand("Q", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+            TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Backing out of stalled menu '{stalled.Text.Trim()}' with {wayOut.Key}.\n");
+            MtcRpcActionResult quit = await submitCommand(wayOut.Key, wayOut.Enter).WaitAsync(cancellationToken).ConfigureAwait(false);
             if (!quit.Success)
             {
                 throw new InvalidOperationException($"MTC rejected the menu back-out: {quit.Message}");
@@ -751,6 +749,10 @@ internal sealed partial class MtcGameCommandSender(
             not GameCommand.FindStarDockSector and
             not GameCommand.StopAtCurrentSector and
             not GameCommand.DeclineAutopilotEngagement;
+        if (request.Command is GameCommand.DisplayCurrentSector or GameCommand.FindStarDockSector)
+        {
+            _displaySentAt = DateTimeOffset.UtcNow;
+        }
         MtcRpcActionResult result = await submitCommand(command, appendEnter)
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -787,6 +789,23 @@ internal sealed partial class MtcGameCommandSender(
 
         await RefreshShipInformationAsync(cancellationToken).ConfigureAwait(false);
         return true;
+    }
+
+    private DateTimeOffset? _displaySentAt;
+
+    /// <summary>Lets the answer to a display just asked for arrive before the next command starts (nobody waits for it when it is sent).</summary>
+    private async Task WaitForDisplayAnswerAsync(CancellationToken cancellationToken)
+    {
+        if (_displaySentAt is not { } sentAt)
+        {
+            return;
+        }
+        while (DateTimeOffset.UtcNow - sentAt < TimeSpan.FromSeconds(1.5) &&
+               !KeyTiming.CommandAnswered(GetRecentPromptObservations().Select(prompt => (prompt.Timestamp, prompt.Text)), sentAt))
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken).ConfigureAwait(false);
+        }
+        _displaySentAt = null;
     }
 
     private async Task RefreshShipInformationAsync(CancellationToken cancellationToken)
@@ -1101,6 +1120,7 @@ internal sealed partial class MtcGameCommandSender(
                 "A sector move requires the TradeWars Command prompt.");
         }
 
+        await WaitForDisplayAnswerAsync(cancellationToken).ConfigureAwait(false);
         DateTimeOffset moveCommandSubmittedAt = DateTimeOffset.UtcNow;
         observe?.Invoke(MovementPhase.MoveKeyAttempted);
         MtcRpcActionResult moveResult = await submitCommand("M", false)
@@ -1148,6 +1168,11 @@ internal sealed partial class MtcGameCommandSender(
         while (DateTimeOffset.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (getRecentServerLines?.Invoke().Any(line =>
+                    line.Timestamp >= submittedAt && LLMSurvivingProxyAgent.Core.InterdictorText.HoldsShip(line.Text)) == true)
+            {
+                throw new InvalidOperationException(LLMSurvivingProxyAgent.Core.InterdictorText.HeldMessage);
+            }
             MtcServerPrompt? prompt = GetRecentPromptObservations()
                 .Where(candidate =>
                     candidate.Timestamp >= submittedAt &&
@@ -1591,6 +1616,7 @@ internal sealed partial class MtcGameCommandSender(
         DateTimeOffset deadline = DateTimeOffset.UtcNow + MovementPromptCompletionTimeout;
         DateTimeOffset lastPromptAt = submittedAt.AddTicks(-1);
         int confirmations = 0;
+        DateTimeOffset? confirmedAt = null;
         while (DateTimeOffset.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1660,9 +1686,10 @@ internal sealed partial class MtcGameCommandSender(
             // The toll is confirmed with "Do you want to pay it?" (no "(Y/N)" suffix on this server).
             if ((prompt.Text.Contains("(Y/N)", StringComparison.OrdinalIgnoreCase) ||
                  prompt.Text.Contains("Do you want to pay it", StringComparison.OrdinalIgnoreCase)) &&
-                confirmations < 2)
+                confirmations < 2 && KeyTiming.MayAnswer(prompt.Timestamp, confirmedAt))
             {
                 confirmations++;
+                confirmedAt = DateTimeOffset.UtcNow;
                 MtcRpcActionResult confirm = await submitCommand("Y", false)
                     .WaitAsync(cancellationToken)
                     .ConfigureAwait(false);

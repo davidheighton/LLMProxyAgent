@@ -139,6 +139,7 @@ Examples:
 | `ollamaModels` | Models that must be pulled before an Ollama corp starts. |
 | `memoryId` | Playbook memory lineage passed as `--memory-id`. Leave it out for the harness default (`veteran`). |
 | `scriptsDirectory` | The `<ScriptsDirectory>` value `config.twx` must hold. Leave it out to skip the check. |
+| `wallClockMinutes` | How long one run lasts before the members end by themselves, wherever their ships are. Default 10080 (7 days), at most 28800. Read by `create` only: the batch keeps it. |
 | `holdMinutes`, `holdSeconds` | Defaults for the maintenance hold before a stop. |
 | `keepStagedBuilds` | How many staged builds to keep. |
 
@@ -204,24 +205,22 @@ planet-scanner field yet (`ShipInfoParser` reads `PlanetScanner`; passing it int
 
 ### Adding a corp
 
-A corp is a harness batch whose members play under one team id. To create one, run the harness `run` command with
-`--team-id` for the first segment. Afterwards, add an entry to `corps.json` with that batch id, and use the launcher.
+A corp is a harness batch whose members play under one team id. Add an entry to `corps.json` with `name`, `teamId`, `baseProfile`,
+`members`, `corpName` and `shipPrefix` and without `batch`, then create the characters:
 
 ```powershell
-dotnet run --project LLMSurvivingProxyAgent\LLMSurvivingProxyAgent.Harness -- run `
-  --base-profile "LLMControlCenter\games\<game profile>.json" --episodes 6 --parallel 6 `
-  --wall-clock-minutes 600 --cleanup false --team-id <new team id>
+.\Corp.ps1 create -Corp <name>
 ```
 
-Use a team id no earlier game used (`corp-x` and `corp-y` are taken): state files, the bus and the journal are kept per team id.
+It stages a build, opens the corp's console, lets each member log in and create its character, and writes the batch id into
+`corps.json`. Add `-DryRun` first to see what it would do. Create one corp at a time.
+
+Use a team id no earlier game used (`corp-a`, `corp-b`, `corp-x` and `corp-y` are taken): state files, the bus and the journal are kept per team id.
 Before the first run, check that the server answers on the new host and port, and that the game letter in the base profile
 matches. Do not restart the game server while the corp plays without a backup of its player data: a reset removes every
 character, and the agents stop on login ("Login blocked: existing character not recognized") rather than create new ones.
 
-This first `run` opens each member in a window of its own. Once all members exist, run `.\Corp.ps1 stop` and then
-`.\Corp.ps1 start`, which docks them all in one corp console window.
-
-The batch id is printed at the start and appears in `harness status`.
+The batch id also appears in `harness status`.
 
 ## Harness corp commands
 

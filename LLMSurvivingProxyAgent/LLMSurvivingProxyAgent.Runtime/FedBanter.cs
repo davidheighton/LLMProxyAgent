@@ -47,6 +47,142 @@ public static class FedBanter
         @"\bartificial|\bintelligence\b|\bmachines?\b|\bcomputers?\b|\bprogram(?:s|med|ming)?\b|\balgorithm|\bneural\b|\bnot (?:a )?(?:real )?human\b|\bA\.?I\b|\bbots?\b|\bLLM\b|\blanguage model|\bmodel\b|\bagents?\b|\bprompt|\bautomated|\blearner|\bharness|\bcorp-[ab]\b|\bollama|\bJSON\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    // Stage directions, not speech: "[keep a light tone and add a joke or something]" went out on the public channel (2026-12-26 09:53).
+    private static readonly Regex StageDirection = new(@"[\[\]{}<>]|\blight tone\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>A remembered line that is an instruction read aloud: shown to a model again, it is copied again.</summary>
+    public static bool IsStageDirection(string line) => StageDirection.IsMatch(line);
+
+    /// <summary>
+    /// Whether a line says again what one of these already said. By 2026-12-26 10:26 all six members were passing round "Hail
+    /// the Meridians! We've got the skills, let's keep things light and on track!". Short lines may share their few words.
+    /// </summary>
+    public static bool Echoes(string line, IEnumerable<string> said)
+    {
+        HashSet<string> words = CorpStrategist.LessonWords(line);
+        return said.Any(other =>
+        {
+            HashSet<string> theirs = CorpStrategist.LessonWords(other);
+            int fewest = Math.Min(words.Count, theirs.Count);
+            return fewest < 4
+                ? string.Equals(line.Trim(), other.Trim(), StringComparison.OrdinalIgnoreCase)
+                : words.Count(theirs.Contains) >= Math.Ceiling(fewest * 0.7);
+        });
+    }
+
+    /// <summary>
+    /// Whether a line takes over five words in a row from one of these. New first halves got past <see cref="Echoes"/>: "colder than my last
+    /// meal" and "see who's actually burning tonight" went round five members and both channels (2026-12-27 05:13-05:26).
+    /// </summary>
+    public static bool BorrowsPhrase(string line, IEnumerable<string> said)
+    {
+        const int run = 5;
+        string[] words = Spoken(line);
+        HashSet<string> phrases = Enumerable.Range(0, Math.Max(0, words.Length - run + 1))
+            .Select(start => string.Join(' ', words[start..(start + run)])).ToHashSet(StringComparer.Ordinal);
+        return phrases.Count > 0 && said.Select(other => $" {string.Join(' ', Spoken(other))} ")
+            .Any(other => phrases.Any(phrase => other.Contains($" {phrase} ", StringComparison.Ordinal)));
+    }
+
+    private static string[] Spoken(string line) =>
+        Regex.Matches(line.Replace('\u2019', '\'').ToLowerInvariant(), "[a-z0-9']+").Select(match => match.Value).ToArray();
+
+    private static readonly Regex ContentWord = new(@"[a-z']{3,}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly HashSet<string> PlainWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "that", "this", "with", "have", "your", "you're", "from", "what", "when", "where", "they", "them", "then", "there", "just", "like",
+        "the", "and", "you", "our", "for", "are", "was", "but", "not", "now", "out", "all", "can", "got", "get", "has", "had", "who", "how",
+        "why", "its", "she", "him", "her", "his", "any", "too", "yes", "aye", "one", "let",
+        "been", "were", "will", "would", "could", "some", "about", "we've", "we're", "let's", "who's", "it's", "i've", "don't", "ain't"
+    };
+
+    /// <summary>
+    /// The words the last lines keep coming back to: each in at least four different ones of the newest forty. The names of the
+    /// speakers do not count, as people are meant to call each other by name.
+    /// </summary>
+    public static IReadOnlySet<string> WornWords(IEnumerable<string> lines, IEnumerable<string> names)
+    {
+        string[] people = names.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return lines.TakeLast(40).Distinct(StringComparer.OrdinalIgnoreCase)
+            .SelectMany(line => Content(line).Distinct(StringComparer.OrdinalIgnoreCase))
+            .Where(word => !people.Any(name => name.StartsWith(word, StringComparison.OrdinalIgnoreCase)))
+            .GroupBy(word => word, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() >= 4)
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The lines to show the model: without the older ones made of worn words, which it says again (all three of corp-b answered
+    /// "on track" and "stars checked" with the same, 2026-12-26 14:19-14:30). The line being answered always stays, or the last
+    /// one of somebody else: with only a later public line left, the model was told that a mate had just spoken on the corp radio and spent two
+    /// minutes on the contradiction (corp-b, 2026-12-27 00:44 and 00:51).
+    /// </summary>
+    public static IReadOnlyList<FedCommLine> WithoutWorn(IReadOnlyList<FedCommLine> heard, IEnumerable<string> names, IReadOnlySet<string>? knownWorn = null,
+        FedCommLine? replyTo = null)
+    {
+        IReadOnlySet<string> worn = knownWorn ?? WornWords(heard.Select(line => line.Text), names);
+        FedCommLine? kept = replyTo ?? heard.LastOrDefault(line => !line.FromSelf);
+        return heard.Where(line => ReferenceEquals(line, kept) || !HasWorn(line.Text, worn)).ToArray();
+    }
+
+    /// <summary>
+    /// What a member may start talking about when nobody spoke: only a subject, the words are the model's own (user, 2026-12-24: no
+    /// canned messages). Asked to "pick up something you talked about before", six members passed "heat", "frosty" and "on track" round
+    /// for a day, and with those withheld they hardly spoke (2026-12-26).
+    /// </summary>
+    private static readonly string[] Subjects =
+    [
+        "the ship someone else flies, and what you would change about it", "the ship you would fly if money were no matter",
+        "the oddest alien name you have come across", "how you got into this trade", "a superstition you have about flying",
+        "the worst food you have had at a port", "the best bargain or the worst swindle of your trading days",
+        "what you will do on your first week away from the wheel", "music for a long haul", "the closest call you ever had",
+        "the alien race you trust least, and why", "what you would name a planet of your own", "a mistake that taught you something",
+        "what makes a good wingman", "something you wonder about the person you are talking to", "a tall tale from the edge of space"
+    ];
+
+    /// <summary>A subject not among the ones used lately, which it joins.</summary>
+    public static string NextSubject(Queue<string> used, Random random)
+    {
+        string[] fresh = Subjects.Where(subject => !used.Contains(subject)).ToArray();
+        string next = fresh[random.Next(fresh.Length)];
+        used.Enqueue(next);
+        while (used.Count > Subjects.Length / 2)
+        {
+            used.Dequeue();
+        }
+        return next;
+    }
+
+    /// <summary>Whether a line has any worn word in it: too much to put before the model again, though it may still say one itself.</summary>
+    public static bool HasWorn(string line, IReadOnlySet<string> worn) => Content(line).Any(worn.Contains);
+
+    /// <summary>Whether half of what a line says is in worn words.</summary>
+    public static bool IsWorn(string line, IReadOnlySet<string> worn)
+    {
+        string[] content = Content(line).ToArray();
+        return content.Length > 0 && content.Count(worn.Contains) * 2 >= content.Length;
+    }
+
+    private static IEnumerable<string> Content(string line) =>
+        ContentWord.Matches(line).Select(match => Regex.Replace(match.Value, "'s$", string.Empty)).Where(word => !PlainWords.Contains(word)).Select(Stem).Select(OneJoke);
+
+    /// <summary>
+    /// The two jokes the model always comes back to, each counted as one word: with "cold", "chill", "frosty", "ice" and "froze" counted apart,
+    /// both corps told the cold one for hours and none of its words wore out (2026-12-27 02:09-02:56).
+    /// </summary>
+    private static string OneJoke(string word) =>
+        Regex.IsMatch(word, "^(?:cold|cool|chill|frost|freez|froz|ic[ey]|ice-)", RegexOptions.IgnoreCase) ? "cold"
+        : Regex.IsMatch(word, "^(?:hot|heat|warm|burn|fire|melt|thaw)", RegexOptions.IgnoreCase) ? "heat"
+        : word;
+
+    /// <summary>"check", "checks", "checked" and "checking" are one word: counted apart, none of them wore out (2026-12-26).</summary>
+    private static string Stem(string word) =>
+        Regex.Match(word, "^(?<stem>[a-z]{3,}?)(?:ing|in'|ed|s)$", RegexOptions.IgnoreCase) is { Success: true } match &&
+        !word.EndsWith("ss", StringComparison.OrdinalIgnoreCase)
+            ? match.Groups["stem"].Value
+            : word;
+
     /// <summary>The Fed comm, corp radio and private hail lines among the server's lines, newest last, each marked as ours or a corp mate's where it is.</summary>
     public static IReadOnlyList<FedCommLine> Read(
         IEnumerable<(DateTimeOffset At, string Text)> lines,
@@ -116,7 +252,7 @@ public static class FedBanter
     /// <summary>One line of plain printable ASCII within the game's limit, or null when nothing is left.</summary>
     private static string? Plain(string? said)
     {
-        if (string.IsNullOrWhiteSpace(said))
+        if (string.IsNullOrWhiteSpace(said) || StageDirection.IsMatch(said))
         {
             return null;
         }

@@ -13,6 +13,67 @@ namespace LLMSurvivingProxyAgent.TradeWars.Tests;
 public sealed class ReactiveIntelligenceTests
 {
     [Fact]
+    public async Task OneAgentsRecentEventsAreReadThroughTheAgentIndexNotByScanningEveryAgents()
+    {
+        var (directory, connectionString) = CreateDatabase();
+        try
+        {
+            SqliteReactiveEventStore eventStore = await CreateEventStoreAsync(connectionString);
+            var reviews = new LLMSurvivingProxyAgent.Goals.SqliteStrategicReviewStore(connectionString);
+            await reviews.InitializeAsync();
+            await using var connection = new SqliteConnection(connectionString);
+            await connection.OpenAsync();
+
+            Assert.Contains("SEARCH reactive_event_records USING INDEX ix_reactive_event_agent_received", Plan(SqliteReactiveEventStore.RecentQuery(oneAgent: true)));
+            Assert.Contains("SEARCH strategic_reviews USING INDEX ix_strategic_reviews_agent_time",
+                Plan(LLMSurvivingProxyAgent.Goals.SqliteStrategicReviewStore.RecentQuery(oneAgent: true)));
+            Assert.Empty(await eventStore.GetRecentAsync("meridian", 20));
+            Assert.Empty(await eventStore.GetRecentAsync(null, 20));
+
+            string Plan(string query)
+            {
+                using SqliteCommand command = connection.CreateCommand();
+                command.CommandText = "EXPLAIN QUERY PLAN " + query;
+                command.Parameters.AddWithValue("$agentId", "meridian");
+                command.Parameters.AddWithValue("$limit", 20);
+                using SqliteDataReader reader = command.ExecuteReader();
+                var steps = new List<string>();
+                while (reader.Read())
+                {
+                    steps.Add(reader.GetString(3));
+                }
+                return string.Join("; ", steps);
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RecentEventsForOneAgentLeaveOutTheOthers()
+    {
+        var (directory, connectionString) = CreateDatabase();
+        try
+        {
+            SqliteReactiveEventStore eventStore = await CreateEventStoreAsync(connectionString);
+            await new SqliteAgentStore(connectionString).SaveAgentAsync(new AgentContainer { AgentId = "halcyon", DisplayName = "Halcyon" });
+            var service = new ReactiveIntelligenceService(eventStore);
+            ReactiveEvent ours = CreateEvent(ReactiveEventType.HostileDetected, ReactiveEventSource.OperatorSimulation, sectorId: 500, actorAlignment: -10);
+            await service.ProcessAsync(ours);
+            await service.ProcessAsync(ours with { EventId = Guid.NewGuid().ToString("N"), AgentId = "halcyon", SectorId = 900 });
+
+            Assert.Equal(500, Assert.Single(await eventStore.GetRecentAsync("meridian", 20)).Event.SectorId);
+            Assert.Equal(2, (await eventStore.GetRecentAsync(null, 20)).Count);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task ConfirmedHostileProducesFastRecordedOnlyEvacuationIntent()
     {
         var (directory, connectionString) = CreateDatabase();

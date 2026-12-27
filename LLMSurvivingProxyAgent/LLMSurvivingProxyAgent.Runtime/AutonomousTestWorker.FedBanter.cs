@@ -22,6 +22,13 @@ public sealed partial class AutonomousTestWorker
     private static readonly TimeSpan FedHeardLasts = TimeSpan.FromHours(2);
     private const int FedHeardKept = 14;
 
+    /// <summary>What the corp did lately, for something new to say: with only its own old lines before it, the model repeated them.</summary>
+    private readonly List<(DateTimeOffset At, string Text)> _corpNews = [];
+
+    internal static string[] FreshNews(IEnumerable<(DateTimeOffset At, string Text)> news, DateTimeOffset now) =>
+        news.Where(item => now - item.At < TimeSpan.FromHours(6)).OrderBy(item => item.At)
+            .Select(item => $"{CommsMemory.Ago(now - item.At)}: {item.Text}").Distinct().TakeLast(3).ToArray();
+
     private static readonly TimeSpan CommsReadInterval = TimeSpan.FromSeconds(20);
 
     private IReadOnlyList<FedCommLine> _fedHeard = [];
@@ -40,6 +47,16 @@ public sealed partial class AutonomousTestWorker
     private Task<FedBanterAnswer?>? _fedBanterTask;
     private FedBanterContext? _fedBanterAsked;
     private (string Line, DateTimeOffset At, string Channel)? _fedPending;
+    private readonly Queue<string> _usedSubjects = new();
+
+    /// <summary>
+    /// The model that talks: the strategist's, when there is one. The pilot's smallest model parroted its instructions on the
+    /// public channel ("[keep a light tone and add a joke or something]", 2026-12-26 09:53) and learned nothing about anyone.
+    /// </summary>
+    private ModelConfiguration? ConversationModel() =>
+        !string.IsNullOrWhiteSpace(strategicModelName)
+            ? new ModelConfiguration("Ollama", strategicModelName, modelEndpoint)
+            : pilotModelTemplate ?? identityModelTemplate;
 
     private async Task<AutonomousTestActionResult?> TrySayFedBanterAsync(
         string currentAgentId,
@@ -47,7 +64,7 @@ public sealed partial class AutonomousTestWorker
         GameSituationReport situation,
         CancellationToken cancellationToken)
     {
-        ModelConfiguration? model = pilotModelTemplate ?? identityModelTemplate;
+        ModelConfiguration? model = ConversationModel();
         if (fedBanterProvider is null || model is null)
         {
             return null;
@@ -61,8 +78,10 @@ public sealed partial class AutonomousTestWorker
             {
                 answer = await finished.ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
+                // Also a model call that timed out: it arrives as a cancellation, and let through it failed the ship's next action
+                // (three ships, 2026-12-26 13:13-13:17).
                 logger.LogInformation("Fed comm banter not written for agent {AgentId}: {Message}", currentAgentId, exception.Message);
             }
             if (answer is not null && _commsMemory.NoteFrom(answer, _fedBanterAsked?.People ?? [], DateTimeOffset.UtcNow) is { } note)
@@ -76,7 +95,18 @@ public sealed partial class AutonomousTestWorker
             }
             if (answer?.Say is { } said)
             {
-                if ((channel == CommsChannels.Corp ? FedBanter.SafeForCorp(said) : FedBanter.Safe(said, FedPrivateTerms())) is { } safe)
+                if (FedBanter.Echoes(said, _fedHeard.Where(line => line.Channel == channel).Select(line => line.Text)) ||
+                    FedBanter.BorrowsPhrase(said, _fedHeard.Select(line => line.Text)))
+                {
+                    logger.LogInformation("Comm line withheld for agent {AgentId} (says again what was just said): {Line}", currentAgentId, said);
+                }
+                else if (FedBanter.IsWorn(said, WornCommsWords(currentAgentId)))
+                {
+                    // Leaving worn lines out of what the model reads was not enough: "Meridians? We check. No guts, no glory" and its
+                    // like went round for five hours (2026-12-26). Saying nothing is better.
+                    logger.LogInformation("Comm line withheld for agent {AgentId} (made of worn words): {Line}", currentAgentId, said);
+                }
+                else if ((channel == CommsChannels.Corp ? FedBanter.SafeForCorp(said) : FedBanter.Safe(said, FedPrivateTerms())) is { } safe)
                 {
                     _fedPending = (safe, DateTimeOffset.UtcNow, channel);
                 }
@@ -141,6 +171,8 @@ public sealed partial class AutonomousTestWorker
             return null;
         }
         string? occasion = null;
+        string? subject = null;
+        FedCommLine? replyTo = null;
         string speakOn = CommsChannels.Federation;
         if (corpTurn &&
             _fedHeard.LastOrDefault(line => !line.FromSelf && line.Channel == CommsChannels.Corp) is { } mateLine &&
@@ -148,6 +180,7 @@ public sealed partial class AutonomousTestWorker
             DateTimeOffset.UtcNow - mateLine.At < FedReplyWindow)
         {
             _corpAnsweredThrough = mateLine.At;
+            replyTo = mateLine;
             speakOn = CommsChannels.Corp;
             occasion = $"{mateLine.Sender} just said something on the corp radio. Reply if you have something to say to it; stay quiet otherwise.";
         }
@@ -156,6 +189,7 @@ public sealed partial class AutonomousTestWorker
             DateTimeOffset.UtcNow - latest.At < FedReplyWindow)
         {
             _fedAnsweredThrough = latest.At;
+            replyTo = latest;
             occasion = $"{latest.Sender}{(latest.FromCorpMate ? " (your corp mate)" : string.Empty)} just said something on the comm-link. " +
                        "Reply if you have something to say to it, or to anyone else in the conversation; stay quiet otherwise.";
         }
@@ -163,23 +197,28 @@ public sealed partial class AutonomousTestWorker
         {
             _nextCorpOpenerAt = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(Random.Shared.Next(30, 76));
             speakOn = CommsChannels.Corp;
-            occasion = "The corp radio is quiet. Talk with a corp mate: pick up something you talked about before, or get to know them better.";
+            subject = FedBanter.NextSubject(_usedSubjects, Random.Shared);
+            occasion = "The corp radio is quiet. Talk with a corp mate about the subject, and get to know them better.";
         }
         else if (fedTurn && DateTimeOffset.UtcNow >= _nextFedOpenerAt)
         {
             _nextFedOpenerAt = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(Random.Shared.Next(30, 76));
-            occasion = !_fedHeard.Any(line => line.Channel == CommsChannels.Federation)
-                ? "The comm-link has been quiet. Start something: a taunt at a rival, a boast, a jab at a corp mate, a question to the galaxy."
-                : "The comm-link has gone quiet for a while. Pick the conversation back up or start a new one.";
+            subject = FedBanter.NextSubject(_usedSubjects, Random.Shared);
+            occasion = "The comm-link has been quiet. Start something about the subject: a taunt at a rival, a boast, a jab at a corp mate, a question to the galaxy.";
         }
         if (occasion is null)
         {
             return null;
         }
-        AgentPersonality personality = await EnsurePersonalityAsync(currentAgentId, _team.OwnTraderName, cancellationToken).ConfigureAwait(false);
-        GameSnapshot? snapshot = situation.Snapshot;
         string speaker = _team.OwnTraderName ?? currentAgentId;
         string[] mates = CorpMateTraders();
+        // What the corp says among itself is not put before a model that is about to speak in public.
+        IReadOnlyList<FedCommLine> heard = FedBanter.WithoutWorn(
+            _fedHeard.Where(line => speakOn == CommsChannels.Corp || line.Channel != CommsChannels.Corp).ToArray(),
+            [.. mates, speaker, .. _fedHeard.Select(line => line.Sender)],
+            WornCommsWords(currentAgentId), replyTo);
+        AgentPersonality personality = await EnsurePersonalityAsync(currentAgentId, _team.OwnTraderName, cancellationToken).ConfigureAwait(false);
+        GameSnapshot? snapshot = situation.Snapshot;
         DateTimeOffset now = DateTimeOffset.UtcNow;
         var context = new FedBanterContext(
             speaker,
@@ -190,13 +229,14 @@ public sealed partial class AutonomousTestWorker
             snapshot?.Alignment switch { > 100 => "good", < -100 => "evil", null => null, _ => "neutral" },
             mates,
             _otherCorporations.Where(name => !string.Equals(name, _ownCorporation, StringComparison.OrdinalIgnoreCase)).ToArray(),
-            // What the corp says among itself is not put before a model that is about to speak in public.
-            _fedHeard.Where(line => speakOn == CommsChannels.Corp || line.Channel != CommsChannels.Corp).ToArray(),
+            heard,
             occasion,
             speakOn,
             _commsSettings.Describe(),
             _commsMemory.People(currentAgentId, speaker, mates, speakOn, now - FedHeardLasts, now),
-            now >= _nextQuietAt);
+            now >= _nextQuietAt,
+            FreshNews(_corpNews, now),
+            subject);
         _fedBanterAsked = context;
         IFedBanterProvider provider = fedBanterProvider;
         _fedBanterTask = Task.Run(() => provider.SpeakAsync(model, context, CancellationToken.None), CancellationToken.None);
@@ -213,6 +253,14 @@ public sealed partial class AutonomousTestWorker
             await ReadCommsMemoryAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
         }
         _fedHeard = _commsMemory.Recent(currentAgentId, _team.OwnTraderName, CorpMateTraders(), DateTimeOffset.UtcNow - FedHeardLasts, FedHeardKept);
+    }
+
+    /// <summary>The words this member's conversations of the last twelve hours keep coming back to, on either channel.</summary>
+    private IReadOnlySet<string> WornCommsWords(string currentAgentId)
+    {
+        string[] mates = CorpMateTraders();
+        IReadOnlyList<FedCommLine> lines = _commsMemory.Recent(currentAgentId, _team.OwnTraderName, mates, DateTimeOffset.UtcNow.AddHours(-12), 40);
+        return FedBanter.WornWords(lines.Select(line => line.Text), [.. mates, _team.OwnTraderName ?? currentAgentId, .. lines.Select(line => line.Sender)]);
     }
 
     private string[] CorpMateTraders() =>

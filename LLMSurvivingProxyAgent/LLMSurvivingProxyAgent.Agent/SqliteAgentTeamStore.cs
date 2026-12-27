@@ -111,6 +111,32 @@ public sealed class SqliteAgentTeamStore(string connectionString) : IAgentTeamSt
             """;
         command.Parameters.AddWithValue("$teamId", teamId);
         command.Parameters.AddWithValue("$afterId", afterId);
+        return await ReadMessagesAsync(command, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<AgentTeamMessage>> GetOtherTeamsMessagesAsync(
+        string teamId,
+        string kind,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT message_id, team_id, from_agent_id, to_agent_id, kind, body, sent_at
+            FROM agent_team_messages
+            WHERE team_id <> $teamId AND kind = $kind
+            ORDER BY message_id;
+            """;
+        command.Parameters.AddWithValue("$teamId", teamId);
+        command.Parameters.AddWithValue("$kind", kind);
+        return await ReadMessagesAsync(command, cancellationToken);
+    }
+
+    private static async Task<IReadOnlyList<AgentTeamMessage>> ReadMessagesAsync(SqliteCommand command, CancellationToken cancellationToken)
+    {
         var messages = new List<AgentTeamMessage>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

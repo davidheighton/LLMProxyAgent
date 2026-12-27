@@ -919,7 +919,8 @@ public sealed class EpisodeHarnessTests
         using (AutonomousTestWorker first = CreateWorker())
         {
             await first.StartAsync(CancellationToken.None);
-            await Task.Delay(100);
+            // A cold start takes longer than any short fixed wait: wait for the episode itself.
+            await UntilAsync(async () => await store.GetEpisodeAsync("episode-takeover") is not null);
             await first.StopAsync(CancellationToken.None);
         }
 
@@ -929,7 +930,7 @@ public sealed class EpisodeHarnessTests
         using (AutonomousTestWorker resumed = CreateWorker())
         {
             await resumed.StartAsync(CancellationToken.None);
-            await Task.Delay(100);
+            await UntilAsync(async () => (await store.GetEpisodeAsync("episode-takeover"))!.Segment == 1);
             await resumed.StopAsync(CancellationToken.None);
         }
 
@@ -937,6 +938,15 @@ public sealed class EpisodeHarnessTests
         Assert.Equal(EpisodeStatus.Running, episode.Status);
         Assert.Equal(1, episode.Segment);
         Assert.False(completion.Ended.Task.IsCompleted);
+    }
+
+    private static async Task UntilAsync(Func<Task<bool>> reached)
+    {
+        DateTimeOffset end = DateTimeOffset.UtcNow.AddSeconds(10);
+        while (!await reached() && DateTimeOffset.UtcNow < end)
+        {
+            await Task.Delay(20);
+        }
     }
 
     private sealed class FixedSituationProvider(GameSituationReport situation) : IGameSituationProvider

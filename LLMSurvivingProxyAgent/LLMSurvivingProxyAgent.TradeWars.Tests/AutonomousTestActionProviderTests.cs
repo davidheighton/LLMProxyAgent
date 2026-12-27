@@ -1414,6 +1414,31 @@ public sealed class AutonomousTestActionProviderTests
             }));
     }
 
+    [Theory]
+    [InlineData(8, true)]
+    [InlineData(12, false)]
+    public async Task ATradeIsOfferedOnlyInTheSectorOfItsPort(int tradeSector, bool offered)
+    {
+        var handler = new RecordingHttpHandler(JsonSerializer.Serialize(
+            new { message = new { content = """{"action":"none","targetSector":0,"rationale":"Hold.","citedKnowledgeNodeId":""}""" } }));
+        using var client = new HttpClient(handler);
+
+        _ = await new OllamaAutonomousTestActionProvider(client).DecideAsync(
+            new ModelConfiguration("Ollama", "qwen3:0.6b", new Uri("http://localhost:11434/")),
+            new AutonomousTestActionContext(CreateTradeSituation(8), [])
+            {
+                GameActionsEnabled = true,
+                PortTradeOpportunity = new AutonomousPortTradeOpportunity(tradeSector, TradeProduct.Organics, SellingExistingCargo: true)
+                {
+                    TradeSector = tradeSector,
+                    RouteSector = 9
+                }
+            });
+
+        using var request = JsonDocument.Parse(handler.RequestBody);
+        Assert.Equal(offered, request.RootElement.GetProperty("format").GetRawText().Contains("tradeAtCurrentPort", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task OllamaProviderOmitsUnavailableTradeAndRefurbActionsFromSchema()
     {

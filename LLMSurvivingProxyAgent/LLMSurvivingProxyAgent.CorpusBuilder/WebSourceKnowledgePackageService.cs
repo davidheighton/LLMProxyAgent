@@ -124,7 +124,7 @@ public sealed class WebSourceKnowledgePackageService
         }
         finally
         {
-            Directory.Delete(stagingDirectory, recursive: true);
+            StagingFolder.Delete(stagingDirectory);
         }
     }
 

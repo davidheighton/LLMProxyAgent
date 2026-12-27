@@ -6,6 +6,15 @@ namespace LLMSurvivingProxyAgent.TradeWars.Tests;
 
 public sealed class FedBanterTests
 {
+    [Fact]
+    public void StageDirectionsAreNotSpoken()
+    {
+        const string said = "Hail the Meridian Collective! Vexalax, the Sverdlov Defiant... [keep a light tone and add a joke or something],";
+        Assert.Null(FedBanter.Safe(said, []));
+        Assert.Null(FedBanter.SafeForCorp(said));
+        Assert.NotNull(FedBanter.SafeForCorp("Good flying today, Varken. Drinks are on me."));
+    }
+
     private static readonly DateTimeOffset At = new(2026, 12, 24, 6, 0, 0, TimeSpan.Zero);
 
     [Fact]
@@ -68,6 +77,26 @@ public sealed class FedBanterTests
     [InlineData("We never lose, you just run out of excuses.", "We never lose, you just run out of excuses.")]
     public void KeepsBanterAsPlainText(string said, string expected) =>
         Assert.Equal(expected, FedBanter.Safe(said, []));
+
+    [Fact]
+    public void TheLineBeingAnsweredIsAlwaysShown()
+    {
+        // Corp-b, 2026-12-27 00:44: asked to answer Vexalax on the corp radio, with only their later public line in sight.
+        DateTimeOffset at = new(2026, 12, 27, 0, 39, 2, TimeSpan.Zero);
+        var corp = new FedCommLine(at, "Vexalax", "Frosty enough? Liok's scarred but the cold's in my veins.", false, true) { Channel = CommsChannels.Corp };
+        var fed = new FedCommLine(at.AddSeconds(88), "Vexalax", "I had the worst food at a port.", false, true);
+        var worn = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "cold" };
+
+        Assert.Equal([fed], FedBanter.WithoutWorn([corp, fed], ["Vexalax"], worn));
+        Assert.Contains(corp, FedBanter.WithoutWorn([corp, fed], ["Vexalax"], worn, replyTo: corp));
+    }
+
+    [Theory]
+    [InlineData("qwen3:4b", null, false)] // 40 to 140 seconds of thinking for one line of chat, 2026-12-27
+    [InlineData("qwen3:4b", true, true)]
+    [InlineData("llama3.1", null, null)]
+    public void AChatLineIsWrittenWithoutThinkingUnlessAskedFor(string model, bool? configured, bool? thinks) =>
+        Assert.Equal(thinks, OllamaFedBanterProvider.Thinks(new ModelConfiguration("Ollama", model, new Uri("http://127.0.0.1:1")) { Think = configured }));
 
     [Fact]
     public void ParsesTheModelsAnswer()

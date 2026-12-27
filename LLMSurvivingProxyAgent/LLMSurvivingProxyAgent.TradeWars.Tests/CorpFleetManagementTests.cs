@@ -48,6 +48,16 @@ public sealed class CorpFleetManagementTests
     }
 
     [Fact]
+    public void AHullWithAnInterdictorIsKeptWhateverItsHoldsAndCombat()
+    {
+        ShipSpec soyuz = new("Soyuz Destroyer", 100_000, 30, 100, 0, 1, false, 0.5, 0);
+        ShipSpec raider = new("Orion Raider", 0, 30, 100, 0, 1, false, 0.5, 0, Interdictor: true);
+
+        Assert.Equal(FleetCall.Keep, CorpFleetManagement.Decide(Ship("Meridian Interd", "Soyuz Destroyer"), [.. Specs, soyuz], Flown, false).Call);
+        Assert.Equal(FleetCall.Keep, CorpFleetManagement.Decide(Ship("MC Raider 1", "Orion Raider"), [.. Specs, raider], Flown, false).Call);
+    }
+
+    [Fact]
     public void ALowValueHullWithNoEdgeOverTheFlownOnesIsSold()
     {
         FleetCallDecision decision = CorpFleetManagement.Decide(Ship("MC Freight 1", "Freighter"), Specs, Flown, false);

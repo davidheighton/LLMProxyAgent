@@ -72,9 +72,17 @@ public sealed class FirstCapturePilotTests
     }
 
     [Theory]
-    [InlineData(59_999_999L, true)]
-    [InlineData(60_000_000L, false)]
+    [InlineData(29_999_999L, true)]
+    [InlineData(30_000_000L, false)]
     [InlineData(null, true)]
-    public void TheStrategistEndsTheHuntOnlyBelowSixtyMillion(long? treasury, bool allowed) =>
+    public void TheStrategistEndsTheHuntOnlyWellBelowSixtyMillion(long? treasury, bool allowed) =>
         Assert.Equal(allowed, AutonomousTestWorker.EarnerAdviceAllowed(treasury));
+
+    [Theory]
+    [InlineData(true, 60_000_000L, true)]
+    [InlineData(true, 59_999_999L, false)]
+    [InlineData(false, 90_000_000L, false)]
+    [InlineData(true, null, false)]
+    public void FromSixtyMillionTheCorpHuntsAgain(bool earnerMode, long? treasury, bool expected) =>
+        Assert.Equal(expected, AutonomousTestWorker.HuntsAgain(earnerMode, treasury));
 }

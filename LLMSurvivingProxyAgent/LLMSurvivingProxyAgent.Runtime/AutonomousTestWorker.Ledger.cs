@@ -101,7 +101,15 @@ public sealed partial class AutonomousTestWorker
     private void GateBlocked(string rule, string reason) => _ruleLedger.NoteBlocked(rule, reason, DateTimeOffset.UtcNow);
 
     /// <summary>The ledger's lines for the strategist's digest.</summary>
-    private IReadOnlyList<string> LedgerSignals() => _ruleLedger.Lines(DateTimeOffset.UtcNow, LedgerWindow, 8);
+    private IReadOnlyList<string> LedgerSignals() => WithoutOthersRoutines(_ruleLedger.Lines(DateTimeOffset.UtcNow, LedgerWindow, 20)).Take(8).ToArray();
+
+    /// <summary>
+    /// Without the rules stopped only because the routine is the CEO's: said before the CEO knew its own role after a start, it
+    /// was read as "the CEO is not home" and became a lesson (corp-b, 2026-12-26).
+    /// </summary>
+    public static IEnumerable<string> WithoutOthersRoutines(IEnumerable<string> lines) =>
+        lines.Where(line => !(line.Contains(": ran 0,", StringComparison.Ordinal) &&
+                              line.Contains($"blocked by '{ReflexAnalyst.NotThisMembersRoutine}'", StringComparison.Ordinal)));
 
     /// <summary>Writes the hour's ledger to the developer feedback file, one line per member, so a starved rule shows.</summary>
     private void ReportRuleLedger(string agentId)

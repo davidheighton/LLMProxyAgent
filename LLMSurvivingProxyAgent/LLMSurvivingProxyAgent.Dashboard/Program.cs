@@ -176,7 +176,7 @@ public static class DashboardApplication
             builder.Configuration["AutonomousTesting:Model"] ?? LlmBackends.FastPilotModel;
         var reactiveModel = builder.Configuration["Brains:Reactive:Model"] ?? "qwen3:1.7b";
         var strategicModel = builder.Configuration["Brains:Strategic:Model"] ?? LlmBackends.StrategicModel;
-        var ollamaEndpointValue = builder.Configuration["Reasoning:OllamaEndpoint"] ?? "http://localhost:11434/";
+        var ollamaEndpointValue = builder.Configuration["Reasoning:OllamaEndpoint"] ?? "http://127.0.0.1:11434/";
         if (!Uri.TryCreate(ollamaEndpointValue, UriKind.Absolute, out var ollamaEndpoint) ||
             (ollamaEndpoint.Scheme != Uri.UriSchemeHttp && ollamaEndpoint.Scheme != Uri.UriSchemeHttps))
         {

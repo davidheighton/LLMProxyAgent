@@ -37,7 +37,9 @@ public sealed record FedBanterContext(
     string Channel = CommsChannels.Federation,
     string? YourMessageSettings = null,
     IReadOnlyList<CommsAcquaintance>? People = null,
-    bool MayAskForQuiet = false);
+    bool MayAskForQuiet = false,
+    IReadOnlyList<string>? News = null,
+    string? Subject = null);
 
 /// <summary>The model that writes a member's Federation comm-link banter and corp radio talk. A null or empty Say means say nothing.</summary>
 public interface IFedBanterProvider

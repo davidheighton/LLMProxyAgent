@@ -12,6 +12,14 @@ public sealed class CorpPlanetTradeTests
     private static PlanetProductionRow Row(PlanetProduct product, long amount, long maximum) =>
         new(product, 0, null, amount, maximum);
 
+    [Fact]
+    public void APlanetWithoutATransWarpPowerLineStaysHome()
+    {
+        // Farm 3, 2026-12-26 17:43: no citadel, 692 Fuel Ore. Meridian 03-1424-14: "TransWarp power = 1918 hops".
+        Assert.False(CorpPlanetTrade.HasTransWarp(Farm(Row(PlanetProduct.FuelOre, 692, 250_000))));
+        Assert.True(CorpPlanetTrade.HasTransWarp(Farm(Row(PlanetProduct.FuelOre, 767_380, 2_000_000)) with { PowerHops = 1918 }));
+    }
+
     private static readonly (string Planet, int PlanetNumber, PlanetReport Report) Citadel = (
         "Farm 2",
         2,
@@ -36,6 +44,31 @@ public sealed class CorpPlanetTradeTests
         Assert.False(plan.Sell.ContainsKey(PlanetProduct.Organics));
         Assert.Equal(5_000, plan.FuelUnits);
         Assert.Equal(2, plan.PlanetNumber);
+    }
+
+    [Fact]
+    public void OnlyAPlanetThatNeedsTheFuelPaysForTheFullUpgrade()
+    {
+        var sells = new AutonomousNearbyPort(17572, PortClass: 3, Hops: 4, FuelOreAmount: 476, EquipmentAmount: 1_000); // SBB
+        var buys = new AutonomousNearbyPort(3871, PortClass: 2, Hops: 1, FuelOreAmount: 900, EquipmentAmount: 1_000);
+        (string, int, PlanetReport) full = ("Farm 1", 80, Citadel.Report with { PowerHops = 317 });
+        int Upgrade(PlanetTradePlan? plan) => CorpPlanetTrade.FuelUpgradeUnits(plan!, full: 1_000_000, slice: 1_000);
+
+        Assert.Equal(1_000_000, Upgrade(CorpPlanetTrade.Plan([Citadel], [sells], NoPlanets, NoPorts)));
+        Assert.Equal(1_000, Upgrade(CorpPlanetTrade.Plan([full], [sells], NoPlanets, NoPorts)));
+        Assert.Equal(0, Upgrade(new PlanetTradePlan("Farm 1", 80, buys, new Dictionary<PlanetProduct, int>(), 0, "sells it no Fuel Ore")));
+    }
+
+    [Fact]
+    public void ASaleTooSmallToPayForItsVisitWaits()
+    {
+        // Corp-a's CEO, 2026-12-26 22:56: 294 Organics for 21,438 credits.
+        var port = new AutonomousNearbyPort(17572, PortClass: 3, Hops: 4, FuelOreAmount: 0, OrganicsAmount: 2_040);
+        (string, int, PlanetReport) Planet(long organics) =>
+            ("Farm 1", 80, Farm(Row(PlanetProduct.FuelOre, 50_000, 100_000), Row(PlanetProduct.Organics, 1_000 + organics, 100_000)) with { PowerHops = 317 });
+
+        Assert.Null(CorpPlanetTrade.Plan([Planet(294)], [port], NoPlanets, NoPorts));
+        Assert.Equal(1_800, CorpPlanetTrade.Plan([Planet(1_800)], [port], NoPlanets, NoPorts)!.Sell[PlanetProduct.Organics]);
     }
 
     [Fact]
@@ -124,5 +157,19 @@ public sealed class CorpPlanetTradeTests
         Assert.NotNull(plan);
         Assert.Equal(1_200, plan!.FuelUnits);
         Assert.False(plan.BeaconLaid);
+    }
+
+    [Fact]
+    public void AWellFuelledPlanetDoesNotTravelForFuelButTopsUpWhereItSells()
+    {
+        // Corp-a's Farm 1 on 2026-12-26: 317 hops in store, 40 Organics to sell, thousands of Fuel Ore on offer.
+        (string, int, PlanetReport) Planet(long organics) => ("Farm 1", 80, Farm(
+            Row(PlanetProduct.FuelOre, 127_000, 200_000), Row(PlanetProduct.Organics, organics, 200_000)) with { PowerHops = 317 });
+        var port = new AutonomousNearbyPort(50, PortClass: 3, Hops: 3, FuelOreAmount: 32_760, OrganicsAmount: 2_000, EquipmentAmount: 0);
+
+        Assert.Null(CorpPlanetTrade.Plan([Planet(2_040)], [port], NoPlanets, NoPorts));
+        PlanetTradePlan? plan = CorpPlanetTrade.Plan([Planet(4_000)], [port], NoPlanets, NoPorts);
+        Assert.Equal(2_000, plan!.Sell[PlanetProduct.Organics]);
+        Assert.Equal(CorpPlanetTrade.WellFuelledTopUp, plan.FuelUnits);
     }
 }

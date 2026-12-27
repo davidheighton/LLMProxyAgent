@@ -43,6 +43,10 @@ public interface IAgentTeamStore
         CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<AgentTeamMessage>>([]);
 
+    /// <summary>All messages of one kind from every other team, oldest first: what earlier corps measured.</summary>
+    Task<IReadOnlyList<AgentTeamMessage>> GetOtherTeamsMessagesAsync(string teamId, string kind, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AgentTeamMessage>>([]);
+
     /// <summary>
     /// Remembers a line of conversation for the whole team. The same line heard by several members within a minute and a half
     /// is kept once. Returns false when it was already known.

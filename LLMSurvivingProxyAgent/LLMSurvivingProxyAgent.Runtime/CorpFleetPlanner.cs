@@ -255,6 +255,12 @@ public static class CorpFleetPlanner
         // Game X, 2026-12-18: "You're not commissioned by the Federation to fly the Nova StarShip" for 03, three orders and treasury draws.
         hull.Contains("Nova", StringComparison.OrdinalIgnoreCase) || LearnedCommissionHulls.ContainsKey(hull.Trim());
 
+    /// <summary>
+    /// A hull only the corp's CEO may board: "Your retinal scan does not match that of the CEO. Access denied!" Corp-a's defender, ordered
+    /// into a captured Negh'Var FlagShip, was refused each time and stayed in its Enterprise (2026-12-26 18:11 and 18:14).
+    /// </summary>
+    public static bool CeoOnly(string hull) => hull.Contains("FlagShip", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Fighters plus shields at which a trade hull counts as fully defended: more adds nothing to its score.</summary>
     public const int TradeDefenceCeiling = 50_000;
 
@@ -302,7 +308,8 @@ public static class CorpFleetPlanner
             return null;
         }
         // An interdictor is a capture ship, never a trade or defence hull (the interdictor rule).
-        ShipSpec[] owned = specs.Where(spec => OwnedCaptured(spec, parked) && !IsCaptureOnly(spec)).ToArray();
+        ShipSpec[] owned = specs.Where(spec => OwnedCaptured(spec, parked) && !IsCaptureOnly(spec) &&
+                                                (role == RoleOps || !CeoOnly(spec.Name))).ToArray();
         if (role == RoleDefender)
         {
             return owned.OrderByDescending(spec => spec.CombatScore).ThenByDescending(spec => spec.MaxHolds).FirstOrDefault();
@@ -371,6 +378,12 @@ public static class CorpFleetPlanner
     public const long FirstCapturePilotTreasury = 60_000_000;
 
     /// <summary>
+    /// The treasury under which a capture pilot may be sent back to earning. With one amount for both, corp-a's pilot was sent back at
+    /// 58.7M, eight minutes after it captured a Negh'Var FlagShip (2026-12-26 13:49): re-arming after a fight costs millions.
+    /// </summary>
+    public const long KeepCapturePilotTreasury = 30_000_000;
+
+    /// <summary>
     /// Roles and hulls for the whole corp. Warship orders wait until the research covers more than the first catalog
     /// page (the big hulls are on page 2); trade-hull orders need only page 1.
     /// </summary>
@@ -398,16 +411,22 @@ public static class CorpFleetPlanner
         // The Enterprise is the corp's standard capital ship: a warship order must beat it (and the hull flown now) by
         // a clear margin, or an earner in a 500-fighter HoloShip would be drafted into an Enterprise "upgrade".
         double baseline = specs.FirstOrDefault(spec => spec.Name.Contains("Enterprise", StringComparison.OrdinalIgnoreCase))?.CombatScore ?? 0;
+        ShipSpec[] membersMayFly = specs.Where(spec => !CeoOnly(spec.Name)).ToArray();
         ShipSpec? Upgrade(FleetMember member)
         {
+            IReadOnlyList<ShipSpec> open = string.Equals(member.Id, ceo, StringComparison.OrdinalIgnoreCase) ? specs : membersMayFly;
             if (!researchComplete || IsCapturedTradeHull(member.ShipType) || FlownHullUnknown(member, specs))
             {
                 return null;
             }
+            // A captured hull is the corp's while someone flies it too, not only while it is parked. Counted parked only, the Vor'Cha dropped out of
+            // the plan as XenonVark boarded it: the 150,000-fighter defender became the pilot, and the pilot a defender in a Nebula of
+            // 100,000 (corp-a, 2026-12-27 00:33).
+            string[] ownHulls = [.. parkedFree, member.ShipType];
             // The budget limits what is bought, never what is flown: a member in the strongest warship its experience
             // allows keeps it however low the treasury runs (observed 2026-11-30 04:30: a 15M refill draw left 1.7M, a third
             // of it bought no warship, and the CEO ordered VORTEXCLIMB out of its Galaxy into a HoloShip).
-            if (BestWarship(member.Experience, specs, long.MaxValue, member.Commissioned, parkedFree) is { } earned &&
+            if (BestWarship(member.Experience, open, long.MaxValue, member.Commissioned, ownHulls) is { } earned &&
                 earned.CombatScore >= baseline * WarshipUpgradeFactor)
             {
                 if (member.ShipType.Contains(earned.Name, StringComparison.OrdinalIgnoreCase))
@@ -422,7 +441,7 @@ public static class CorpFleetPlanner
                     return earned;
                 }
             }
-            if (BestWarship(member.Experience, specs, warshipBudget, member.Commissioned, parkedFree) is not { } best)
+            if (BestWarship(member.Experience, open, warshipBudget, member.Commissioned, ownHulls) is not { } best)
             {
                 return null;
             }
@@ -558,7 +577,7 @@ public static class CorpFleetPlanner
             // A new trade hull is one the corp can pay for now: a third of the treasury, never less than a cheap hull's price
             // (observed 2026-11-30 07:59-10:17: an escape pod was ordered a 1,145,000 Intrepid against a 1.1M treasury that
             // could not spare it, and flew the pod for over two hours).
-            ShipSpec? hull = BestTradeHull(member.Experience, specs, member.Commissioned, Math.Max(TradeHullFloorBudget, corpFunds / 3), parkedFree);
+            ShipSpec? hull = BestTradeHull(member.Experience, membersMayFly, member.Commissioned, Math.Max(TradeHullFloorBudget, corpFunds / 3), parkedFree);
             ShipSpec? current = SpecFor(member.ShipType, specs);
             int currentHolds = current?.MaxHolds ?? 0;
             double currentScore = current is null ? 0 : TradeScore(current);

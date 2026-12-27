@@ -11,6 +11,16 @@ public sealed class CorpChatTests
     };
 
     [Fact]
+    public void AHuntIsNotAnnouncedOnceTheAlienIsBeaten()
+    {
+        string line = CorpChat.Line("villain", "10108|Romulen|Captain Lous|Romulen D'deridex Warbird|35816", name => name)!;
+
+        Assert.True(CorpChat.AnnouncesHuntOf(line, "Captain Lous"));
+        Assert.False(CorpChat.AnnouncesHuntOf(line, "Pirate Vavtak"));
+        Assert.False(CorpChat.AnnouncesHuntOf("Fought a Romulen D'deridex Warbird: 19,591 of its fighters down.", "Captain Lous"));
+    }
+
+    [Fact]
     public void CorpPostsBecomeChatInTheMembersVoice()
     {
         Assert.Equal("VORTEXCLIMB, your ship is the Nebula StarShip: 120,890 experience qualifies for the Nebula StarShip (100,000 fighters, 200 holds).",

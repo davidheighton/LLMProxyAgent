@@ -30,6 +30,7 @@ public sealed partial class AutonomousTestWorker
     private DateTimeOffset _silenceSeenAt = DateTimeOffset.MinValue;
     private DateTimeOffset? _messagesSilentUntil;
     private bool _wantsQuiet;
+    private bool _ownQuiet; // the silence that is on now is the member's own wish
     private DateTimeOffset _nextQuietAt = DateTimeOffset.MinValue;
     private DateTimeOffset _nextMessageSilenceAttemptAt = DateTimeOffset.MinValue;
 
@@ -44,17 +45,26 @@ public sealed partial class AutonomousTestWorker
                reports[^1].ObservedAt - reports[0].ObservedAt <= TimeSpan.FromSeconds(90);
     }
 
+    /// <summary>The server's lines still held, or the few of the situation report where the runner keeps none.</summary>
+    private IReadOnlyList<(DateTimeOffset At, string Text)> RecentGameLines(string agentId, GameSituationReport situation) =>
+        gameScriptRunner is IAutonomousCombatOperations combat && combat.ReadRecentServerLines(agentId) is { Count: > 0 } held
+            ? held
+            : situation.RecentServerText.Select(line => (line.ObservedAt, line.Text)).ToArray();
+
+    /// <summary>
+    /// Whether this member hears the corp's fighters out through a flood: a capture pilot between jobs. It waits for just those reports, and
+    /// has no dialog that the flood could upset; three reports a second did not stop corp-b's CEO at its colonist runs (2026-12-27 02:20).
+    /// </summary>
+    public static bool ListensForTheCorp(string? role, bool travelling, bool striking, bool chasing) =>
+        role is RoleCapturer && !travelling && !striking && !chasing;
+
     /// <summary>
     /// Reads this member's message settings from the game's own lines, every cycle and also while a script runs: scripts and
     /// failed dialogs change them too.
     /// </summary>
     private void ObserveCommsSettings(string agentId, GameSituationReport situation)
     {
-        IReadOnlyList<(DateTimeOffset At, string Text)> lines =
-            gameScriptRunner is IAutonomousCombatOperations combat && combat.ReadRecentServerLines(agentId) is { Count: > 0 } held
-                ? held
-                : situation.RecentServerText.Select(line => (line.ObservedAt, line.Text)).ToArray();
-        (DateTimeOffset At, string Text)[] fresh = lines.Where(line => line.At > _commsSettingsReadThrough).ToArray();
+        (DateTimeOffset At, string Text)[] fresh = RecentGameLines(agentId, situation).Where(line => line.At > _commsSettingsReadThrough).ToArray();
         if (fresh.Length == 0)
         {
             return;
@@ -85,8 +95,10 @@ public sealed partial class AutonomousTestWorker
         }
         // A line still waiting to be said goes out before the member turns its radio off.
         CommsSettings current = CommsAwareness.IsStale(_silenceSeenAt, DateTimeOffset.UtcNow) ? _commsSettings with { Silenced = null } : _commsSettings;
+        bool listens = ListensForTheCorp(_myRole, sessionState.Travel is not null, _strikeStage != "None",
+            _distressTarget is { } chased && DateTimeOffset.UtcNow < chased.Until);
         if (CommsAwareness.Decide(current, IsMessageFlood(situation.RecentServerText), _wantsQuiet && _fedPending is null,
-                _messagesSilentUntil, DateTimeOffset.UtcNow) is not { } change)
+                _messagesSilentUntil, DateTimeOffset.UtcNow, listens && !_ownQuiet) is not { } change)
         {
             return null;
         }
@@ -119,12 +131,14 @@ public sealed partial class AutonomousTestWorker
         {
             if (change.Silence)
             {
+                _ownQuiet = _wantsQuiet;
                 _messagesSilentUntil = DateTimeOffset.UtcNow.Add(_wantsQuiet ? MessageQuietHold : MessageSilenceHold);
             }
         }
         else
         {
             _messagesSilentUntil = null;
+            _ownQuiet = false;
         }
         if (now == change.Silence)
         {

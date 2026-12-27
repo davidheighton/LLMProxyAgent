@@ -96,7 +96,7 @@ public sealed partial class AutonomousTestWorker
         {
             return null;
         }
-        SectorAlienScan scan = combat.ReadSectorAliens(currentAgentId);
+        SectorAlienScan scan = WithoutBeaten(combat.ReadSectorAliens(currentAgentId), _beatenAliens);
         if (scan.Sector == sector && DateTimeOffset.UtcNow - scan.SeenAt <= TimeSpan.FromSeconds(90))
         {
             await NoteRivalSiteAsync(currentAgentId, scan, cancellationToken).ConfigureAwait(false);

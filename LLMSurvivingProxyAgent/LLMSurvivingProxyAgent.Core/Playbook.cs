@@ -410,6 +410,19 @@ public sealed record AgentLifeRecord(
 
     /// <summary>The agent that lived this life; <see cref="AgentId"/> is the memory lineage it belongs to.</summary>
     public string? PlayerAgentId { get; init; }
+
+    /// <summary>
+    /// A life of many decisions and no turns was played where turns are unlimited. "Every milestone at 0 turns" was sent with each review, and a
+    /// model asked for lessons praised "immediate success without time investment" (trial of 2026-12-26). Such a life has no turn counts.
+    /// </summary>
+    public AgentLifeRecord WithoutUncountedTurns() => TurnsUsed is not 0 || StepCount < 50
+        ? this
+        : this with
+        {
+            TurnsUsed = null,
+            Milestones = [.. Milestones.Select(milestone => milestone with { TurnsUsed = null })],
+            Summary = Summary.Replace(" and 0 turns", string.Empty, StringComparison.Ordinal).Replace(" at 0 turns", string.Empty, StringComparison.Ordinal)
+        };
 }
 
 public sealed record LifeMilestone(EpisodeMilestone Milestone, int? TurnsUsed, int StepIndex);

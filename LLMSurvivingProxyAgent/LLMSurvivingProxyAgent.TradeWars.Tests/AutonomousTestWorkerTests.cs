@@ -177,6 +177,17 @@ public sealed class AutonomousTestWorkerTests
     public void ACallHomeDropsOnlyAShipFetchWithNothingInTow(string yardStage, bool dropped) =>
         Assert.Equal(dropped, AutonomousTestWorker.CallHomeDropsYardFetch(yardStage));
 
+    [Theory]
+    [InlineData(null, false, false)]
+    [InlineData(1, false, true)] // Sol, after the call: corp-b 03, 2026-12-26
+    [InlineData(22872, false, false)] // already flying home
+    [InlineData(1, true, false)] // a leg of the flight home itself
+    public void ACallHomeDropsTheTripInHandOnce(int? destination, bool cleared, bool dropped)
+    {
+        DateTimeOffset called = DateTimeOffset.UtcNow;
+        Assert.Equal(dropped, AutonomousTestWorker.CallHomeDropsTrip(destination, 22872, cleared ? called : DateTimeOffset.MinValue, called));
+    }
+
     [Fact]
     public async Task ACallHomeIsFoundBehindMoreThanOnePageOfPosts()
     {
@@ -2368,6 +2379,61 @@ public sealed class AutonomousTestWorkerTests
     }
 
     [Fact]
+    public async Task AMoveHeldByAnInterdictorIsReportedAndLeavesNoMovePending()
+    {
+        var eventHub = new ProxyGameEventHub();
+        var actionProvider = new RecordingActionProvider(
+            new AutonomousTestActionDecision(AutonomousTestAction.None, "The model should not select the sweep route."));
+        var commandSender = new RecordingCommandSender { FailCommand = GameCommand.MoveToSector, FailMessage = InterdictorText.HeldMessage };
+        var statusStore = new AutonomousTestWorkerStatusStore();
+        var moveApprovalGate = new PendingMoveApprovalGate();
+        var fastStartProvider = new RecordingFedSpaceFastStartProvider(nextSweepSector: 2);
+        using var worker = CreateWorker(
+            eventHub,
+            new RecordingSituationProvider(CreateMovementEligibleSituation()),
+            actionProvider,
+            commandSender,
+            new RecordingMoveTargetProvider([2, 3]),
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
+            moveApprovalGate: moveApprovalGate,
+            fedSpaceFastStartProvider: fastStartProvider,
+            statusStore: statusStore);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            eventHub.TryPublish(new ProxySessionEvent(
+                "meridian",
+                new ProxyGameEvent(now, "Connected")));
+            eventHub.TryPublish(new ProxySessionEvent(
+                "meridian",
+                new ProxyGameEvent(now.AddMilliseconds(1), "ServerPrompt", PromptSurface: "Command")));
+
+            var approvalRequest = await moveApprovalGate.Requested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, approvalRequest.CurrentSector);
+            Assert.Equal(2, approvalRequest.TargetSector);
+            Assert.Equal(new HashSet<int> { 1 }, fastStartProvider.LastVisitedSectors);
+            Assert.Equal(0, actionProvider.CallCount);
+
+            moveApprovalGate.Resolve(approved: true);
+            await WaitForCommandCountAsync(commandSender, 1);
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            while (statusStore.GetStatus("meridian").Activity.Contains("Held in sector 1 by an interdictor", StringComparison.Ordinal) is false &&
+                   DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(10);
+            }
+            Assert.Contains("Held in sector 1 by an interdictor", statusStore.GetStatus("meridian").Activity);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task FedSpaceFastStartIsSkippedWhenTheFirstLocationPromptIsAPlanet()
     {
         var eventHub = new ProxyGameEventHub();
@@ -2738,7 +2804,10 @@ public sealed class AutonomousTestWorkerTests
         // The Soyuz beside Tan'lok's Vor'Cha (2026-11-30 00:14): not a hunt at 1.3x, more than half our fleet.
         Assert.True(AutonomousTestWorker.ShouldLeaveBeforeItFires(125_167, 93_320, huntable: false));
         Assert.False(AutonomousTestWorker.ShouldLeaveBeforeItFires(125_167, 93_320, huntable: true));
-        Assert.False(AutonomousTestWorker.ShouldLeaveBeforeItFires(125_167, 40_000, huntable: false));
+        // Corp-a's pilot, 2026-12-26 20:45: 51,393 fighters destroyed 127,322 of its 130,000 while it stood by.
+        Assert.True(AutonomousTestWorker.ShouldLeaveBeforeItFires(130_000, 51_393, huntable: false));
+        Assert.False(AutonomousTestWorker.ShouldLeaveBeforeItFires(130_000, 51_393, huntable: false, guarded: true));
+        Assert.False(AutonomousTestWorker.ShouldLeaveBeforeItFires(130_000, 20_000, huntable: false));
     }
 
     [Fact]
@@ -2877,6 +2946,95 @@ public sealed class AutonomousTestWorkerTests
         Assert.Null(AutonomousTestWorker.LearnedBankMaximum(null, 250_000, 500_000)); // it took the money
         Assert.Equal(900_000, AutonomousTestWorker.LearnedBankMaximum(900_000, 0, null)); // balance unread
     }
+
+    [Theory]
+    [InlineData(4225, 7963, true)] // colonists on their way to 4225, 2026-12-26 19:13
+    [InlineData(7963, 7963, false)]
+    [InlineData(null, 7963, false)]
+    public void AShipUnderWayElsewhereIsNotInADeadEnd(int? travellingTo, int target, bool elsewhere) =>
+        Assert.Equal(elsewhere, AutonomousTestWorker.OnAnotherTrip(travellingTo, target));
+
+    [Theory]
+    [InlineData(1_024, 2_337, 1_024)] // the shot corp-a's pilot did not take, 2026-12-26 20:46
+    [InlineData(4_096, 1_313, 813)]
+    [InlineData(4_096, 500, 0)]
+    public void AShipWithNoFightersLeftIsWornDownWithAllButAFew(int planned, int ours, int send) =>
+        Assert.Equal(send, AutonomousTestWorker.EmptyShipWave(planned, ours));
+
+    [Theory]
+    [InlineData(130_000, 2_678, true)] // corp-a's pilot, 2026-12-26 20:46
+    [InlineData(2_678, 2_678, false)] // the errand has looked at it since
+    [InlineData(12_719, 2_934, false)]
+    [InlineData(130_000, 100_000, false)] // can still hunt
+    public void ALostFightMakesTheTreasuryErrandDue(int atErrand, int now, bool due) =>
+        Assert.Equal(due, AutonomousTestWorker.ErrandWakesOnLoss(atErrand, now));
+
+    [Fact]
+    public void AProbeRefusedAtABusyPromptIsTriedAgainInSeconds()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        TimeSpan busy = AutonomousTestWorker.ProbeRetryDelay(new InvalidOperationException("An ether probe launch requires a verified Command prompt."));
+        Assert.True(busy <= TimeSpan.FromSeconds(10));
+        Assert.True(AutonomousTestWorker.ProbeRetriesSoon(12, now + busy, now));
+        Assert.False(AutonomousTestWorker.ProbeRetriesSoon(0, now + busy, now));
+        Assert.False(AutonomousTestWorker.ProbeRetriesSoon(12, now + AutonomousTestWorker.ProbeRetryDelay(new TimeoutException()), now));
+        Assert.False(AutonomousTestWorker.ProbeRetriesSoon(12, DateTimeOffset.MinValue, now));
+    }
+
+    [Fact]
+    public void StrikeFuelIsBoughtWhereThereIsSome()
+    {
+        // Corp-b's capture pilot, 2026-12-26 20:48: port 11456 (SBB) had 2 Fuel Ore left.
+        AutonomousNearbyPort drained = new(11456, 3, 2, 2);
+        AutonomousNearbyPort stocked = new(8173, 5, 6, 1300);
+        AutonomousNearbyPort unseen = new(4400, 4, 4);
+        AutonomousNearbyPort buyer = new(16026, 2, 1, 1790); // BSB: buys Fuel Ore
+        AutonomousNearbyPort[] all = [drained, stocked, unseen, buyer];
+        Assert.Equal(8173, AutonomousTestWorker.StrikeFuelSeller(all, 110, _ => false)?.Sector);
+        Assert.Equal(4400, AutonomousTestWorker.StrikeFuelSeller(all, 110, sector => sector == 8173)?.Sector);
+        Assert.Equal(11456, AutonomousTestWorker.StrikeFuelSeller([drained, buyer], 110, _ => false)?.Sector);
+        Assert.Null(AutonomousTestWorker.StrikeFuelSeller([new(10779, 0, 1), buyer], 110, _ => false));
+    }
+
+    [Theory]
+    [InlineData(15_943, 57_728, true)] // corp-a's defender, 2026-12-26 20:38
+    [InlineData(57_728, 57_700, false)]
+    [InlineData(130_000, 32_000, true)]
+    [InlineData(null, 500, true)]
+    [InlineData(57_728, null, false)]
+    public void TheCorpIsToldWhenTheFightersAboardChangeALot(int? reported, int? now, bool tell) =>
+        Assert.Equal(tell, AutonomousTestWorker.FightersChanged(reported, now));
+
+    [Fact]
+    public void AHandOffWaitingForItsRetryLetsWorldTradeRun()
+    {
+        var now = new DateTimeOffset(2026, 12, 26, 20, 25, 0, TimeSpan.Zero);
+        Assert.False(AutonomousTestWorker.HandOffStopsTrade("TakeFighters", now.AddMinutes(10), now));
+        Assert.True(AutonomousTestWorker.HandOffStopsTrade("TakeFighters", now.AddMinutes(-1), now));
+        Assert.False(AutonomousTestWorker.HandOffStopsTrade("Done", DateTimeOffset.MinValue, now));
+        Assert.False(AutonomousTestWorker.HandOffStopsTrade("None", DateTimeOffset.MinValue, now));
+    }
+
+    [Fact]
+    public void AClosedDestinationIsNotADeadEnd()
+    {
+        var now = new DateTimeOffset(2026, 12, 26, 19, 46, 0, TimeSpan.Zero);
+        // Port 7963, closed because a rival's fighter was recorded there: no step out of the sector.
+        Assert.False(AutonomousTestWorker.StoppedForWantOfARoute("next hop 7963 has recorded hostile fighters or mines"));
+        Assert.True(AutonomousTestWorker.ClosedForAnotherReason(now.AddMinutes(9), forWantOfARoute: false, now));
+        // Terra, closed for want of a route: the step stays open, and a plot opens Terra again.
+        Assert.True(AutonomousTestWorker.StoppedForWantOfARoute("no known route remains from sector 12960"));
+        Assert.False(AutonomousTestWorker.ClosedForAnotherReason(now.AddMinutes(9), forWantOfARoute: true, now));
+        Assert.False(AutonomousTestWorker.ClosedForAnotherReason(now.AddMinutes(-1), forWantOfARoute: false, now));
+        Assert.False(AutonomousTestWorker.ClosedForAnotherReason(null, forWantOfARoute: false, now));
+    }
+
+    [Theory]
+    [InlineData(true, 13_117, true)] // corp-a's defender at Sol, 2026-12-26 19:39:57
+    [InlineData(true, 200, false)]
+    [InlineData(false, 13_117, false)]
+    public void MoneyDrawnForAnOrderedHullBuysNoFighters(bool orderPending, int fighters, bool kept) =>
+        Assert.Equal(kept, AutonomousTestWorker.HullMoneyKept(orderPending, fighters));
 
     [Fact]
     public void ADeadEndsOnlyExitStaysOpenForItsWindow()
@@ -3121,6 +3279,43 @@ public sealed class AutonomousTestWorkerTests
         Assert.Null(AutonomousTestWorker.SoyuzRowNumberIn(scan, 1));
     }
 
+    [Theory]
+    [InlineData("Bajoran Basso Kag", true)]
+    [InlineData("Klingon Ru'los", true)]
+    [InlineData("Species 8472 Bioship", true)]
+    [InlineData("Vexalax", false)]
+    [InlineData("STELLARNAV", false)]
+    [InlineData("Borgia", false)]
+    [InlineData("", false)]
+    public void AFighterReportTellsAlienFromPlayer(string who, bool alien) => Assert.Equal(alien, AlienNames.IsAlien(who));
+
+    [Fact]
+    public void APlayerApproachingHomeIsNoQuarry()
+    {
+        // Corp-a, 2026-12-26 09:35: the CEO's own warning about a rival player was a hunt target for the capture pilot.
+        string[] players = ["Vexalax"];
+        Assert.True(AutonomousTestWorker.IsAboutPlayer("25248|Vexalax (Galaxy StarShip) approaching home, 6 hops", players));
+        Assert.False(AutonomousTestWorker.IsAboutPlayer("25248|Klingon Ru'los (Vor'Cha Attack Cruiser) approaching home, 6 hops", players));
+    }
+
+    [Fact]
+    public void AnUncommissionedPilotTakesAnotherParkedShipThatCanLand()
+    {
+        // Corp-b's home, 2026-12-26 09:57: the Enterprise answered "Access denied!" and nothing else was tried.
+        string[] scan =
+        [
+            "Ship  Sect Name                  Fighters Shields Hops Type",
+            "    5 22872 HS Intrepid 03  Corp        0      4T    0  Intrepid GunStar       ",
+            "   14 22872 HS Nova R1      Corp        0      6T    0  Nova StarShip          ",
+            "   15 22872 HS Spare 1      Corp       2T      2T    0  Enterprise StarShip    ",
+            "   16  4225 HS Nova 02      Corp        0       0    1  Nova StarShip          ",
+            "   18 22872 Halcyon Interdi Corp      92T      2T    0  Soyuz Destroyer        ",
+            "   19 22872 Pod             Corp        0       0    0  Escape Pod             ",
+        ];
+        Assert.Equal(["#14", "#5"], AutonomousTestWorker.LandersParkedIn([.. scan, .. scan], 22872, []));
+        Assert.Empty(AutonomousTestWorker.LandersParkedIn(scan, 1, []));
+    }
+
     [Fact]
     public void AParkedSoyuzIsBoardedNotBoughtAgain()
     {
@@ -3142,6 +3337,14 @@ public sealed class AutonomousTestWorkerTests
         ];
         Assert.Equal(22_543, AutonomousTestWorker.FightersNow(snapshot, text));
         Assert.Equal(44_349, AutonomousTestWorker.FightersNow(snapshot, [text[0]]));
+        // Waves fired at us count too, before and after a "remain" line (corp-a 03, 2026-12-26 20:45).
+        ObservedGameText wave = text[^1] with
+        {
+            Text = "Shipboard Computers Klingon Kro'dirak destroyed 3414 shield points and 1489 fighters.",
+            ObservedAt = text[^1].ObservedAt.AddSeconds(1)
+        };
+        Assert.Equal(22_543 - 1_489, AutonomousTestWorker.FightersNow(snapshot, [.. text, wave]));
+        Assert.Equal(44_349 - 1_489, AutonomousTestWorker.FightersNow(snapshot, [wave]));
         // 21:49:57: Sereb's 21,584 at the hull's 1.2 rate was not a fight for 22,543.
         Assert.False(AutonomousTestWorker.HuntOddsAcceptable(22_543, 21_584, (1.2, true)));
     }
@@ -3332,6 +3535,27 @@ public sealed class AutonomousTestWorkerTests
     }
 
     [Fact]
+    public void AStrikeBeaconThatIsShotIsPutBack()
+    {
+        var down = new DateTimeOffset(2026, 12, 27, 0, 23, 51, TimeSpan.Zero);
+        (DateTimeOffset, string) Line(int seconds, string text) => (down.AddSeconds(seconds), text);
+        Assert.True(AutonomousTestWorker.StrikeBeaconShot([Line(11, "Romulen Vannak destroyed 1 of your fighters in sector 10137")], 10137, down));
+        // Another sector, a longer number, or a shot from before the beacon stood.
+        Assert.False(AutonomousTestWorker.StrikeBeaconShot([Line(25, "Breen Ruxo Shiazap destroyed 1 of your fighters in sector 17231")], 10137, down));
+        Assert.False(AutonomousTestWorker.StrikeBeaconShot([Line(5, "Ferengi Monad destroyed 1 of your fighters in sector 10137")], 1013, down));
+        Assert.False(AutonomousTestWorker.StrikeBeaconShot([Line(-5, "Romulen Vannak destroyed 1 of your fighters in sector 10137")], 10137, down));
+    }
+
+    [Fact]
+    public void APortTheShipSetsOutForStaysOpen()
+    {
+        Assert.False(AutonomousTestWorker.NoWayThere(stepMade: false, travellingTo: 5132, target: 5132)); // walking there
+        Assert.False(AutonomousTestWorker.NoWayThere(stepMade: true, travellingTo: null, target: 5132)); // jumped, or plotting the course
+        Assert.True(AutonomousTestWorker.NoWayThere(stepMade: false, travellingTo: null, target: 5132));
+        Assert.True(AutonomousTestWorker.NoWayThere(stepMade: false, travellingTo: 25959, target: 5132));
+    }
+
+    [Fact]
     public void TheCaptureShipIsBoughtBeforeTheReserveIsRebuilt()
     {
         // 2026-12-02 17:11: 3.05M for a new Soyuz refused, the treasury at 18.0M under a 20M reserve.
@@ -3404,11 +3628,18 @@ public sealed class AutonomousTestWorkerTests
     [Fact]
     public void TheCaptureShotLeavesAQuarterOfTheFighters()
     {
-        // 2026-12-01 12:13: Sewick's Vulcan Defender, 2,408 fighters and no shields left, at the measured 1.904 odds.
-        Assert.Equal(3_439, AutonomousTestWorker.VeteranCaptureShot(2_408, 0, 1.904));
+        // The last few thousand get less than half as many, whatever the odds (Sewick's Vulcan Defender, 2026-12-01 12:13).
+        Assert.Equal(1_084, AutonomousTestWorker.VeteranCaptureShot(2_408, 0, 1.904));
+        Assert.Equal(1_274, AutonomousTestWorker.VeteranCaptureShot(2_408, 100, 1.904)); // and what its shields take
+        // Vannak, 2026-12-27 01:05: sized for 13,467 at 1.39 a kill, 1,881 left at the prompt; 1,966 left debris.
+        int sized = AutonomousTestWorker.VeteranCaptureShot(13_467, 0, 1.39);
+        Assert.Equal(847, CombatWaveSizing.ScaleToShownFighters(sized, 13_467, 1_881));
         // 2026-12-02 11:11: Rail'mos's Bird of Prey showed 8,483; 9,626 obliterated it. Three quarters at 1.08 leaves ~2,100.
         Assert.Equal(6_872, AutonomousTestWorker.VeteranCaptureShot(8_483, 0, 1.08));
         Assert.Equal(1, AutonomousTestWorker.VeteranCaptureShot(0, 0, 1.904));
+        Assert.Equal(1, AutonomousTestWorker.EmptyShipShot(null)); // nothing known yet: one fighter
+        Assert.Equal(4, AutonomousTestWorker.EmptyShipShot(1)); // it showed nothing
+        Assert.Equal(2_500, AutonomousTestWorker.EmptyShipShot(1_024)); // never past the old probe
     }
 
     [Fact]
@@ -3478,6 +3709,14 @@ public sealed class AutonomousTestWorkerTests
             new(now.AddSeconds(-90), "Shipboard Computers Klingon Tan'ton destroyed 50913 fighters.") // too old to count
         ];
         Assert.Equal(45_851, AutonomousTestWorker.UnseenAttackLosses(lines, now));
+        // Beaten since: that was the fight just won, and leaving would abandon the prize (Vannak, 2026-12-27 01:05).
+        Assert.Equal(0, AutonomousTestWorker.UnseenAttackLosses(lines, now,
+            new Dictionary<string, DateTimeOffset> { ["Commander Tan'ton"] = now.AddSeconds(-2) }));
+        // Beaten before these volleys, or another alien: it still counts.
+        Assert.Equal(45_851, AutonomousTestWorker.UnseenAttackLosses(lines, now, new Dictionary<string, DateTimeOffset>
+        {
+            ["Commander Tan'ton"] = now.AddSeconds(-20), ["Dread Pirate Vannak"] = now
+        }));
         Assert.True(AutonomousTestWorker.LeavesUnseenAttacker(45_851, 130_000));
         Assert.False(AutonomousTestWorker.LeavesUnseenAttacker(200, 130_000));
         Assert.True(AutonomousTestWorker.LeavesUnseenAttacker(300, 2_000)); // a tenth of a small fleet
@@ -3601,11 +3840,191 @@ public sealed class AutonomousTestWorkerTests
         Assert.Null(AutonomousTestWorker.FastFleeBack(500, 93_320, 4444, [23005], 13909)); // not an exit here
     }
 
+    [Theory]
+    [InlineData(1, 24_744L, true)] // corp-a's CEO, Terra
+    [InlineData(6423, 24_744L, true)] // StarDock
+    [InlineData(1, 900L, false)]
+    [InlineData(1, -5_000L, false)]
+    [InlineData(1, null, false)]
+    [InlineData(7201, 24_744L, false)]
+    public void TheFederationBeamsAGoodTraderStraightIn(int target, long? alignment, bool beams) =>
+        Assert.Equal(beams, AutonomousTestWorker.FederationBeams(target, starDock: 6423, alignment));
+
+    [Fact]
+    public void AJumpGoesToTheNearestFighterThatIsStillThere()
+    {
+        int[] walk = [25959, 4305, 500, 7201, 600, 1]; // from home to Terra
+        int Jump(bool atTarget, params int[] beams) => AutonomousTestWorker.JumpTarget(1, atTarget, walk, beams.Contains);
+
+        Assert.Equal(7201, Jump(false, 500, 7201));
+        Assert.Equal(500, Jump(false, 500)); // 7201's fighter was found gone
+        Assert.Equal(1, Jump(false, 4305)); // one hop is walked
+        Assert.Equal(1, Jump(true, 7201));
+    }
+
+    [Theory]
+    [InlineData(0, 60)] // not yet timed in this session
+    [InlineData(74, 60)] // corp-a: 2,000 ports
+    [InlineData(377, 126)] // corp-b: 8,500 ports
+    [InlineData(1200, 180)]
+    public void ALongPortListIsReadLessOften(int tookSeconds, int minutes) =>
+        Assert.Equal(minutes, AutonomousTestWorker.CimInterval(TimeSpan.FromSeconds(tookSeconds)).TotalMinutes, 0);
+
+    [Fact]
+    public void APlanetThatDoesNotExistIsNotAHomeFarm()
+    {
+        // Corp-b, 2026-12-26: the treasury stands on the Fuel Ore farm and no planet has the Organics role.
+        Assert.Equal(["Halcyon 03-1318-1"], AutonomousTestWorker.HomeCitadelNames("Halcyon 03-1318-1", "Halcyon 03-1318-1", null, false));
+        Assert.Equal(["Farm 2", "Farm 3", "Farm 5"], AutonomousTestWorker.HomeCitadelNames("Farm 2", null, null, false)); // no name known yet
+        Assert.Equal(["A", "B", "C"], AutonomousTestWorker.HomeCitadelNames("A", "B", "C", true));
+        // Its CEO's records still named the lost planet; the landing list at home did not show it.
+        Assert.Equal(["Halcyon 03-1318-1"], AutonomousTestWorker.HomeCitadelNames("Halcyon 03-1318-1", "Halcyon 03-1318-1", "Farm 5", true,
+            name => name == "Farm 5"));
+        Assert.Equal(["A", "C"], AutonomousTestWorker.HomeCitadelNames("A", "B", "C", true, name => name is "A" or "B")); // never the treasury
+        Assert.Equal(3, AutonomousTestWorker.DefenceShares(1)); // a planet's share of the defence does not triple with it
+    }
+
+    [Fact]
+    public async Task APortTradePromptThePurchaseAnsweredIsNoFailedRecovery()
+    {
+        var eventHub = new ProxyGameEventHub();
+        var connectedAt = DateTimeOffset.UtcNow;
+        var commandSender = new RecordingCommandSender { PortTradesAlreadyAnswered = true };
+        var logger = new RecordingLogger();
+        using var worker = CreateWorker(
+            eventHub,
+            new RecordingSituationProvider(new GameSituationReport(connectedAt, GamePresenceState.Connected, GameAuthenticationState.Authenticated, GameSynchronizationState.Healthy, "Command", connectedAt,
+                new GameSnapshot(369, 300, 20, null, connectedAt), [])),
+            new SequenceActionProvider(new AutonomousTestActionDecision(AutonomousTestAction.None, "Hold.")),
+            commandSender,
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
+            logger: logger);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(connectedAt, "Connected")));
+            eventHub.TryPublish(new ProxySessionEvent("meridian",
+                new ProxyGameEvent(connectedAt.AddMilliseconds(1), "ServerPrompt", PromptSurface: "PortTradeQuantity")));
+            await commandSender.PortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            eventHub.TryPublish(new ProxySessionEvent("meridian",
+                new ProxyGameEvent(connectedAt.AddSeconds(1), "ServerPrompt", PromptSurface: "Command")));
+            eventHub.TryPublish(new ProxySessionEvent("meridian",
+                new ProxyGameEvent(connectedAt.AddSeconds(2), "ServerPrompt", PromptSurface: "PortTradeQuantity")));
+            await commandSender.SecondPortTradeRecoveryRequested.Task.WaitAsync(TimeSpan.FromSeconds(30)); // the worker goes on
+
+            Assert.DoesNotContain(logger.Lines, line => line.Contains("Could not safely recover an untracked port trade"));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public void AStrikeFollowsATargetThatComesToUs()
+    {
+        // Corp-a, 2026-12-26 22:48:32: called in 3530, Ru'los flew into the staging sector 8388 as the go was given.
+        DateTimeOffset now = new(2026, 12, 26, 22, 48, 33, TimeSpan.Zero);
+        SectorAlien rulos = new("Klingon", "Dread", "Pirate Ru'los", 103_288, "Klingon Vor'Cha Attack Cruiser");
+        var here = new SectorAlienScan(8388, false, now.AddSeconds(-1), [rulos]);
+        bool Came(string stage, bool go, SectorAlienScan scan, int sector, int target = 3530) =>
+            AutonomousTestWorker.StrikeTargetCameHere("Pirate Ru'los", target, go, stage, scan, sector, now);
+
+        Assert.True(Came("Ready", true, here, 8388)); // the defender, still staged
+        Assert.True(Came("Go", true, here, 8388));
+        Assert.False(Came("Ready", false, here, 8388)); // no go yet: the flee reflex decides
+        Assert.False(Came("Go", true, here, 8388, target: 8388)); // already the target
+        Assert.False(Came("Go", true, here with { Sector = 3530 }, 8388)); // seen elsewhere
+        Assert.False(Came("Go", true, here with { SeenAt = now.AddMinutes(-2) }, 8388));
+        Assert.False(Came("Go", true, here with { Aliens = [rulos with { Name = "Gul'Poklok" }] }, 8388));
+
+        Assert.Equal(GameCommand.DisplayCurrentSector, AutonomousTestWorker.StrikeStepOut(8388, 8388).Command); // no move to where we are
+        Assert.Equal(new GameCommandRequest(GameCommand.MoveToSector, 3530), AutonomousTestWorker.StrikeStepOut(8388, 3530));
+    }
+
+    [Fact]
+    public void AFailedFuelSearchHoldsOnlyWhereItWasMade()
+    {
+        DateTimeOffset now = new(2026, 12, 26, 21, 54, 0, TimeSpan.Zero);
+        Assert.True(AutonomousTestWorker.FuelSearchBlocked(now.AddMinutes(9), 21742, 21742, now));
+        Assert.False(AutonomousTestWorker.FuelSearchBlocked(now.AddMinutes(9), 21742, 25959, now)); // home again
+        Assert.False(AutonomousTestWorker.FuelSearchBlocked(now.AddMinutes(-1), 21742, 21742, now));
+    }
+
+    [Fact]
+    public void APatrolGoesAfterRecentSightingsAndEmptiedShips()
+    {
+        const string emptied = "5654|Klingon Dread Pirate Kro'dirak (Klingon Vor'Cha Attack Cruiser, 0 fighters)";
+        Assert.True(AutonomousTestWorker.EmptiedSighting(emptied));
+        Assert.False(AutonomousTestWorker.EmptiedSighting("5654|Klingon Kro'dirak (Vor'Cha Attack Cruiser) - grid report"));
+        Assert.False(AutonomousTestWorker.EmptiedSighting("5654|Klingon Kro'dirak (Vor'Cha Attack Cruiser, 50,000 fighters)"));
+        Assert.True(AutonomousTestWorker.WorthPatrolling(TimeSpan.FromMinutes(70), emptied: true));
+        Assert.False(AutonomousTestWorker.WorthPatrolling(TimeSpan.FromMinutes(70), emptied: false));
+        Assert.True(AutonomousTestWorker.WorthPatrolling(TimeSpan.FromMinutes(12), emptied: false));
+        // The count from before the fight does not come back.
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        Assert.Equal(0, AutonomousTestWorker.KnownStrength(0, emptied,
+            [(51_393, now.AddMinutes(-20), "5654|Klingon Kro'dirak (Vor'Cha Attack Cruiser, 51,393 fighters)")], now));
+    }
+
+    [Fact]
+    public void TheStrategistSeesNoEventFromTheDayBefore() =>
+        Assert.Equal(["2026-12-26 12:21 01 yard: Jade Claw"], AutonomousTestWorker.EventsOfTheLastHours(
+            ["2026-12-25 20:47 03 treasury: Left 0 fighters", "2026-12-26 12:21 01 yard: Jade Claw"],
+            new DateTimeOffset(2026, 12, 26, 15, 13, 0, TimeSpan.Zero)));
+
+    [Theory]
+    [InlineData(true, 0, 1_295_975, true)]   // corp-b's pilot, 2026-12-26
+    [InlineData(true, 0, 399_999, false)]    // cannot pay
+    [InlineData(true, 4_428, 1_295_975, false)]
+    [InlineData(false, 0, 1_295_975, false)]
+    public void ACaptureShipWithoutShieldsReArmsEvenWithFullFighters(bool captureShip, int shields, long credits, bool expected) =>
+        Assert.Equal(expected, AutonomousTestWorker.CaptureShipNeedsShields(captureShip, shields, credits));
+
+    [Fact]
+    public void ANewHullIsReportedAtOnceButItsCountersAreNot()
+    {
+        const string pod = "Markham Space Tech *** Escape Pod *** Ported=0 Kills=0";
+        Assert.False(AutonomousTestWorker.SameHull(null, pod));
+        Assert.False(AutonomousTestWorker.SameHull(pod, "High Velocity Ltd Enterprise StarShip Ported=0 Kills=0"));
+        Assert.True(AutonomousTestWorker.SameHull("High Velocity Ltd Enterprise StarShip Ported=0 Kills=0", "High Velocity Ltd Enterprise StarShip Ported=10 Kills=1"));
+    }
+
+    [Theory]
+    [InlineData(true, null, true, 10, true)]
+    [InlineData(true, null, true, 200, false)]  // nobody hands out roles: review as before
+    [InlineData(true, null, false, 10, false)]  // the early game is what the reviews are for
+    [InlineData(true, "defender", true, 10, false)]
+    [InlineData(false, null, true, 10, false)]
+    public void ACorpMemberWaitsForItsRoleBeforeAReview(bool corpMember, string? role, bool holo, int waitedSeconds, bool waits) =>
+        Assert.Equal(waits, AutonomousTestWorker.AwaitsCorpRole(corpMember, role, holo, TimeSpan.FromSeconds(waitedSeconds)));
+
+    [Fact]
+    public void AGridReportTakesTheStrengthTheCorpSawElsewhere()
+    {
+        var now = new DateTimeOffset(2026, 12, 26, 15, 18, 0, TimeSpan.Zero);
+        (int, DateTimeOffset, string)[] seen =
+        [
+            (103_345, now.AddMinutes(-10), "10779|Romulen Notorious Pirate Vannak (Romulen D'deridex Warbird, 103,345 fighters)"),
+            (120_000, now.AddMinutes(-90), "77|Romulen Notorious Pirate Vannak (Romulen D'deridex Warbird, 120,000 fighters)"),
+            (112_486, now.AddHours(-4), "3879|Klingon Dread Pirate Ru'los (Klingon Vor'Cha Attack Cruiser, 112,486 fighters)")
+        ];
+        Assert.Equal(103_345, AutonomousTestWorker.KnownStrength(0, "12799|Romulen Vannak (D'deridex Warbird) - grid report", seen, now));
+        Assert.Equal(0, AutonomousTestWorker.KnownStrength(0, "20567|Klingon Ru'los (Vor'Cha) - grid report", seen, now)); // too old to tell
+        Assert.Equal(0, AutonomousTestWorker.KnownStrength(0, "1978|Klingon Koz'ket (B'rel Bird of Prey) - grid report", seen, now));
+        Assert.Equal(500, AutonomousTestWorker.KnownStrength(500, "5|Romulen Vannak (Scout)", seen, now));
+        // What the pilot flew at with 108,000 fighters is no longer worth the trip.
+        Assert.False(AutonomousTestWorker.HuntsSighting(103_345, 106_884, "capturer", 1.2));
+    }
+
     [Fact]
     public void TheStrikeDefenderKeepsItsTransWarpFuel()
     {
         Assert.True(AutonomousTestWorker.StrikeFuelHeldBack(true, 60));
         Assert.True(AutonomousTestWorker.StrikeFuelHeldBack(true, null));
+        Assert.False(AutonomousTestWorker.StrikeFuelHeldBack(true, 60, calledHome: true)); // no strike to keep it for
         // A jump refused for fuel doubles the next top-up (observed 2026-12-02 07:51: two strikes lost to NotEnoughFuel).
         Assert.Equal(AutonomousTestWorker.StrikeFuelReserve, AutonomousTestWorker.StrikeFuelTarget(false));
         Assert.Equal(AutonomousTestWorker.StrikeFuelReserve * 2, AutonomousTestWorker.StrikeFuelTarget(true));
@@ -3638,6 +4057,14 @@ public sealed class AutonomousTestWorkerTests
             AutonomousTestWorker.ErrandWakeOnTreasury(nextErrand, deposit, false, 52_510, 31_473_468, 20_000_000));
         Assert.False(AutonomousTestWorker.StrikeFuelHeldBack(true, AutonomousTestWorker.StrikeFuelReserve * 2));
         Assert.False(AutonomousTestWorker.StrikeFuelHeldBack(false, 10)); // anyone else jumps as before
+
+        // The colonist run spends it where the farm gives it back (observed 2026-12-26 14:21: 22 sectors walked with 177 aboard).
+        Assert.True(AutonomousTestWorker.FerryMayJump(true, 177, false));
+        Assert.True(AutonomousTestWorker.FerryMayJump(true, 12, true)); // just loaded: the snapshot lags
+        Assert.True(AutonomousTestWorker.FerryMayJump(true, 111, false)); // the way back from Terra
+        Assert.False(AutonomousTestWorker.FerryMayJump(true, 40, false));
+        Assert.False(AutonomousTestWorker.FerryMayJump(true, null, false));
+        Assert.False(AutonomousTestWorker.FerryMayJump(false, 177, false)); // home or a farm without fuel: kept for a strike
     }
 
     [Fact]
@@ -7865,6 +8292,71 @@ public sealed class AutonomousTestWorkerTests
         }
     }
 
+    [Theory]
+    [InlineData(191_000_000L, true)]  // corp-a, 2026-12-26 17:23
+    [InlineData(8_500_000L, false)]   // the reserve is not for planets
+    [InlineData(null, false)]         // a new corp has no treasury: its mates pay
+    public void TheCeoAsksItsMatesForPlanetMoneyOnlyWhenTheTreasuryCannotPay(long? treasury, bool pays) =>
+        Assert.Equal(pays, AutonomousTestWorker.TreasuryPaysPlanetWork(treasury, 8_000_000));
+
+    [Theory]
+    [InlineData(true, 3)]  // boxed in: the planned way past the avoid list is flown to its end
+    [InlineData(false, 0)] // an ordinary trip never enters an avoided sector
+    public async Task ATripPlannedPastTheAvoidListGoesOnAfterItsFirstHop(bool boxedIn, int expectedMoves)
+    {
+        // Both CEOs, 2026-12-26 16:55: one hop out, "no known route remains from sector 7", the farm closed for ten minutes.
+        var eventHub = new ProxyGameEventHub();
+        var commandSender = new RecordingCommandSender();
+        var logger = new RecordingLogger();
+        var warps = new Dictionary<int, IReadOnlyList<int>>
+        {
+            [10] = [11],
+            [11] = [10, 12],
+            [12] = [11, 13],
+            [13] = [12]
+        };
+        using var worker = CreateWorker(
+            eventHub,
+            new MoveTrackingSituationProvider(10, commandSender),
+            new SequenceActionProvider(new AutonomousTestActionDecision(AutonomousTestAction.None, "Hold.")),
+            commandSender,
+            new SectorMoveTargetProvider(warps),
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
+            actionObjectiveProvider: new RecordingActionObjectiveProvider(
+                new AutonomousActionObjective("Upgrade the ship.", "The refurb budget is verified.")),
+            moveApprovalGate: new ImmediateMoveApprovalGate(),
+            gameWorldProvider: new GraphGameWorldProvider(warps, starDockSector: 13),
+            logger: logger);
+        const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var avoided = (System.Collections.Concurrent.ConcurrentDictionary<int, byte>)
+            typeof(AutonomousTestWorker).GetField("_serverAvoidedSectors", hidden)!.GetValue(worker)!;
+        avoided[12] = 0;
+        if (boxedIn)
+        {
+            typeof(AutonomousTestWorker).GetField("_relaxRoutesUntil", hidden)!.SetValue(worker, DateTimeOffset.UtcNow.AddMinutes(10));
+        }
+        int Moves() => commandSender.Commands.Count(command => command.Command == GameCommand.MoveToSector);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            for (int prompt = 0; prompt < 20 && Moves() < 3; prompt++)
+            {
+                eventHub.TryPublish(new ProxySessionEvent(
+                    "meridian", new ProxyGameEvent(DateTimeOffset.UtcNow, "ServerPrompt", PromptSurface: "Command")));
+                await Task.Delay(100);
+            }
+
+            Assert.Equal(expectedMoves, Moves());
+            Assert.DoesNotContain(logger.Lines, line => line.Contains("no known route remains"));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
     [Fact]
     public void OnlyAnEncounterTheShipIsNotThroughStopsItsTrip()
     {
@@ -8212,7 +8704,9 @@ public sealed class AutonomousTestWorkerTests
     {
         public ConcurrentQueue<GameCommandRequest> Commands { get; } = new();
         public GameCommand? FailCommand { get; init; }
+        public string FailMessage { get; init; } = "Simulated port-command interruption.";
         public bool EncountersAlreadyAnswered { get; init; }
+        public bool PortTradesAlreadyAnswered { get; init; }
         public ConcurrentQueue<DateTimeOffset> UntrackedPortTradePrompts { get; } = new();
         public ConcurrentQueue<TradeProduct?> UntrackedFollowUpBuyProducts { get; } = new();
         public ConcurrentQueue<long?> UntrackedAvailableCredits { get; } = new();
@@ -8252,7 +8746,7 @@ public sealed class AutonomousTestWorkerTests
             }
             if (request.Command == FailCommand)
             {
-                throw new InvalidOperationException("Simulated port-command interruption.");
+                throw new InvalidOperationException(FailMessage);
             }
 
             return Task.CompletedTask;
@@ -8282,7 +8776,9 @@ public sealed class AutonomousTestWorkerTests
                 SecondPortTradeRecoveryRequested.TrySetResult();
             }
 
-            return Task.CompletedTask;
+            return PortTradesAlreadyAnswered
+                ? Task.FromException(new PortTradeAnsweredException("Simulated later prompt."))
+                : Task.CompletedTask;
         }
     }
 
@@ -8835,5 +9331,22 @@ public sealed class AutonomousTestWorkerTests
         }
 
         public bool Resolve(string approvalId, bool approved) => false;
+    }
+
+    [Fact]
+    public void ACapturedAlienIsNoLongerAThreatOnTheDisplayFromBeforeTheFight()
+    {
+        // Corp-a's capture pilot, 2026-12-26 13:41: it took the Negh'Var, then fled "37,767 fighters" and left the prize behind.
+        DateTimeOffset shown = new(2026, 12, 26, 13, 40, 58, TimeSpan.Zero);
+        SectorAlien taken = new("Klingon", "Dread Pirate", "Tan'ket", 37_767, "Klingon Negh'Var FlagShip");
+        SectorAlien other = new("Klingon", "Menace", "Kor'loth", 50_000, "Klingon Negh'Var FlagShip");
+        var scan = new SectorAlienScan(7882, false, shown, [taken, other]);
+        var beaten = new Dictionary<string, DateTimeOffset> { ["Dread Pirate Tan'ket"] = shown.AddSeconds(4) };
+
+        Assert.Equal([other], AutonomousTestWorker.WithoutBeaten(scan, beaten).Aliens);
+        // A display from after the fight is believed: aliens can return under the same name.
+        Assert.Equal(2, AutonomousTestWorker.WithoutBeaten(scan with { SeenAt = shown.AddMinutes(5) }, beaten).Aliens.Count);
+        Assert.Equal("Not fleeing: Tan'ket is gone on a fresh scan", AutonomousTestWorker.NotFleeingText("Tan'ket", []));
+        Assert.Contains("15,590", AutonomousTestWorker.NotFleeingText("Tan'ket", [taken with { Fighters = 15_590 }]));
     }
 }
