@@ -16,6 +16,9 @@ The code for these is new and has had little or no play:
 - A second hull of the same kind gets its own name ("MC NovaB 01").
 - The notice after a server rollback, and radio messages waiting for a dialog under way.
 - An alien of unknown hull with more than about 15,000 fighters is no longer hunted alone.
+- The first hour. On 2026-12-19 all six ships armed and bought a scanner down to about 100 credits, and earned nothing for some two
+  hours. A new ship now arms with what is left above 55,000 credits, buys the Holo scanner and starts World Trade; a poorer one takes
+  the Density scanner. Watch for "TWX World Trade mode started" within minutes of the first StarDock visit.
 
 ## Costing time
 
@@ -28,6 +31,7 @@ The code for these is new and has had little or no play:
 | Farmers with a full site | A farmer whose site is full at its production peak has no rule that moves it on. Left alone on purpose: moving farmers on is what had corp-a's CEO burn through 23 sites. Watch one full site in play first. | 2026-12-26 |
 | The strategist's lessons teach little | Lessons with a sector number or a ship's load are no longer kept, which was most of them. It also blames refused jumps on fuel when the signal says NoLocatorBeam. | 2026-12-26 |
 | Review prompts carry facts that no longer apply | Snapshots of an old ship, 41,000 characters on average. ("0 turns" for every milestone is gone.) | 2026-12-26 |
+| The pilot prompt describes the Dock Shopper to corp ships | About a dozen sentences on Fuel Ore holds and the scanner script. A corp ship buys its scanner directly, so they only cost prompt space, but the script is still in the action list; take both out together. | 2026-12-27 |
 
 ## Learning from game to game
 

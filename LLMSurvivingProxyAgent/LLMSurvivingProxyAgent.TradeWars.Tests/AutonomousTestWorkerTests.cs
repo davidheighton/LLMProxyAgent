@@ -2691,6 +2691,49 @@ public sealed class AutonomousTestWorkerTests
         Assert.False(AutonomousTestWorker.IsDensityOnlyHull("Colonial HoloShip"));
     }
 
+    [Theory]
+    [InlineData(102_773)] // the six first-day balances of the third Game X
+    [InlineData(106_691)]
+    [InlineData(124_037)]
+    public void ANewShipArmsAndStillPaysForItsHoloScanner(long credits)
+    {
+        long budget = AutonomousTestWorker.OpeningOutfitBudget(credits, credits - 25_000, needsHoloScanner: true);
+        Assert.True(budget / 2 / 190 >= 100, "half the budget must reach the 100 shields that count as armed");
+        long left = credits - budget;
+        Assert.Equal('R', AutonomousTestWorker.StarDockScannerToBuy(left, armed: true, densityOnlyHull: false, holo: false, density: false));
+        Assert.True(left - 25_000 >= AutonomousTradePolicy.MinimumWorldTradeStartCredits);
+    }
+
+    [Fact]
+    public void ACorpShipEarnsWithWorldTradeOnADensityScannerAndByHandWhenBroke()
+    {
+        Assert.True(AutonomousTestWorker.EarnsWithWorldTrade(holoScanner: false, densityScanner: true, corpMember: true));
+        Assert.True(AutonomousTestWorker.EarnsWithWorldTrade(holoScanner: true, densityScanner: null, corpMember: false));
+        Assert.False(AutonomousTestWorker.EarnsWithWorldTrade(holoScanner: false, densityScanner: true, corpMember: false));
+        Assert.False(AutonomousTestWorker.EarnsWithWorldTrade(holoScanner: null, densityScanner: false, corpMember: true));
+
+        Assert.True(AutonomousTestWorker.MustTradeByHand(94, idleForDuties: false));
+        Assert.False(AutonomousTestWorker.MustTradeByHand(1_500, idleForDuties: false));
+        Assert.False(AutonomousTestWorker.MustTradeByHand(null, idleForDuties: false));
+        Assert.False(AutonomousTestWorker.MustTradeByHand(94, idleForDuties: true));
+    }
+
+    [Fact]
+    public void AShipTooPoorForTheHoloScannerTakesTheDensityScanner()
+    {
+        Assert.Equal(35_000, AutonomousTestWorker.OpeningOutfitBudget(60_000, 35_000, needsHoloScanner: true));
+        Assert.Equal('D', AutonomousTestWorker.StarDockScannerToBuy(25_000, armed: true, densityOnlyHull: false, holo: false, density: false));
+        Assert.Equal('D', AutonomousTestWorker.StarDockScannerToBuy(20_000, armed: false, densityOnlyHull: false, holo: false, density: null));
+        // It arms first while it can, keeps cash to trade with, and never buys a second Density scanner.
+        Assert.Null(AutonomousTestWorker.StarDockScannerToBuy(90_000, armed: false, densityOnlyHull: false, holo: false, density: false));
+        Assert.Null(AutonomousTestWorker.StarDockScannerToBuy(3_000, armed: true, densityOnlyHull: false, holo: false, density: false));
+        Assert.Null(AutonomousTestWorker.StarDockScannerToBuy(25_000, armed: true, densityOnlyHull: false, holo: false, density: true));
+        // Richer later, it adds the Holo scanner; a ship that has one buys nothing.
+        Assert.Equal('R', AutonomousTestWorker.StarDockScannerToBuy(80_000, armed: true, densityOnlyHull: false, holo: false, density: true));
+        Assert.Null(AutonomousTestWorker.StarDockScannerToBuy(80_000, armed: true, densityOnlyHull: false, holo: true, density: false));
+        Assert.Equal(150_000, AutonomousTestWorker.OpeningOutfitBudget(300_000, 150_000, needsHoloScanner: false));
+    }
+
     [Fact]
     public void HandsAnEscortTheProfitsAboveTheWorkingCash()
     {

@@ -13395,6 +13395,37 @@ public sealed partial class AutonomousTestWorker(
     private const long OutfitMinimumCredits = 40_000;
     private const long OutfitCreditReserve = 25_000;
     private const long OutfitMaximumSpend = 150_000;
+    /// <summary>What a first arming leaves a corp ship without a scanner: the Holo scanner (about 25,000) and cash to trade with.</summary>
+    public const long HoloScannerMinimumCredits = 55_000;
+
+    /// <summary>
+    /// The arming budget of a ship that still needs its scanner. World Trade does not start without one: a new ship that armed down to
+    /// the usual 25,000 reserve could not pay for the Holo scanner and would have had nothing to do at StarDock (found 2026-12-27 from
+    /// the third Game X's first day). A ship too poor for both arms as usual and takes the Density scanner.
+    /// </summary>
+    public static long OpeningOutfitBudget(long credits, long usualBudget, bool needsHoloScanner) =>
+        needsHoloScanner && credits - HoloScannerMinimumCredits >= OutfitMinimumCredits
+            ? Math.Min(usualBudget, credits - HoloScannerMinimumCredits)
+            : usualBudget;
+
+    /// <summary>
+    /// The scanner a corp ship at StarDock buys now: 'R' the Holo scanner, 'D' the Density scanner, null none. A ship arms before it buys
+    /// one, unless it is too poor to arm at all; one that cannot pay for the Holo scanner takes the Density scanner, enough for World Trade.
+    /// </summary>
+    public static char? StarDockScannerToBuy(long credits, bool armed, bool densityOnlyHull, bool? holo, bool? density)
+    {
+        if (holo is true || !armed && credits >= OutfitMinimumCredits)
+        {
+            return null;
+        }
+        if (armed && !densityOnlyHull && credits >= HoloScannerMinimumCredits)
+        {
+            return 'R';
+        }
+        return density is not true && credits >= AutonomousTradePolicy.DensityScannerPurchaseCost + AutonomousTradePolicy.MinimumWorldTradeStartCredits
+            ? 'D'
+            : null;
+    }
     private DateTimeOffset _outfitBlockedUntil;
     private DateTimeOffset _outfitFullUntil;
     private DateTimeOffset _holoBlockedUntil;
@@ -19680,16 +19711,22 @@ public sealed partial class AutonomousTestWorker(
         bool densityOnlyHull = IsDensityOnlyHull(snapshot.Ship?.ShipType);
         if (!string.IsNullOrWhiteSpace(teamId) &&
             sector == dock &&
-            snapshot.HoloScannerInstalled is not true &&
-            !(densityOnlyHull && snapshot.DensityScannerInstalled is true) &&
             !GameplayRewardCalculator.IsEscapePod(snapshot) &&
-            credits >= (densityOnlyHull ? 10_000 : 60_000) &&
+            DateTimeOffset.UtcNow >= _holoBlockedUntil &&
             // Arm first: the scanner's price left the re-arm that followed (budgeted from the old balance) spending the rest,
             // and 03 sat at StarDock with 94 credits and nothing to trade with (2026-12-19).
-            !(snapshot.Ship?.Fighters is < OutfitMinimumFighters || snapshot.Shields is < OutfitMinimumShields) &&
-            DateTimeOffset.UtcNow >= _holoBlockedUntil)
+            StarDockScannerToBuy(credits,
+                armed: !(snapshot.Ship?.Fighters is < OutfitMinimumFighters || snapshot.Shields is < OutfitMinimumShields),
+                densityOnlyHull, snapshot.HoloScannerInstalled, snapshot.DensityScannerInstalled) is { } scannerToBuy)
         {
             _holoBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
+            if (scannerToBuy == 'D' && !densityOnlyHull)
+            {
+                IReadOnlyList<string> cheaper = await shipyard.BuyEmporiumEquipmentAsync(currentAgentId, 'D', cancellationToken).ConfigureAwait(false);
+                return RecordPlanetStep(currentAgentId, situation, "Density scanner bought", "BuyDensityScanner",
+                    $"{credits:N0} credits are too few for the Holo scanner; bought the Density scanner so World Trade can start: " +
+                    string.Join(" | ", cheaper.TakeLast(3)));
+            }
             IReadOnlyList<string> holo = densityOnlyHull
                 ? []
                 : await shipyard.BuyEmporiumEquipmentAsync(currentAgentId, 'R', cancellationToken).ConfigureAwait(false);
@@ -19895,6 +19932,9 @@ public sealed partial class AutonomousTestWorker(
                     // only 40% spent per StarDock visit (780k aboard, 400k budget).
                     ? credits - OutfitRichReserve
                     : Math.Min(credits - OutfitRichReserve, Math.Max(OutfitRichMaximumSpend, credits / 3));
+            outfitBudget = OpeningOutfitBudget(credits, outfitBudget,
+                needsHoloScanner: bare && !string.IsNullOrWhiteSpace(teamId) && snapshot.HoloScannerInstalled is not true &&
+                                  !IsDensityOnlyHull(snapshot.Ship?.ShipType));
             // The designated capture pilot without its Soyuz keeps the hull's price back (observed 2026-11-26: a re-arm
             // spent 9.69M of 9.84M and the Soyuz purchase right after failed with 102k aboard).
             if (soyuzMoneyHeld)
@@ -22925,10 +22965,21 @@ public sealed partial class AutonomousTestWorker(
                     cancellationToken).ConfigureAwait(false)
                 : null;
         if (gameActionsEnabled &&
-            situation.Snapshot is { HoloScannerInstalled: true } postScannerSnapshot)
+            situation.Snapshot is { } postScannerSnapshot &&
+            EarnsWithWorldTrade(postScannerSnapshot.HoloScannerInstalled, postScannerSnapshot.DensityScannerInstalled,
+                corpMember: !string.IsNullOrWhiteSpace(teamId)))
         {
             long credits = postScannerSnapshot.SynchronizedCredits ?? 0;
-            if (IsNearlyMaxedForRefurb(postScannerSnapshot) || PilotIdleForDuties(_myRole, MyDuties))
+            if (MustTradeByHand(postScannerSnapshot.SynchronizedCredits, PilotIdleForDuties(_myRole, MyDuties)))
+            {
+                // World Trade will not start under 1,500 credits, so a ship spent down to its last coins has to trade by hand: it
+                // keeps its adjacent sectors and walks to a port (all six members sat at StarDock with 85-152 credits, 2026-12-19).
+                activeObjective = new AutonomousActionObjective(
+                    $"Rebuild trading capital by hand: only {credits:N0} credits are left, too few for World Trade.",
+                    "Walk to the nearest port, buy the cargo it sells cheapest, sell it at the next port that buys it, and repeat with tradeAtCurrentPort " +
+                    "until the ship holds 1,500 credits; then World Trade starts at StarDock.");
+            }
+            else if (IsNearlyMaxedForRefurb(postScannerSnapshot) || PilotIdleForDuties(_myRole, MyDuties))
             {
                 // The ship is fully outfitted, or the role does not trade (the CEO): the new-player objectives (earn the refurb budget, upgrade
                 // holds, fighters and shields at StarDock) no longer apply. 01, a maxed D'deridex with 140,000 fighters, kept being told to
@@ -22941,23 +22992,11 @@ public sealed partial class AutonomousTestWorker(
                 {
                     // Without the script a trading ship at StarDock had no sector to move to and nothing to run: all six members held
                     // for hours after buying the holo scanner (2026-12-19).
-                    PlannedScripts = PilotIdleForDuties(_myRole, MyDuties) || credits < AutonomousTradePolicy.MinimumWorldTradeStartCredits
+                    PlannedScripts = PilotIdleForDuties(_myRole, MyDuties)
                         ? []
                         : [new AutonomousScriptPlan(AutonomousScriptId.WorldTrade, "Earn credits with the approved World Trade script.")]
                 };
-                // World Trade will not start under 1,500 credits, so a ship spent down to its last coins has to trade by hand: it
-                // keeps its adjacent sectors and walks to a port (all six members sat at StarDock with 85-152 credits, 2026-12-19).
-                if (credits >= AutonomousTradePolicy.MinimumWorldTradeStartCredits || PilotIdleForDuties(_myRole, MyDuties))
-                {
-                    availableAdjacentSectors = Array.Empty<int>();
-                }
-                else
-                {
-                    activeObjective = new AutonomousActionObjective(
-                        $"Rebuild trading capital by hand: only {credits:N0} credits are left, too few for World Trade.",
-                        "Walk to the nearest port, buy the cargo it sells cheapest, sell it at the next port that buys it, and repeat with tradeAtCurrentPort " +
-                        "until the ship holds 1,500 credits; then World Trade starts at StarDock.");
-                }
+                availableAdjacentSectors = Array.Empty<int>();
             }
             else if (credits < AutonomousTradePolicy.MinimumWorldTradeUpgradeCredits)
             {
@@ -26553,6 +26592,17 @@ public sealed partial class AutonomousTestWorker(
     /// </summary>
     internal static bool RoutinesSetTheGoal(string? role, IReadOnlySet<CorpDuty> duties, bool gameActions, bool? holoScanner) =>
         gameActions && holoScanner == true && PilotIdleForDuties(role, duties);
+
+    /// <summary>
+    /// Whether World Trade is how this ship earns. A Density scanner is enough for the script, and the pilot's prompt says so, but a corp
+    /// ship with only that one was sent to earn 1,000,000 credits by hand first (prompt audit, 2026-12-27).
+    /// </summary>
+    internal static bool EarnsWithWorldTrade(bool? holoScanner, bool? densityScanner, bool corpMember) =>
+        holoScanner is true || corpMember && densityScanner is true;
+
+    /// <summary>Whether a trading ship is too poor for World Trade to start, whatever its outfit. Unknown credits are not "poor".</summary>
+    internal static bool MustTradeByHand(long? credits, bool idleForDuties) =>
+        !idleForDuties && credits is < AutonomousTradePolicy.MinimumWorldTradeStartCredits;
 
     private DateTimeOffset? _roleAwaitedSince;
     private static readonly TimeSpan RoleWait = TimeSpan.FromMinutes(3);
