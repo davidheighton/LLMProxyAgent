@@ -1,0 +1,17 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+
+scrape_configs:
+  # Every LLM request the agents make, whichever backend answers it, plus GPU and Ollama state.
+  - job_name: agent-requests
+    static_configs:
+      - targets: ["127.0.0.1:9471"]
+
+  # The llama.cpp brains from start-brains.ps1. These are down while the corps use Ollama.
+  - job_name: llama-server
+    static_configs:
+      - targets: ["127.0.0.1:8081"]
+        labels: { brain: pilot }
+      - targets: ["127.0.0.1:8082"]
+        labels: { brain: strategist }

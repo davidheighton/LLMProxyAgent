@@ -200,6 +200,7 @@ public sealed class LlmBackendTests
         Assert.Equal("2", Value(arguments, "--parallel"));
         Assert.Equal("999", Value(arguments, "--n-gpu-layers"));
         Assert.Contains("--jinja", arguments);
+        Assert.Contains("--metrics", arguments);
         Assert.Equal("C:\\My Templates\\t.jinja", Value(arguments, "--chat-template-file"));
         Assert.Equal("on", Value(arguments, "-fa"));
         Assert.Equal("q8_0", Value(arguments, "--cache-type-k"));

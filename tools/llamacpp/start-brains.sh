@@ -23,7 +23,7 @@ start_brain() { # name model alias port context extra [draft]
   [[ -f "$model" ]] || { echo "$name model not found: $model" >&2; exit 1; }
   # shellcheck disable=SC2086
   nohup "$SERVER" --model "$model" --alias "$alias" --host 127.0.0.1 --port "$port" \
-    --ctx-size $((context * PARALLEL)) --parallel "$PARALLEL" --n-gpu-layers "$GPU_LAYERS" --jinja $extra \
+    --ctx-size $((context * PARALLEL)) --parallel "$PARALLEL" --n-gpu-layers "$GPU_LAYERS" --jinja --metrics $extra \
     >"$LOG_DIR/$name.log" 2>&1 &
   echo "Starting $name brain on port $port (log: $LOG_DIR/$name.log)..."
 }

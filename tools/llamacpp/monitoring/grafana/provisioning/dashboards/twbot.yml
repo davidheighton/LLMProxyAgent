@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: twbot
+    type: file
+    allowUiUpdates: true
+    options:
+      path: $TWBOT_DASHBOARDS

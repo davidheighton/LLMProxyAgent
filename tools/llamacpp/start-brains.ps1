@@ -53,7 +53,7 @@ function Start-Brain([string] $Name, [string] $Model, [string] $Alias, [int] $Po
     $arguments = @(
         "--model", "`"$Model`"", "--alias", $Alias, "--host", "127.0.0.1", "--port", $Port,
         "--ctx-size", ($Context * $Parallel), "--parallel", $Parallel,
-        "--n-gpu-layers", $GpuLayers, "--jinja"
+        "--n-gpu-layers", $GpuLayers, "--jinja", "--metrics"
     )
     if ($KvCacheType) { $arguments += @("--cache-type-k", $KvCacheType, "--cache-type-v", $KvCacheType) }
     if ($Draft) {
