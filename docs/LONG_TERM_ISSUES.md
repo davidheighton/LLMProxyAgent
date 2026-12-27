@@ -20,6 +20,11 @@ The code for these is new and has had little or no play:
   hours. A new ship now arms with what is left above 55,000 credits, buys the Holo scanner and starts World Trade; a poorer one takes
   the Density scanner. Watch for "TWX World Trade mode started" within minutes of the first StarDock visit.
 
+- Corp members no longer ask for strategic reviews (47 model hours last game, 62% "no change"); solo players still do. Watch that a corp
+  ship without a role or scanner keeps working on the fixed goal "Earn credits for the corp with safe, verified port trades."
+- Strategist requests that cannot take effect are refused, and a setting is not turned back within three hours. The journal says "CEO
+  strategist, not applied: ..." with the reason. The hold is kept in memory only, so a restart clears it.
+
 ## Costing time
 
 | Issue | What was seen | Seen |
@@ -30,7 +35,7 @@ The code for these is new and has had little or no play:
 | The capture pilot has nothing to look for | With no sightings it waits at home. Ideas: use spare probes near race space (`dny-print-alien-spaces.ts`, `2-probe--pink-scripts3.ts`). Aliens were seen in 0.8% of visits to named race space against 0.2% elsewhere: too few to build on yet. | 2026-12-26 |
 | Farmers with a full site | A farmer whose site is full at its production peak has no rule that moves it on. Left alone on purpose: moving farmers on is what had corp-a's CEO burn through 23 sites. Watch one full site in play first. | 2026-12-26 |
 | The strategist's lessons teach little | Lessons with a sector number or a ship's load are no longer kept, which was most of them. It also blames refused jumps on fuel when the signal says NoLocatorBeam. | 2026-12-26 |
-| Review prompts carry facts that no longer apply | Snapshots of an old ship, 41,000 characters on average. ("0 turns" for every milestone is gone.) | 2026-12-26 |
+| Review prompts carry facts that no longer apply (solo play only now) | Snapshots of an old ship, 41,000 characters on average. ("0 turns" for every milestone is gone.) | 2026-12-26 |
 | The pilot prompt describes the Dock Shopper to corp ships | About a dozen sentences on Fuel Ore holds and the scanner script. A corp ship buys its scanner directly, so they only cost prompt space, but the script is still in the action list; take both out together. | 2026-12-27 |
 
 ## Learning from game to game

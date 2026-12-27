@@ -197,6 +197,15 @@ public sealed class PolicyValues
         }
     }
 
+    /// <summary>Whether an unexpired change is in force (the value may still equal the default).</summary>
+    public bool IsChanged(string id, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            return _changes.TryGetValue(id, out Change? change) && change.Expires > now;
+        }
+    }
+
     /// <summary>Asks for a change. Unknown ids, missing reasons and bad expiries are refused; a value out of range is clamped.</summary>
     public PolicyChangeResult Set(string id, double value, string source, string reason, DateTimeOffset expires, DateTimeOffset now)
     {

@@ -12,8 +12,18 @@ public sealed class StrategicReviewAutonomousActionObjectiveProvider(
     ModelConfiguration modelConfiguration,
     ILogger<StrategicReviewAutonomousActionObjectiveProvider>? logger = null,
     TimeProvider? timeProvider = null,
-    bool backgroundReviews = false) : IAutonomousActionObjectiveProvider
+    bool backgroundReviews = false,
+    bool corpMember = false) : IAutonomousActionObjectiveProvider
 {
+    /// <summary>
+    /// What a corp member works on where its routines set no goal. No review is asked for: in the third Game X they took 47 hours of model
+    /// time for about 2,580 answers, of which 62% changed nothing, 19% were invalid, and the rest mostly said "run World Trade", which the
+    /// rules do anyway (evaluation of 2026-12-27). Solo players keep their reviews. The text names no place, since a goal that does starts a trip.
+    /// </summary>
+    public static readonly AutonomousActionObjective CorpMemberObjective = new(
+        "Earn credits for the corp with safe, verified port trades.",
+        "The corp's routines run World Trade, the planets, defense and hunting by themselves; take a supplied trade or a safe move in between.");
+
     // Game X: of 2,386 scheduled reviews nearly all answered "continue the current objective", at about 107 s each. A requested
     // reason or a significant change still reviews after the minimum interval.
     private static readonly TimeSpan ReviewInterval = TimeSpan.FromHours(2);
@@ -87,6 +97,10 @@ public sealed class StrategicReviewAutonomousActionObjectiveProvider(
         if (!GameSnapshotValidation.IsValid(snapshot))
         {
             throw new ArgumentException("An active objective requires a valid synchronized snapshot.", nameof(snapshot));
+        }
+        if (corpMember)
+        {
+            return CorpMemberObjective;
         }
 
         if (integratedGameClient?.CurrentSector is { } integratedSector &&

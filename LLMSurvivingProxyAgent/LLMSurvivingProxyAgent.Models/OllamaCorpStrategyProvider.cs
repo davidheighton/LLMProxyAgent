@@ -102,6 +102,8 @@ public sealed class OllamaCorpStrategyProvider(
         text.AppendLine("(rules that never ran and the gate that stopped them, rules that crowd out the rest); they are advice, you decide.");
         text.AppendLine("You may also move a tunable for the next few hours with tunableAdjustments (id, value, why); a value outside its range is clamped.");
         text.AppendLine("Tunables: " + string.Join("; ", PolicyRegistry.Tunables.Where(item => item.Adjustable).Select(item => $"{item.Id} {item.Default:0.##} ({item.Minimum:0.##} to {item.Maximum:0.##} {item.Unit}): {item.Summary}")));
+        text.AppendLine("A setting, tunable or rule level you change stays for three hours before it can be turned back. Running a rule earlier does");
+        text.AppendLine("nothing when the signals show it already has its turn every cycle (many passes): something else stops it, so leave its level alone.");
         text.AppendLine("Planet sell-off, planet trade and the farm survey run only on the CEO,");
         text.AppendLine("and only while the CEO is at the home sector. Conclude that the CEO is away only from its sector in members, compared with homeSector.");
         text.AppendLine("Do not repeat a lesson already listed in lessons, in any wording. A lesson holds next week too: never a count, a tank reading");

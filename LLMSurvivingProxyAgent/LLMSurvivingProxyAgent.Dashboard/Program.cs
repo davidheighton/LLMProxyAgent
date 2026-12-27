@@ -355,7 +355,8 @@ public static class DashboardApplication
                 strategicBrain,
                 serviceProvider.GetRequiredService<ILogger<StrategicReviewAutonomousActionObjectiveProvider>>(),
                 timeProvider: null,
-                backgroundReviews: true);
+                backgroundReviews: true,
+                corpMember: !string.IsNullOrWhiteSpace(autonomousTestTeamId));
             return new AutonomousTestWorker(
                 autonomousTestAgentId,
                 modelName,
