@@ -36,15 +36,15 @@ public sealed class OllamaPilotChoiceProvider(HttpClient httpClient, ILlmInterac
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(context);
-        if (!string.Equals(configuration.Provider, LlmBackends.Ollama, StringComparison.OrdinalIgnoreCase))
+        if (!LlmBackends.IsSupported(configuration.Provider))
         {
             throw new ArgumentException($"Provider '{configuration.Provider}' is not supported.", nameof(configuration));
         }
         string[] ids = context.Menu.Select(entry => entry.Id).ToArray();
         var messages = new[]
         {
-            new OllamaMessage("system", ids.Any(id => PilotMenu.HuntOf(id) is not null) ? SystemPrompt + Environment.NewLine + HuntGuide : SystemPrompt),
-            new OllamaMessage("user", JsonSerializer.Serialize(context, JsonOptions))
+            new LlmChatMessage("system", ids.Any(id => PilotMenu.HuntOf(id) is not null) ? SystemPrompt + Environment.NewLine + HuntGuide : SystemPrompt),
+            new LlmChatMessage("user", JsonSerializer.Serialize(context, JsonOptions))
         };
         JsonNode schema = JsonNode.Parse("""
             {"type":"object","properties":{"reason":{"type":"string","maxLength":160},"choice":{"type":"string"}},"required":["reason","choice"]}
@@ -57,19 +57,12 @@ public sealed class OllamaPilotChoiceProvider(HttpClient httpClient, ILlmInterac
         bool succeeded = false;
         try
         {
-            using HttpResponseMessage response = await httpClient.PostAsJsonAsync(
-                new Uri(configuration.Endpoint.ToString().TrimEnd('/') + "/api/chat"),
-                // Thinking took four to six seconds and chose no better (trial of 2026-12-27).
-                new OllamaChatRequest(configuration.Model, false, schema, messages, OllamaFedBanterProvider.Thinks(configuration),
-                    new OllamaContextOptions(OllamaContextWindow.For(configuration.Model))),
-                JsonOptions, cancellationToken).ConfigureAwait(false);
-            body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                throw new HttpRequestException($"Ollama returned HTTP {(int)response.StatusCode} for the pilot's choice: {body[..Math.Min(300, body.Length)]}",
-                    null, response.StatusCode);
-            }
-            PilotChoice choice = Parse(JsonSerializer.Deserialize<OllamaChatResponse>(body, JsonOptions)?.Message?.Content, ids);
+            // Thinking took four to six seconds and chose no better (trial of 2026-12-27).
+            LlmChatResult result = await new LlmChatClient(httpClient).ChatAsync(configuration,
+                new LlmChatRequest("the pilot's choice", messages, JsonSerializer.SerializeToElement(schema)) { Think = OllamaFedBanterProvider.Thinks(configuration) },
+                cancellationToken).ConfigureAwait(false);
+            body = result.RawResponse;
+            PilotChoice choice = Parse(result.Content, ids);
             succeeded = true;
             return choice with { InteractionId = interactionHistory is null ? null : interactionId };
         }
@@ -97,7 +90,4 @@ public sealed class OllamaPilotChoiceProvider(HttpClient httpClient, ILlmInterac
     }
 
     private sealed record WireChoice(string? Reason, string? Choice);
-    private sealed record OllamaChatRequest(string Model, bool Stream, JsonNode Format, IReadOnlyList<OllamaMessage> Messages, bool? Think, OllamaContextOptions Options);
-    private sealed record OllamaMessage(string Role, string Content);
-    private sealed record OllamaChatResponse(OllamaMessage? Message);
 }

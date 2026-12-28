@@ -152,7 +152,7 @@ public sealed class OllamaReasoningProvider(
         configuration = LlmBackends.ForStrategicReview(configuration);
         string instructions = AuditedPrompt(context);
         var promptContext = context;
-        if (LlmBackends.IsOllamaModel(configuration, LlmBackends.StrategicModel))
+        if (LlmBackends.IsCompactStrategist(configuration))
         {
             var history = context.ReviewHistory;
             var recent = history.RecentReviews;

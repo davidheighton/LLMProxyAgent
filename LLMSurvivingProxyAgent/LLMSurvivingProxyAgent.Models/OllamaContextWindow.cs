@@ -1,4 +1,3 @@
-using System.Text.Json.Serialization;
 using LLMSurvivingProxyAgent.Core;
 
 namespace LLMSurvivingProxyAgent.Models;
@@ -26,6 +25,3 @@ public static class OllamaContextWindow
             : LargeModelTokens;
     }
 }
-
-/// <summary>Ollama request options carrying only the context size.</summary>
-public sealed record OllamaContextOptions([property: JsonPropertyName("num_ctx")] int NumCtx);

@@ -33,7 +33,7 @@ internal static class HarnessCli
                   resumes its own paused episodes after the game-day reset, rebuilds the report after every episode,
                   and waits 5 minutes after an error (stops after 5 errors in a row). Stops at --max-episodes,
                   after --hours, or when the stop file appears (default <data-dir>\harness.stop); running episodes finish.
-          resume  [--batch <id>] [--team-id <team>] [--agents 02,03]
+          resume  [--batch <id>] [--team-id <team>] [--agents 02,03] [--pilot-model <model>]
                                       Restart paused episodes whose game-day reset has passed. --team-id plays them as
                                       a corp (TeamCorporation goal); --agents limits it to those members.
           status  [--batch <id>]      List episodes and their state.
@@ -60,7 +60,7 @@ internal static class HarnessCli
           bench   --brain pilot|strategic --models <spec>,<spec>,... [--samples 40] [--agent <id>]
                   Replays recorded decision prompts against each model and compares validity, agreement with the
                   recorded decision, latency, and tokens/s. A spec is [backend:]model[@endpoint][+think|-think], e.g.
-                  llamacpp:qwen3-0.6b@http://127.0.0.1:8081/  or  ollama:qwen3:1.7b. Report: <report-dir>\bench-*.md
+                  llamacpp:qwen3-0.6b@http://127.0.0.1:8081/  or  lmstudio:qwen3.5-4b. Report: <report-dir>\bench-*.md
 
         Shared options:
           --mtc <path\MTC.exe>        Default: nearest LLMControlCenter\bin\Debug\net10.0\MTC.exe above the current directory.
@@ -583,7 +583,7 @@ internal static class HarnessCli
             TimeSpan.FromMinutes(ParseDouble(options, "grace-minutes", 15)),
             reset,
             Path.Combine(dataDirectory, "harness", batch.BatchId),
-            PilotModel: batch.PilotModel ?? DefaultPilotModel,
+            PilotModel: Get(options, "pilot-model") ?? batch.PilotModel ?? DefaultPilotModel,
             TeamId: Get(options, "team-id"),
             MemoryId: Get(options, "memory-id") ?? DefaultMemoryId);
         if (!PlaybookMemory.IsValidMemoryId(settings.MemoryId))

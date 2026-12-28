@@ -3,7 +3,7 @@
   Starts, stops and watches a TradeWars corp (its MTC agents and the episode harness) from one place.
 
 .DESCRIPTION
-  Corp.ps1 does every step of a corp start in order. It checks the brains (Ollama or llama.cpp) and starts them if
+  Corp.ps1 does every step of a corp start in order. It checks the brains (Ollama, llama.cpp or LM Studio) and starts them if
   needed, builds MTC and the harness, stages the build in a fresh folder, checks the shared MTC config, puts the
   members' episodes back to Paused, starts the harness, and watches each member through the login message replay into
   the game. Stop posts a maintenance hold first, so no ship is mid-jump when its MTC closes.
@@ -67,6 +67,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$script:BrainVariables = @()
+$script:LmsLoadError = ""
 Set-StrictMode -Version 2.0
 
 $RepoRoot = $PSScriptRoot
@@ -162,9 +164,11 @@ function Read-CorpConfig {
         Parallel         = [int](Get-Property $entry[0] "parallel" 5)
         Brains           = Get-Property $entry[0] "brains" "ollama"
         OllamaModels     = @(Get-Property $entry[0] "ollamaModels" @())
+        LmStudioModels   = Get-Property $entry[0] "lmStudioModels" $null
         MemoryId         = Get-Property $entry[0] "memoryId" ""
         CorpName         = Get-Property $entry[0] "corpName" ""
         ShipPrefix       = Get-Property $entry[0] "shipPrefix" ""
+        Playstyle        = Get-Property $entry[0] "playstyle" ""
         ScriptsDirectory = Expand (Get-Property $entry[0] "scriptsDirectory" "")
         HoldMinutes      = [int](Get-Property $entry[0] "holdMinutes" 3)
         HoldSeconds      = [int](Get-Property $entry[0] "holdSeconds" 90)
@@ -241,6 +245,8 @@ function Set-CorpEnvironment($CorpConfig) {
     $env:LLMCONTROL_TEAM_ID = $CorpConfig.TeamId
     $env:LLMCONTROL_CORP_NAME = $CorpConfig.CorpName
     $env:LLMCONTROL_CORP_PREFIX = $CorpConfig.ShipPrefix
+    # "evil" makes the members turn evil and steal (user, 2026-12-28); empty plays the good side.
+    $env:LLMCONTROL_PLAYSTYLE = $CorpConfig.Playstyle
 }
 
 function Start-CorpConsole([string] $MtcPath, [string] $TeamId = "") {
@@ -298,6 +304,117 @@ function Get-HarnessProcesses([string] $Batch) {
 
 function Test-Url([string] $Url, [int] $TimeoutSeconds = 3) {
     try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec $TimeoutSeconds $Url).StatusCode -eq 200 } catch { $false }
+}
+
+# One JSON answer of the lms command line; $null when it gives none.
+function Invoke-LmsJson([string] $Exe, [string[]] $Arguments) {
+    try { (& $Exe @Arguments --json 2>$null | Out-String).Trim() | ConvertFrom-Json } catch { $null }
+}
+
+function Get-LmsPath($CorpConfig) {
+    $settings = Get-Property (Get-Property $CorpConfig.File "brains" $null) "lmstudio" $null
+    Expand (Get-Property $settings "executable" "%USERPROFILE%\.lmstudio\bin\lms.exe")
+}
+
+# The three brains' LM Studio models with the context each needs: pilot prompts reach 10,000 tokens, strategic reviews 20,000.
+function Get-LmStudioBrains($CorpConfig) {
+    $models = $CorpConfig.LmStudioModels
+    foreach ($brain in @(@("Pilot", 16384), @("Reactive", 16384), @("Strategic", 24576))) {
+        $model = Get-Property $models $brain[0].ToLowerInvariant() ""
+        if (-not $model) { throw "Corp '$($CorpConfig.Name)' uses LM Studio but lmStudioModels names no $($brain[0].ToLowerInvariant()) model." }
+        [pscustomobject]@{ Brain = $brain[0]; Model = $model; Context = $brain[1] }
+    }
+}
+
+# Starts LM Studio's server and loads the corp's models. Models are loaded here rather than on first use: LM Studio's own
+# default is the model's full context, and 262,144 tokens of it took 7.7 GB for a 3.4 GB model (2026-12-28).
+function Confirm-LmStudio($CorpConfig, [switch] $CheckOnly) {
+    $settings = Get-Property (Get-Property $CorpConfig.File "brains" $null) "lmstudio" $null
+    $brains = @(Get-LmStudioBrains $CorpConfig)
+    $lms = Get-LmsPath $CorpConfig
+    if (-not (Test-Path $lms)) { Write-Fail "LM Studio's lms.exe was not found at $lms. Open LM Studio or Bionic once, or set brains.lmstudio.executable."; return $false }
+
+    $status = Invoke-LmsJson $lms @("server", "status")
+    if (-not (Get-Property $status "running" $false)) {
+        if ($CheckOnly) { Write-Fail "LM Studio's server is off."; return $false }
+        $port = [int](Get-Property $settings "port" 1234)
+        Invoke-Change "start LM Studio's server" { & $lms server start --port $port 2>&1 | Out-Null }
+        if ($DryRun) { return $true }
+        $status = Invoke-LmsJson $lms @("server", "status")
+        if (-not (Get-Property $status "running" $false)) { Write-Fail "LM Studio's server did not start."; return $false }
+    }
+    $endpoint = "http://127.0.0.1:$($status.port)"
+    if (-not (Test-Url "$endpoint/v1/models" 10)) { Write-Fail "LM Studio says it runs at $endpoint but does not answer there."; return $false }
+    Write-Ok "LM Studio is answering at $endpoint."
+
+    $have = @(Invoke-LmsJson $lms @("ls") | ForEach-Object { $_ } | ForEach-Object { $_.modelKey })
+    $missing = @($brains | ForEach-Object { $_.Model } | Select-Object -Unique | Where-Object { $have -notcontains $_ })
+    if ($missing.Count -gt 0) { Write-Fail "LM Studio models missing: $($missing -join ', '). It has: $($have -join ', ')."; return $false }
+
+    # Models that Ollama keeps loaded take the GPU memory these need.
+    $ollama = Get-Property (Get-Property $CorpConfig.File "brains" $null) "ollama" $null
+    $ollamaEndpoint = (Get-Property $ollama "endpoint" "http://127.0.0.1:11434").TrimEnd("/")
+    try {
+        $held = @((Invoke-RestMethod "$ollamaEndpoint/api/ps" -TimeoutSec 3).models | Where-Object { $_.size_vram -gt 0 })
+        if ($held.Count -gt 0) {
+            Write-Warn ("Ollama holds {0:N1} GB of GPU memory with {1}. Free it with: ollama stop <model>" -f (($held | Measure-Object size_vram -Sum).Sum / 1GB), (($held | ForEach-Object { $_.name }) -join ", "))
+        }
+    } catch { }
+
+    $loaded = @(Invoke-LmsJson $lms @("ps") | ForEach-Object { $_ })
+    foreach ($group in ($brains | Group-Object Model)) {
+        $model = $group.Name
+        $context = ($group.Group | Measure-Object Context -Maximum).Maximum
+        $roles = ($group.Group | ForEach-Object { $_.Brain.ToLowerInvariant() }) -join ", "
+        $instance = $loaded | Where-Object { $_.identifier -eq $model } | Select-Object -First 1
+        if ($instance) {
+            if ($instance.contextLength -lt $context) {
+                Write-Fail "$model is loaded with a context of $($instance.contextLength) tokens; $roles needs $context. Unload it (lms unload $model) and try again."
+                return $false
+            }
+            if ($instance.contextLength -gt 2 * $context) {
+                Write-Warn "$model is loaded with a context of $($instance.contextLength) tokens and needs $context; the rest is wasted GPU memory. To fix: lms unload $model, then start again."
+            }
+            Write-Ok "$model is loaded for $roles."
+            continue
+        }
+        if ($CheckOnly) { Write-Fail "$model ($roles) is not loaded."; return $false }
+        $arguments = @("load", $model, "--identifier", $model, "--context-length", $context,
+            "--parallel", [int](Get-Property $settings "parallel" 4), "--gpu", (Get-Property $settings "gpu" "max"), "-y")
+        Invoke-Change "load $model for $roles with a context of $context tokens" {
+            $output = & $lms @arguments 2>&1 | Out-String
+            $script:LmsLoadError = if ($LASTEXITCODE -ne 0) { $output.Trim() } else { "" }
+        }
+        if (-not $DryRun -and $script:LmsLoadError) { Write-Fail "LM Studio could not load ${model}: $script:LmsLoadError"; return $false }
+        if (-not $DryRun) { Write-Ok "$model loaded for $roles with a context of $context tokens." }
+    }
+    return $true
+}
+
+# The members read their brains from these variables, which the console and the harness inherit. Ollama is the default and
+# needs none; what an earlier corp of this launcher run left is cleared.
+function Set-BrainEnvironment($CorpConfig) {
+    foreach ($name in @($script:BrainVariables)) { if ($name) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue } }
+    $script:BrainVariables = @()
+    if ($CorpConfig.Brains -ne "lmstudio") { return }
+    $settings = Get-Property (Get-Property $CorpConfig.File "brains" $null) "lmstudio" $null
+    $status = Invoke-LmsJson (Get-LmsPath $CorpConfig) @("server", "status")
+    # The port it reports, not the one asked for: asked to start, it came up on 1235 with 1234 in its settings (2026-12-28).
+    $port = Get-Property $status "port" (Get-Property $settings "port" 1234)
+    foreach ($brain in Get-LmStudioBrains $CorpConfig) {
+        foreach ($pair in @(@("Backend", "LmStudio"), @("Model", $brain.Model), @("Endpoint", "http://127.0.0.1:$port/"))) {
+            $name = "Brains__$($brain.Brain)__$($pair[0])"
+            Set-Item "Env:$name" $pair[1]
+            $script:BrainVariables += $name
+        }
+        Write-Note "$($brain.Brain) brain: LM Studio $($brain.Model) on port $port"
+    }
+}
+
+# The harness writes the pilot's model into every agent, Ollama's qwen3:0.6b unless told otherwise.
+function Get-PilotModelArguments($CorpConfig) {
+    if ($CorpConfig.Brains -ne "lmstudio") { return @() }
+    @("--pilot-model", (Get-LmStudioBrains $CorpConfig | Where-Object { $_.Brain -eq "Pilot" }).Model)
 }
 
 function Confirm-Brains($CorpConfig, [switch] $CheckOnly) {
@@ -358,8 +475,10 @@ function Confirm-Brains($CorpConfig, [switch] $CheckOnly) {
         return $true
     }
 
+    if ($CorpConfig.Brains -eq "lmstudio") { return Confirm-LmStudio $CorpConfig -CheckOnly:$CheckOnly }
+
     if ($CorpConfig.Brains -eq "none") { Write-Note "Brain check disabled for this corp."; return $true }
-    throw "Unknown brains '$($CorpConfig.Brains)' for corp $($CorpConfig.Name): use ollama, llamacpp or none."
+    throw "Unknown brains '$($CorpConfig.Brains)' for corp $($CorpConfig.Name): use ollama, llamacpp, lmstudio or none."
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -546,6 +665,7 @@ function New-Corp($CorpConfig) {
     if (-not $SkipBrains) {
         if (-not (Confirm-Brains $CorpConfig)) { throw "The brains are not ready; fix them or pass -SkipBrains." }
     }
+    Set-BrainEnvironment $CorpConfig
     $stage = if ($ReuseStaged) { Get-NewestStage $CorpConfig } else { New-StagedBuild $CorpConfig }
     if (-not $stage) { throw "No staged build to reuse for $($CorpConfig.Name)." }
     $mtc = Join-Path $stage "MTC.exe"
@@ -558,6 +678,7 @@ function New-Corp($CorpConfig) {
         "--parallel", [Math]::Min($CorpConfig.Parallel, $CorpConfig.MemberCount), "--wall-clock-minutes", $CorpConfig.WallClockMinutes,
         "--cleanup", "false", "--team-id", $CorpConfig.TeamId, "--console", "true", "--mtc", "`"$mtc`"")
     if ($CorpConfig.MemoryId) { $arguments += @("--memory-id", $CorpConfig.MemoryId) }
+    $arguments += @(Get-PilotModelArguments $CorpConfig)
     $logBase = Join-Path $LauncherLogDir ("harness-{0}-{1:yyyyMMdd-HHmmss}" -f $CorpConfig.Name, (Get-Date))
     Write-Note "$harness $($arguments -join ' ')"
     if ($DryRun) { Write-Note "[dry run] would start the harness"; return }
@@ -612,6 +733,7 @@ function Start-Corp($CorpConfig) {
     if (-not $SkipBrains) {
         if (-not (Confirm-Brains $CorpConfig)) { throw "The brains are not ready; fix them or pass -SkipBrains." }
     }
+    Set-BrainEnvironment $CorpConfig
 
     if ($ReuseStaged) {
         $stage = Get-NewestStage $CorpConfig
@@ -643,6 +765,7 @@ function Start-Corp($CorpConfig) {
     $arguments = @("resume", "--batch", $CorpConfig.Batch, "--team-id", $CorpConfig.TeamId, "--agents", $agentList,
         "--parallel", [Math]::Min($CorpConfig.Parallel, $toStart.Count), "--cleanup", "false", "--console", "true", "--mtc", "`"$mtc`"")
     if ($CorpConfig.MemoryId) { $arguments += @("--memory-id", $CorpConfig.MemoryId) }
+    $arguments += @(Get-PilotModelArguments $CorpConfig)
     $logBase = Join-Path $LauncherLogDir ("harness-{0}-{1:yyyyMMdd-HHmmss}" -f $CorpConfig.Name, (Get-Date))
     Write-Note "$harness $($arguments -join ' ')"
 
@@ -857,7 +980,7 @@ function Show-Corps {
     $file = Get-Content $Config -Raw | ConvertFrom-Json
     foreach ($entry in $file.corps) {
         $mark = if ($entry.name -eq (Get-Property $file "defaultCorp" $null)) { "*" } else { " " }
-        Write-Host (" {0} {1,-12} batch {2}  team {3}  {4}" -f $mark, $entry.name, $entry.batch, (Get-Property $entry "teamId" $entry.name), (Get-Property $entry "description" ""))
+        Write-Host (" {0} {1,-12} batch {2}  team {3}  {4}" -f $mark, $entry.name, (Get-Property $entry "batch" "(not created)"), (Get-Property $entry "teamId" $entry.name), (Get-Property $entry "description" ""))
     }
     Write-Host "   (* = default; pick another with -Corp <name>)"
 }

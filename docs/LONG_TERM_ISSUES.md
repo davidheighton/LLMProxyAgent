@@ -8,6 +8,9 @@ Problems that need more than a check-in to fix. Each check-in adds what it finds
 
 The code for these is new and has had little or no play:
 
+- LM Studio as the model server (2026-12-28): replayed prompts only, no live game yet. Watch the time of a hunt choice (5 s limit), the radio
+  lines, and any "LM Studio answered ... with" error, which means that another model is loaded.
+- The CEO at colonist runs in the first hours: it is offered only on the pilot's menu, so it still depends on the pilot choosing it.
 - Prize calls: the named mate comes at once, the others after 45 seconds. Does the ship stay, and is it taken?
 - Capturing an empty ship with small shots, and the smaller finishing waves (0.45 times what the prompt shows).
 - Capture pilots leave big aliens within a second or two, and still capture.
@@ -347,14 +350,24 @@ The code for these is new and has had little or no play:
 
 - Should two corps on one map compete, leave each other alone or cooperate?
 - What should a corp do with a billion credits? There is no setting for more ships, top hulls for every member or a war chest.
-- An evil member has no evil money-making role.
+- Evil play (the fifth Game X, both corps): built and not yet seen live. Open points:
+  - Next feature: the SSM shift (`1-ssm--pink-scripts3.ts`). Two neighbouring ports that buy Equipment: sell and steal at one, move to the
+    other, never steal twice running at the port last stolen from. Today a member steals only at a port it happens to be at, and World
+    Trade keeps it away from most. `GetPortsWithinHopsAsync` can find the pair.
+  - Then SST (the same with a second ship and the transporter, no move), robbing port cash (`rob.ts`) and furbing (`ls-furby.ts`: a red jumps
+    to a fighter next to FedSpace, walks to sector 1 for holds lost in busts and jumps back).
+  - Assumed, not confirmed here: Rob and Steal open at alignment -100; the safe steal is experience / 21 - 1 holds.
+  - Not built: blowing up a planet to lose alignment (one planet cost 1 point in an earlier game).
 
 ## Infrastructure
 
+- Pilot actions outside the routine ones (Dock Shopper, script questions, refurb menus, starting World Trade) still use the full 23,000-character
+  prompt, which made the 9B hold or give target 0 in exploration (trial of 2026-12-28). No recorded prompt of those actions was tried on an LM
+  Studio model. They need a short prompt of their own.
 - Now and then the game server stops answering one ship (corp-c 01 at 08:30 and corp-d 02 at 09:03 on 2026-12-27). The client now
   reconnects after 90 seconds without an answer; why the server goes silent is not known.
 - The game echoes corporation passwords as they are typed, and the local terminal logs (`agent/events-*.jsonl`) keep the line.
-- The game server has lost its data in each of three games. Back up the TWGS data regularly. `Corp.ps1 status` now
+- The game server lost its data in each of the last three games, the fourth to a power outage on 2026-12-28. Back up the TWGS data regularly. `Corp.ps1 status` now
   says whether the server answers; nothing alerts the user by itself.
 - A run ends by itself after 7 days (10 hours before 2026-12-26), and ships stop wherever they are. It should call them home first. Restart
   a corp within that time.

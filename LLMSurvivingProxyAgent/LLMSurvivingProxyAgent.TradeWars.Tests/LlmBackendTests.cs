@@ -85,6 +85,123 @@ public sealed class LlmBackendTests
         Assert.Contains("Long-horizon reasoning.", result.Thinking);
     }
 
+    private static ModelConfiguration LmStudio(string model = "qwen3.5-4b", bool? think = null) =>
+        new(LlmBackends.LmStudio, model, new Uri("http://127.0.0.1:1234/")) { Think = think };
+
+    private static string LmStudioResponse(string content, string model = "qwen3.5-4b") => JsonSerializer.Serialize(new
+    {
+        model,
+        choices = new[] { new { finish_reason = "stop", message = new { role = "assistant", content, reasoning_content = "" } } },
+        usage = new { prompt_tokens = 81, completion_tokens = 60 }
+    });
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public async Task LmStudioIsToldNotToThinkByItsOwnSwitch(bool? think)
+    {
+        var handler = new QueueHandler(LmStudioResponse("""{"action":"none"}"""));
+        LlmChatResult result = await new LlmChatClient(new HttpClient(handler))
+            .ChatAsync(LmStudio(think: think), new LlmChatRequest("a test", [new("user", "u")], Schema));
+
+        Assert.Equal("http://127.0.0.1:1234/v1/chat/completions", handler.Requests[0].Uri);
+        using JsonDocument request = JsonDocument.Parse(handler.Requests[0].Body);
+        Assert.Equal("none", request.RootElement.GetProperty("reasoning_effort").GetString());
+        Assert.False(request.RootElement.TryGetProperty("chat_template_kwargs", out _));
+        Assert.True(request.RootElement.TryGetProperty("response_format", out _));
+        Assert.Equal(LlmChatClient.LmStudioAnswerTokens, request.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.Equal("""{"action":"none"}""", result.Content);
+        Assert.Equal(60, result.CompletionTokens);
+    }
+
+    [Fact]
+    public async Task LmStudioThinksAndAnswersInOneCall()
+    {
+        var handler = new QueueHandler(LmStudioResponse("""{"action":"none"}"""));
+        await new LlmChatClient(new HttpClient(handler))
+            .ChatAsync(LmStudio(think: true), new LlmChatRequest("a test", [new("user", "u")], Schema));
+
+        using JsonDocument request = JsonDocument.Parse(Assert.Single(handler.Requests).Body);
+        Assert.False(request.RootElement.TryGetProperty("reasoning_effort", out _));
+        Assert.True(request.RootElement.TryGetProperty("response_format", out _));
+        Assert.Equal(LlmChatClient.LmStudioThinkingTokens, request.RootElement.GetProperty("max_tokens").GetInt32());
+    }
+
+    [Fact]
+    public async Task LmStudioAnswerFromAnotherModelIsRefused()
+    {
+        var handler = new QueueHandler(LmStudioResponse("""{"action":"none"}""", model: "qwen3.5-4b"));
+        var refused = await Assert.ThrowsAsync<InvalidDataException>(() => new LlmChatClient(new HttpClient(handler))
+            .ChatAsync(LmStudio("qwen3:0.6b"), new LlmChatRequest("a test", [new("user", "u")], Schema)));
+        Assert.Contains("'qwen3.5-4b', not 'qwen3:0.6b'", refused.Message);
+    }
+
+    [Theory]
+    [InlineData("LmStudio")]
+    [InlineData("LlamaCpp")]
+    public async Task PilotChoiceStrategistAndRadioRunOnTheOtherServers(string backend)
+    {
+        var brain = new ModelConfiguration(backend, "qwen3.5-4b", new Uri("http://127.0.0.1:1234/"));
+        var handler = new QueueHandler(LmStudioResponse("""{"reason":"home is near","choice":"bank"}"""),
+            LmStudioResponse("""{"say":"Fly safe.","about":"","remember":"","quiet":false}"""));
+        var http = new HttpClient(handler);
+
+        PilotChoice choice = await new OllamaPilotChoiceProvider(http).ChooseAsync(brain,
+            new PilotChoiceContext("Tess, CEO", "Merchant Cruiser", 1_000, [], [new PilotMenuEntry("bank", "Deposit."), new PilotMenuEntry("carry-on", "Go on.")]));
+        Assert.Equal("bank", choice.Choice);
+        FedBanterAnswer? line = await new OllamaFedBanterProvider(http).SpeakAsync(brain, new FedBanterContext("Tess", "calm", null, null, null, [], [], [], "now"));
+        Assert.Equal("Fly safe.", line!.Say);
+        Assert.All(handler.Requests, request => Assert.EndsWith("/v1/chat/completions", request.Uri));
+    }
+
+    [Fact]
+    public void LmStudioBrainsShareOneServerAndDoNotThinkByDefault()
+    {
+        IConfiguration configuration = Configuration(new()
+        {
+            ["Reasoning:Backend"] = "lm-studio",
+            ["Reasoning:LmStudioEndpoint"] = "http://127.0.0.1:1235/",
+            ["Brains:Strategic:Thinking"] = "true"
+        });
+        ModelConfiguration pilot = BrainConfiguration.Resolve(configuration, BrainConfiguration.Pilot, "qwen3.5-0.8b-moe-a0.6b");
+        ModelConfiguration strategic = BrainConfiguration.Resolve(configuration, BrainConfiguration.Strategic, "qwen3.5-4b");
+        Assert.Equal(LlmBackends.LmStudio, pilot.Provider);
+        Assert.Equal(new Uri("http://127.0.0.1:1235/"), pilot.Endpoint);
+        Assert.Equal(pilot.Endpoint, strategic.Endpoint);
+        Assert.False(pilot.Think);
+        Assert.True(strategic.Think);
+        Assert.Equal(BrainConfiguration.DefaultDecisionTemperature, pilot.Temperature);
+        Assert.Equal(new Uri(BrainConfiguration.DefaultLmStudioEndpoint),
+            BrainConfiguration.Resolve(Configuration(new() { ["Brains:Pilot:Backend"] = "LmStudio" }), BrainConfiguration.Pilot, "x").Endpoint);
+    }
+
+    [Theory]
+    [InlineData("qwen3.5-0.8b-moe-a0.6b", true, false)]
+    [InlineData("qwen3-0.6b-heretic", true, false)]
+    [InlineData("qwen3.5-4b", false, true)]
+    [InlineData("some-14b", false, false)]
+    [InlineData("qwen3.5-9b", false, false)]
+    public void LmStudioModelsGetThePromptsOfTheirSize(string model, bool fastPilot, bool compactStrategist)
+    {
+        Assert.Equal(fastPilot, LlmBackends.IsFastPilot(LmStudio(model)));
+        Assert.Equal(compactStrategist, LlmBackends.IsCompactStrategist(LmStudio(model)));
+        Assert.False(LlmBackends.ForPilot(LmStudio(model)).Think);
+    }
+
+    [Fact]
+    public void StartupFindsTheModelInEitherServersList()
+    {
+        using JsonDocument ollama = JsonDocument.Parse("""{"models":[{"name":"qwen3:0.6b"}]}""");
+        using JsonDocument openAi = JsonDocument.Parse("""{"data":[{"id":"qwen3.5-4b"}],"object":"list"}""");
+        Assert.True(LocalModelServer.Lists(ollama.RootElement, "qwen3:0.6b"));
+        Assert.True(LocalModelServer.Lists(openAi.RootElement, "qwen3.5-4b"));
+        Assert.False(LocalModelServer.Lists(openAi.RootElement, "qwen3:0.6b"));
+        Assert.Equal("http://127.0.0.1:1234/v1/models", LocalModelServer.ModelsEndpoint(LmStudio()).ToString());
+        Assert.Equal("http://127.0.0.1:11434/api/tags",
+            LocalModelServer.ModelsEndpoint(new(LlmBackends.Ollama, "m", new Uri("http://127.0.0.1:11434/"))).ToString());
+        Assert.Equal(["server", "start", "--port", "1234"], LocalModelServer.StartCommand(LmStudio(), "home")!.Value.Arguments);
+    }
+
     [Fact]
     public async Task OllamaRequestKeepsNativeShape()
     {

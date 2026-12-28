@@ -59,17 +59,16 @@ public sealed class OllamaFedBanterProvider(
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(context);
-        if (!string.Equals(configuration.Provider, Id, StringComparison.OrdinalIgnoreCase))
+        if (!LlmBackends.IsSupported(configuration.Provider))
         {
             throw new ArgumentException($"Provider '{configuration.Provider}' is not supported.", nameof(configuration));
         }
         ArgumentException.ThrowIfNullOrWhiteSpace(configuration.Model);
 
-        var endpoint = new Uri(configuration.Endpoint.ToString().TrimEnd('/') + "/api/chat");
         var messages = new[]
         {
-            new OllamaMessage("system", SystemPrompt),
-            new OllamaMessage("user", JsonSerializer.Serialize(context, JsonOptions))
+            new LlmChatMessage("system", SystemPrompt),
+            new LlmChatMessage("user", JsonSerializer.Serialize(context, JsonOptions))
         };
         string interactionId = Guid.NewGuid().ToString("N");
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
@@ -80,20 +79,10 @@ public sealed class OllamaFedBanterProvider(
         bool succeeded = false;
         try
         {
-            using var response = await httpClient.PostAsJsonAsync(
-                endpoint,
-                new OllamaChatRequest(configuration.Model, false, Schema, messages, Thinks(configuration),
-                    new OllamaContextOptions(OllamaContextWindow.For(configuration.Model))),
-                JsonOptions,
-                cancellationToken).ConfigureAwait(false);
-            responseBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                throw new HttpRequestException(
-                    $"Ollama returned HTTP {(int)response.StatusCode} for Fed comm banter: {responseBody[..Math.Min(500, responseBody.Length)]}",
-                    null, response.StatusCode);
-            }
-            string? content = JsonSerializer.Deserialize<OllamaChatResponse>(responseBody, JsonOptions)?.Message?.Content;
+            LlmChatResult result = await new LlmChatClient(httpClient).ChatAsync(configuration,
+                new LlmChatRequest("Fed comm banter", messages, Schema) { Think = Thinks(configuration) }, cancellationToken).ConfigureAwait(false);
+            responseBody = result.RawResponse;
+            string content = result.Content;
             succeeded = true;
             return Parse(content);
         }
@@ -115,7 +104,7 @@ public sealed class OllamaFedBanterProvider(
     /// 1.5 to 3.3 seconds, read livelier and kept a note every time (trial of 2026-12-26 18:00).
     /// </summary>
     public static bool? Thinks(ModelConfiguration configuration) =>
-        configuration.Think ?? (configuration.Model.StartsWith("qwen3", StringComparison.OrdinalIgnoreCase) ? false : null);
+        configuration.Think ?? (LlmBackends.IsLmStudio(configuration) || configuration.Model.StartsWith("qwen3", StringComparison.OrdinalIgnoreCase) ? false : null);
 
     /// <summary>The model's JSON answer with blanks as null; malformed JSON is no answer.</summary>
     public static FedBanterAnswer? Parse(string? content)
@@ -153,14 +142,5 @@ public sealed class OllamaFedBanterProvider(
         }
         """).RootElement.Clone();
 
-    private sealed record OllamaChatRequest(
-        string Model,
-        bool Stream,
-        JsonElement Format,
-        IReadOnlyList<OllamaMessage> Messages,
-        bool? Think,
-        OllamaContextOptions Options);
 
-    private sealed record OllamaMessage(string Role, string Content);
-    private sealed record OllamaChatResponse(OllamaMessage? Message);
 }

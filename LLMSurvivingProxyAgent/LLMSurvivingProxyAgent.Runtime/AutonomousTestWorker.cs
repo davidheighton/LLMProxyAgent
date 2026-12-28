@@ -50,7 +50,8 @@ public sealed partial class AutonomousTestWorker(
     IFedBanterProvider? fedBanterProvider = null,
     ITacticalJournal? tacticalJournal = null,
     ILlmInteractionHistoryStore? interactionHistory = null,
-    IPilotChoiceProvider? pilotChoiceProvider = null) : BackgroundService
+    IPilotChoiceProvider? pilotChoiceProvider = null,
+    ModelConfiguration? strategicModelTemplate = null) : BackgroundService
 {
     public const int UnlimitedActionsPerSession = 0;
     private const int KnownHighRiskSector = 99;
@@ -2870,7 +2871,8 @@ public sealed partial class AutonomousTestWorker(
             // Lieutenant Commander and the Vulcan there). Criminals, and anything that fired on us in the last minute, still do.
             bool attacking = scan.WeaponsWarningAt is { } warnedAt && DateTimeOffset.UtcNow - warnedAt < TimeSpan.FromSeconds(60);
             SectorAlien? threat = scan.Aliens
-                .Where(alien => IsCriminalSighting(alien.Rank) || attacking)
+                // To an evil member the good-ranked ones are enemies too.
+                .Where(alien => CorpPlaystyle.Evil || IsCriminalSighting(alien.Rank) || attacking)
                 // Under fire, flee only what we cannot beat at the hunt's margin; a beatable attacker is fought back.
                 .Where(alien => alien.Fighters > ours ||
                                 // More than half our fleet and not a fight we would pick: leave before it fires, as the holo
@@ -3325,6 +3327,10 @@ public sealed partial class AutonomousTestWorker(
         return RecordPlanetStep(currentAgentId, situation, "Cleared stale avoids", "ClearAvoids", text);
     }
 
+    /// <summary>Whether an alien of this rank is hunted: villains by a good corp, the others by an evil one.</summary>
+    private static bool IsPreyRank(string rank, bool federationSpace) => CorpPlaystyle.IsPrey(CorpPlaystyle.Evil, rank,
+        VillainRanks.Any(villain => rank.StartsWith(villain, StringComparison.OrdinalIgnoreCase)), federationSpace);
+
     /// <summary>The weakest villain in the scanned sector that this ship should attack now, or null.</summary>
     private SectorAlien? FindVillainPrey(string currentAgentId, SectorAlienScan scan, int ours, bool underFire) =>
         scan.Aliens
@@ -3335,7 +3341,8 @@ public sealed partial class AutonomousTestWorker(
                              (SoloHuntAffordable(currentAgentId, alien.Fighters, alien.ShipType) ||
                               CorpStrike.UnarmedPrize(alien.Fighters, ours, _myRole is RoleCapturer or RoleHunter)) ||
                              CeoPrey(currentAgentId, alien.Fighters, ours, alien.ShipType)) &&
-                            VillainRanks.Any(rank => alien.Rank.StartsWith(rank, StringComparison.OrdinalIgnoreCase)))
+                            // An evil member still fights back against whoever fires on it.
+                            (IsPreyRank(alien.Rank, scan.FederationSpace) || CorpPlaystyle.Evil && underFire))
             .Where(alien => !_villainAttempts.TryGetValue(alien.Name, out (DateTimeOffset Until, int? OnlyIn) held) ||
                             !VillainHeld(held.Until, held.OnlyIn, scan.Sector, DateTimeOffset.UtcNow))
             // The hull's own odds where the corp knows them (observed 2026-11-28 15:10: a Maquis Defiant Escort at 2.19:1 cost
@@ -13113,6 +13120,12 @@ public sealed partial class AutonomousTestWorker(
             RecordStrategyEvent(message);
             switch (message.Kind)
             {
+                case "alignment":
+                    if (long.TryParse(message.Body, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long mateAlignment))
+                    {
+                        _corpAlignments[message.FromAgentId] = mateAlignment;
+                    }
+                    break;
                 case "lesson":
                     _team.AddLesson(CorpStrategist.Plain(message.Body));
                     break;
@@ -14046,6 +14059,7 @@ public sealed partial class AutonomousTestWorker(
         // Soyuz earns little there); it trades at ports normally instead.
         _flyingInterdictorHunter ||
         _errandStage != "None" ||
+        _evilTurning ||
         episodeSupervisor?.Options.Goal switch
         {
             EpisodeGoal.NewPlayerColonize => _newPlayer.Stage != "Colonized",
@@ -14415,7 +14429,7 @@ public sealed partial class AutonomousTestWorker(
     {
         // Rob/Steal only open up with negative alignment. Turn evil the cheap way: charge some shields, then attack
         // a port outside FedSpace with one fighter at a time (-5 alignment each) until the alignment is negative.
-        if (snapshot.Alignment is >= 0)
+        if (snapshot.Alignment is >= 0 || CorpPlaystyle.MustTurn(CorpPlaystyle.Evil, snapshot.Alignment))
         {
             if (snapshot.Shields is not >= NewPlayerEvilShields)
             {
@@ -15811,7 +15825,7 @@ public sealed partial class AutonomousTestWorker(
                 if (candidate.Plan is null &&
                     CorpStrike.UnarmedPrizeNextDoor(holo, sector, _lastKnownStarDockSector, _team.AvoidSectors, ours,
                         _myRole is RoleCapturer or RoleHunter,
-                        alien => VillainRanks.Any(rank => alien.Rank.StartsWith(rank, StringComparison.OrdinalIgnoreCase)) &&
+                        alien => IsPreyRank(alien.Rank, federationSpace: false) &&
                                  CaptureWorthy(currentAgentId, alien.Fighters, alien.ShipType)) is { } prize &&
                     !(_huntedSectors.TryGetValue(prize.Sector, out DateTimeOffset prizeHuntedAt) &&
                       DateTimeOffset.UtcNow - prizeHuntedAt < TimeSpan.FromMinutes(15)))
@@ -22548,6 +22562,10 @@ public sealed partial class AutonomousTestWorker(
     }
 
     /// <summary>The Pilot's backend, endpoint and options from configuration, with the agent's selected model.</summary>
+    /// <summary>The strategist's model on the server its brain is configured for.</summary>
+    private ModelConfiguration StrategistModel(string name) =>
+        (strategicModelTemplate ?? new ModelConfiguration(LlmBackends.Ollama, name, modelEndpoint)) with { Model = name };
+
     private ModelConfiguration PilotModelConfiguration(string defaultProvider) =>
         (pilotModelTemplate ?? new ModelConfiguration(defaultProvider, _pilotModelName, modelEndpoint))
             with { Model = _pilotModelName };
@@ -25489,6 +25507,9 @@ public sealed partial class AutonomousTestWorker(
             }
                 return null;
             },
+            ["PlayEvil"] = async () =>
+                await TryPlayEvilAsync(currentAgentId, sessionState, situation, currentSector, starDockSector, currentSectorIsFederationSpace,
+                    movementEnabled, cancellationToken).ConfigureAwait(false),
             ["AnswerDistress"] = async () =>
             {
     if (await TryAnswerDistressAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken).ConfigureAwait(false) is { } distressAnswer)
@@ -25633,7 +25654,8 @@ public sealed partial class AutonomousTestWorker(
             },
             ["UpgradeHomePort"] = async () =>
             {
-    if (RoleAllows(CorpTask.PortUpgrade) && await TryUpgradeHomePortAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
+    // Port upgrades raise alignment by the hundred: not for an evil corp.
+    if (!CorpPlaystyle.Evil && RoleAllows(CorpTask.PortUpgrade) && await TryUpgradeHomePortAsync(currentAgentId, sessionState, situation, currentSector, cancellationToken)
                     .ConfigureAwait(false) is { } portResult)
             {
                 return portResult;
@@ -25739,7 +25761,8 @@ public sealed partial class AutonomousTestWorker(
             },
             ["FarmAlignment"] = async () =>
             {
-    if (await TryFarmAlignmentAsync(currentAgentId, sessionState, situation, currentSector, starDockSector, cancellationToken)
+    if (CorpPlaystyle.MayMakePlanets(CorpPlaystyle.Evil, situation.Snapshot?.Alignment) &&
+                await TryFarmAlignmentAsync(currentAgentId, sessionState, situation, currentSector, starDockSector, cancellationToken)
                     .ConfigureAwait(false) is { } alignmentResult)
             {
                 return alignmentResult;

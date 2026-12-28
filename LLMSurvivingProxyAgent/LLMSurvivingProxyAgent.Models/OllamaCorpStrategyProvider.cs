@@ -91,6 +91,16 @@ public sealed class OllamaCorpStrategyProvider(
         Prefer small, evidence-based changes; keep the current setting when the evidence is thin. Return JSON only.
         """;
 
+    /// <summary>Added for an evil corp only; it overrides what the brief says for the good side.</summary>
+    public const string EvilBrief = """
+
+        This corp plays evil: go by the digest's playstyle, and where it differs from the text above, this paragraph counts.
+        Members still turning lose alignment first (rule PlayEvil: colonists dumped in space, one-fighter port attacks): keep PlayEvil at
+        normal or high until all have turned. Never advise a Federal Commission, an Enterprise, port upgrades or hunting villains: each needs or
+        raises good alignment. Hunts go for good-ranked aliens outside FedSpace, and FedSpace is no refuge for an evil member. Income is World
+        Trade and stealing Equipment from ports. Write lessons about what evil play earned or cost.
+        """;
+
     /// <summary>
     /// The rule vocabulary for the brief (step 3 of docs/POLICY_PRIORITY_GAP_ANALYSIS.md): the work rules a strategist may reorder or
     /// hold, the priority themes, and what the safety rules are (fixed).
@@ -133,18 +143,17 @@ public sealed class OllamaCorpStrategyProvider(
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(digest);
-        if (!string.Equals(configuration.Provider, Id, StringComparison.OrdinalIgnoreCase))
+        if (!LlmBackends.IsSupported(configuration.Provider))
         {
             throw new ArgumentException($"Provider '{configuration.Provider}' is not supported.", nameof(configuration));
         }
         ArgumentException.ThrowIfNullOrWhiteSpace(configuration.Model);
 
-        var endpoint = new Uri(configuration.Endpoint.ToString().TrimEnd('/') + "/api/chat");
         JsonElement requestSchema = SchemaFor(digest);
         var messages = new[]
         {
-            new OllamaMessage("system", SystemPrompt + RuleBrief()),
-            new OllamaMessage("user", JsonSerializer.Serialize(digest, JsonOptions))
+            new LlmChatMessage("system", SystemPrompt + (digest.Playstyle is null ? string.Empty : EvilBrief) + RuleBrief()),
+            new LlmChatMessage("user", JsonSerializer.Serialize(digest, JsonOptions))
         };
         string interactionId = Guid.NewGuid().ToString("N");
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
@@ -158,26 +167,15 @@ public sealed class OllamaCorpStrategyProvider(
             configuration.Model, 1, startedAt, startedAt, prompt, string.Empty, false, null) { IsInProgress = true });
         try
         {
-            using var response = await httpClient.PostAsJsonAsync(
-                endpoint,
-                new OllamaChatRequest(configuration.Model, false, requestSchema, messages,
-                    LlmBackends.ForStrategicReview(configuration).Think,
-                    new OllamaContextOptions(OllamaContextWindow.For(configuration.Model))),
-                JsonOptions,
+            LlmChatResult result = await new LlmChatClient(httpClient).ChatAsync(configuration,
+                new LlmChatRequest("the corp strategy", messages, requestSchema) { Think = LlmBackends.ForStrategicReview(configuration).Think },
                 cancellationToken).ConfigureAwait(false);
-            responseBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
+            responseBody = result.RawResponse;
+            if (string.IsNullOrWhiteSpace(result.Content))
             {
-                throw new HttpRequestException(
-                    $"Ollama returned HTTP {(int)response.StatusCode} for the corp strategy: {responseBody[..Math.Min(500, responseBody.Length)]}",
-                    null, response.StatusCode);
+                throw new InvalidDataException($"{configuration.Provider} returned an empty corp strategy.");
             }
-            var payload = JsonSerializer.Deserialize<OllamaChatResponse>(responseBody, JsonOptions);
-            if (string.IsNullOrWhiteSpace(payload?.Message?.Content))
-            {
-                throw new InvalidDataException("Ollama returned an empty corp strategy.");
-            }
-            CorpStrategyDirectives directives = Parse(payload.Message.Content);
+            CorpStrategyDirectives directives = Parse(result.Content);
             succeeded = true;
             return directives with { InteractionId = interactionHistory is null ? null : interactionId };
         }
@@ -334,14 +332,5 @@ public sealed class OllamaCorpStrategyProvider(
         }
         """).RootElement.Clone();
 
-    private sealed record OllamaChatRequest(
-        string Model,
-        bool Stream,
-        JsonElement Format,
-        IReadOnlyList<OllamaMessage> Messages,
-        bool? Think,
-        OllamaContextOptions Options);
 
-    private sealed record OllamaMessage(string Role, string Content);
-    private sealed record OllamaChatResponse(OllamaMessage? Message);
 }

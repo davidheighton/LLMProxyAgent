@@ -384,7 +384,7 @@ public sealed class OllamaAutonomousTestActionProvider(
                 This is advice only and must fit the active objective and your assigned duties.
                 """;
         }
-        else if (LlmBackends.IsOllamaModel(configuration, LlmBackends.FastPilotModel))
+        else if (LlmBackends.UsesShortPilotPrompt(configuration))
         {
             if (actions is ["none", "requestShipInformation"])
                 systemPrompt = StatusPilotPrompt;

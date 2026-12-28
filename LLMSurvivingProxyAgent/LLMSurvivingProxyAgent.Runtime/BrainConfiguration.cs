@@ -8,14 +8,15 @@ namespace LLMSurvivingProxyAgent.Runtime;
 /// Resolves each brain's model server from configuration, so the Pilot can run a very small, fast model while the
 /// Strategic brain runs a larger one that deliberates.
 /// <code>
-/// Brains:{Pilot|Strategic|Reactive}:Backend    Ollama (default) | LlamaCpp
+/// Brains:{Pilot|Strategic|Reactive}:Backend    Ollama (default) | LlamaCpp | LmStudio
 /// Brains:{brain}:Endpoint                      defaults: Ollama Reasoning:OllamaEndpoint (http://127.0.0.1:11434/);
 ///                                              LlamaCpp Reasoning:LlamaCpp:{brain}Endpoint, else
-///                                              Pilot/Reactive http://127.0.0.1:8081/, Strategic http://127.0.0.1:8082/
-/// Brains:{brain}:Model                         model name (an Ollama tag, or the llama-server --alias)
-/// Brains:{brain}:Thinking                      true/false; default: Strategic on llama.cpp deliberates, others unset
+///                                              Pilot/Reactive http://127.0.0.1:8081/, Strategic http://127.0.0.1:8082/;
+///                                              LmStudio Reasoning:LmStudioEndpoint (http://127.0.0.1:1234/), one server for all
+/// Brains:{brain}:Model                         model name (an Ollama tag, the llama-server --alias, or LM Studio's model key)
+/// Brains:{brain}:Thinking                      true/false; default: Strategic on llama.cpp deliberates, LM Studio off, others unset
 /// Brains:{brain}:MaxTokens                     generation cap; default: Strategic on llama.cpp 4096, others unset
-/// Brains:{brain}:Temperature                   sampling temperature; default: Pilot/Reactive on llama.cpp 0.2
+/// Brains:{brain}:Temperature                   sampling temperature; default: Pilot/Reactive on llama.cpp and LM Studio 0.2
 ///                                              (decisions should be consistent), otherwise the server default
 /// </code>
 /// <c>Reasoning:Backend</c> sets the default backend for every brain.
@@ -35,6 +36,7 @@ public static class BrainConfiguration
     public const string Reactive = "Reactive";
 
     public const string DefaultOllamaEndpoint = "http://127.0.0.1:11434/";
+    public const string DefaultLmStudioEndpoint = "http://127.0.0.1:1234/";
     public const string DefaultLlamaCppPilotEndpoint = "http://127.0.0.1:8081/";
     public const string DefaultLlamaCppStrategicEndpoint = "http://127.0.0.1:8082/";
     public const int DefaultStrategicDeliberationTokens = 4096;
@@ -49,10 +51,12 @@ public static class BrainConfiguration
         string backendText = configuration[$"{section}:Backend"] ?? configuration["Reasoning:Backend"] ?? LlmBackends.Ollama;
         string backend = LlmBackends.Normalize(backendText)
             ?? throw new InvalidOperationException(
-                $"{section}:Backend '{backendText}' is not supported; use {LlmBackends.Ollama} or {LlmBackends.LlamaCpp}.");
+                $"{section}:Backend '{backendText}' is not supported; use {LlmBackends.Ollama}, {LlmBackends.LlamaCpp} or {LlmBackends.LmStudio}.");
 
         string endpointText = configuration[$"{section}:Endpoint"] ?? (backend == LlmBackends.Ollama
             ? configuration["Reasoning:OllamaEndpoint"] ?? DefaultOllamaEndpoint
+            : backend == LlmBackends.LmStudio
+            ? configuration["Reasoning:LmStudioEndpoint"] ?? DefaultLmStudioEndpoint
             : configuration[$"Reasoning:LlamaCpp:{brain}Endpoint"] ??
               (brain == Strategic ? DefaultLlamaCppStrategicEndpoint : DefaultLlamaCppPilotEndpoint));
         if (!Uri.TryCreate(endpointText, UriKind.Absolute, out Uri? endpoint) ||
@@ -69,7 +73,7 @@ public static class BrainConfiguration
             ? bool.TryParse(thinkingText, out bool parsed)
                 ? parsed
                 : throw new InvalidOperationException($"{section}:Thinking must be true or false.")
-            : brain == Strategic && backend == LlmBackends.LlamaCpp ? true : null;
+            : brain == Strategic && backend == LlmBackends.LlamaCpp ? true : backend == LlmBackends.LmStudio ? false : null;
 
         int? maxTokens = configuration[$"{section}:MaxTokens"] is { Length: > 0 } maxTokensText
             ? int.TryParse(maxTokensText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int tokens) && tokens > 0
@@ -82,7 +86,7 @@ public static class BrainConfiguration
               value is >= 0 and <= 2
                 ? value
                 : throw new InvalidOperationException($"{section}:Temperature must be a number from 0 to 2.")
-            : brain != Strategic && backend == LlmBackends.LlamaCpp ? DefaultDecisionTemperature : null;
+            : brain != Strategic && backend is (LlmBackends.LlamaCpp or LlmBackends.LmStudio) ? DefaultDecisionTemperature : null;
 
         return new ModelConfiguration(backend, model, endpoint)
         {

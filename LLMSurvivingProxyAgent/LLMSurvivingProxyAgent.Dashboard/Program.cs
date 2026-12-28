@@ -418,7 +418,8 @@ public static class DashboardApplication
                 fedBanterProvider: serviceProvider.GetService<IFedBanterProvider>(),
                 tacticalJournal: serviceProvider.GetService<ITacticalJournal>(),
                 interactionHistory: serviceProvider.GetRequiredService<ILlmInteractionHistoryStore>(),
-                pilotChoiceProvider: serviceProvider.GetService<IPilotChoiceProvider>());
+                pilotChoiceProvider: serviceProvider.GetService<IPilotChoiceProvider>(),
+                strategicModelTemplate: strategicBrain);
         }
 
         if (autonomousTestingAutoStart)
@@ -605,7 +606,7 @@ public static class DashboardApplication
                         ? "Meridian"
                         : autonomousTestAgentId,
                 Description = "Persistent TradeWars player",
-                PreferredProvider = "Ollama",
+                PreferredProvider = pilotBrain.Provider,
                 PreferredModel = pilotBrain.Model
             };
             activeAgent.Journal.Add(new AgentJournalEntry(

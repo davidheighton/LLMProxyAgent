@@ -50,12 +50,16 @@ public sealed record LlmChatResult(
 /// llama.cpp constrains the whole generation with the JSON-schema grammar, so a model cannot think and then answer
 /// in one call. When reasoning is requested there, the client deliberates first: one unconstrained call with
 /// thinking on, then a schema-constrained call (thinking off) that sees that reasoning. Ollama handles thinking
-/// and the schema together in one call.
+/// and the schema together in one call, and so does LM Studio, which speaks the same API as llama.cpp with its own thinking switch.
 /// </para>
 /// </summary>
 public sealed class LlmChatClient(HttpClient httpClient)
 {
     private const int MaximumDeliberationCharacters = 12_000;
+
+    /// <summary>LM Studio generates until the context is full when no limit is sent.</summary>
+    public const int LmStudioAnswerTokens = 4_096;
+    public const int LmStudioThinkingTokens = 8_192;
 
     private static readonly JsonSerializerOptions RequestJsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -90,6 +94,9 @@ public sealed class LlmChatClient(HttpClient httpClient)
                 // reasoning templates (e.g. Qwen3) do not open one.
                 : await SendLlamaCppAsync(configuration, request, constrain: true, think: false, cancellationToken)
                     .ConfigureAwait(false),
+            // LM Studio keeps the reasoning apart from the answer, so one call can think and still follow the schema.
+            LlmBackends.LmStudio => await SendLlamaCppAsync(configuration, request, constrain: true, request.Think == true, cancellationToken)
+                .ConfigureAwait(false),
             _ => throw new ArgumentException($"Provider '{configuration.Provider}' is not supported.", nameof(configuration))
         };
     }
@@ -208,7 +215,8 @@ public sealed class LlmChatClient(HttpClient httpClient)
             ["stream"] = false,
             ["messages"] = JsonSerializer.SerializeToNode(request.Messages, RequestJsonOptions)
         };
-        if (request.MaxTokens is { } maxTokens)
+        bool lmStudio = LlmBackends.IsLmStudio(configuration);
+        if ((request.MaxTokens ?? (lmStudio ? think == true ? LmStudioThinkingTokens : LmStudioAnswerTokens : null)) is { } maxTokens)
         {
             body["max_tokens"] = maxTokens;
         }
@@ -233,14 +241,24 @@ public sealed class LlmChatClient(HttpClient httpClient)
                 }
             };
         }
-        if (think is { } enableThinking)
+        if (lmStudio)
+        {
+            // It ignores chat_template_kwargs: with that switch alone Qwen3.5-4B spent all 600 tokens thinking and gave no answer
+            // (trial of 2026-12-28). Without the field the model thinks.
+            if (think != true)
+            {
+                body["reasoning_effort"] = "none";
+            }
+        }
+        else if (think is { } enableThinking)
         {
             // Honoured by templates that support it (Qwen3 and similar) when llama-server runs with --jinja.
             body["chat_template_kwargs"] = new JsonObject { ["enable_thinking"] = enableThinking };
         }
 
         var stopwatch = Stopwatch.StartNew();
-        string responseBody = await PostAsync(endpoint, body, "llama.cpp", request.Purpose, cancellationToken)
+        string server = lmStudio ? "LM Studio" : "llama.cpp";
+        string responseBody = await PostAsync(endpoint, body, server, request.Purpose, cancellationToken)
             .ConfigureAwait(false);
         stopwatch.Stop();
 
@@ -251,7 +269,13 @@ public sealed class LlmChatClient(HttpClient httpClient)
         }
         catch (JsonException exception)
         {
-            throw new InvalidDataException($"llama.cpp returned a malformed response for {request.Purpose}.", exception);
+            throw new InvalidDataException($"{server} returned a malformed response for {request.Purpose}.", exception);
+        }
+        if (lmStudio && payload?.Model is { Length: > 0 } answered && !string.Equals(answered, configuration.Model, StringComparison.OrdinalIgnoreCase))
+        {
+            // Asked for a model it does not have, it answers with whichever one is loaded and reports no error.
+            throw new InvalidDataException(
+                $"LM Studio answered {request.Purpose} with '{answered}', not '{configuration.Model}'. Load that model, or correct the brain's model name.");
         }
 
         OpenAiChoice? choice = payload?.Choices?.FirstOrDefault();
@@ -326,6 +350,7 @@ public sealed class LlmChatClient(HttpClient httpClient)
         [property: JsonPropertyName("load_duration")] long? LoadDuration);
 
     private sealed record OpenAiChatResponse(
+        string? Model,
         IReadOnlyList<OpenAiChoice>? Choices,
         OpenAiUsage? Usage);
 

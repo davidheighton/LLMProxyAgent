@@ -57,7 +57,7 @@ public sealed partial class AutonomousTestWorker
     private ModelConfiguration? ConversationModel() =>
         SmallBrain() is { } small ? small
         : !string.IsNullOrWhiteSpace(strategicModelName)
-            ? new ModelConfiguration("Ollama", strategicModelName, modelEndpoint)
+            ? StrategistModel(strategicModelName)
             : pilotModelTemplate ?? identityModelTemplate;
 
     private async Task<AutonomousTestActionResult?> TrySayFedBanterAsync(

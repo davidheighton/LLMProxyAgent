@@ -224,3 +224,48 @@ server loss in three games, so back up the TWGS data regularly while a corp play
 - Nothing from an old map reaches a new corp: maps, bus, treasury, farm sites and port lists are per member or per team id. The playbook
   memories ("veteran", "veteran-b") are shared, but empty (see `LONG_TERM_ISSUES.md`).
 - The odds of alien hulls hold from game to game (Vor'Cha 1.89-1.92 on the first server, 1.905 here), so a new corp starts with them.
+
+# Lessons from the fourth Game X (corp-c and corp-d, 2026-12-27 to 2026-12-28)
+
+Two corps of three played for 20.5 hours. A power outage took the server down on 2026-12-28 at 05:11 UTC; it came back without the characters
+(user, 2026-12-28). It is the third game in a row ended by a server loss.
+
+## How the game went
+
+| Milestone (hours after the start) | corp-c | corp-d |
+|---|---|---|
+| Home sector chosen | 0.3 | 0.3 |
+| CEO in a Merced, then a Defiant FlagShip | 1.7, then 4.0 | 1.8, then 4.2 |
+| First colonists on a home planet | 1.8 | 2.2 |
+| First citadel | 5.3 | 7.0 |
+| Earners' deposits accepted | about 9.5 | about 11.5 |
+| Capture pilot in a Soyuz | 19.0 | 19.7 |
+| Ships captured | 5 (two Marauders) | 1, and its Soyuz lost to N'pok |
+
+The third game's first captures took seven days, so the capture pilot at a 60M treasury works. What held it back was how slowly the treasury started.
+
+## What cost the most time, and what a new game has from its first hour
+
+| Loss | Seen | In the code since |
+|---|---|---|
+| The CEO sat at home for most of eight hours (12:00 to 20:00) while one ship carried every colonist | active in 4 to 19 minutes of most hours checked | the pilot's menu offers colonist runs (first taken 02:35, 18 hours in) |
+| Every deposit refused: the treasury planet had no 10,000 fighters | 20 refusals over 6.5 hours, 17 over 8.5 | the CEO posts the guard before it banks |
+| The hauler's holds full of Fuel Ore it had no jump for | corp-c: 82 trips with 20 colonists instead of 100, two hours; corp-d: 57 or 75 of 100 | a colonizer under 1,000 alignment empties them first |
+| Hauling sector by sector | 75 to 140 seconds a delivery | express routes: 16 to 25 seconds, 100 to 160 deliveries an hour |
+
+None of these four was in place when this game began. Check each of them in the first three hours of the next one.
+
+## What to carry into the next game
+
+- **Back the server up.** The last three games all ended with lost TWGS data. A copy of the game's data folder every few hours, on another disk,
+  and a battery supply would have saved this one. The agents cannot do it: the server is not on this machine.
+- **The first 2,000,000 colonists set the pace.** They open the citadel, which opens the treasury, which pays for the capture pilot.
+- **"187 hops from Terra" was not so.** The home choice counts hops on the few warps known in the first 20 minutes. Corp-d's real trips were
+  12 out and 17 to 25 back, corp-c's 13 each way (its choice said 61). Do not judge a home by that figure.
+- **An alien's fire can be priced:** each fighter it throws costs its offensive odds over our defensive odds. See `LONG_TERM_ISSUES.md`, "Built 06:32".
+- **A capture pilot must not wait beside its target.** N'pok took 115,442 from the Soyuz and 37,209 from its partner in five and three volleys.
+
+## Setup of the fifth game
+
+`corps.json` has `corp-e` (Meridian Collective, memory "veteran") and `corp-f` (Halcyon Syndicate, memory "veteran-b"), both without a batch.
+Once the game is reset: `Corp.ps1 create -Corp corp-e`, and `-Corp corp-f` when its three members are in the game.

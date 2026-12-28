@@ -67,7 +67,7 @@ public sealed partial class AutonomousTestWorker
     private ModelConfiguration? SmallBrain() =>
         string.IsNullOrWhiteSpace(_identityModelName) ? null
         : (identityModelTemplate ?? new ModelConfiguration(LlmBackends.Ollama, _identityModelName, modelEndpoint)) with { Model = _identityModelName } is var brain &&
-          string.Equals(brain.Provider, LlmBackends.Ollama, StringComparison.OrdinalIgnoreCase) ? brain : null;
+          LlmBackends.IsSupported(brain.Provider) ? brain : null;
 
     /// <summary>Whether the pilot ordered a deposit that is still worth the visit.</summary>
     private bool PilotBanks(long credits, long keep) =>

@@ -126,7 +126,7 @@ public sealed partial class AutonomousTestWorker
         _nextStrategyAt = DateTimeOffset.UtcNow + CorpStrategist.Interval;
         CorpStrategyDigest digest = await BuildStrategyDigestAsync(currentAgentId, situation, solo, cancellationToken).ConfigureAwait(false) with { WokenBy = wokenBy };
         _treasuryAtLastStrategy = _lastTreasuryBalance;
-        var model = new ModelConfiguration("Ollama", strategicModelName, modelEndpoint);
+        var model = StrategistModel(strategicModelName);
         ICorpStrategyProvider provider = corpStrategyProvider;
         _strategyTask = Task.Run(() => provider.AdviseAsync(model, digest, CancellationToken.None), CancellationToken.None);
         statusStore?.SetActivity(currentAgentId, wokenBy is null
@@ -200,6 +200,7 @@ public sealed partial class AutonomousTestWorker
             _team.RivalPosture.ToString().ToLowerInvariant())
         {
             RequestingAgentId = currentAgentId,
+            Playstyle = CorpPlaystyle.Describe(CorpPlaystyle.Evil, _corpAlignments),
             TreasuryNow = CorpStrategist.TreasuryNow(_lastTreasuryBalance, solo, _team.EarnerMode,
                 (long)Tunable("earner.on_below"), (long)Tunable("earner.off_above")),
             HomePlanets = _homeCitadelPlanets.Select(planet => CorpStrategist.HomePlanet(planet.Name, planet.Level,
