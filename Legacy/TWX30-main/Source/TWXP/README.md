@@ -1,6 +1,6 @@
 # TWX Proxy UI (TWXP)
 
-Cross-platform UI and proxy server for TWX Proxy 3.0 using .NET MAUI.
+Cross-platform UI and proxy server for TWX Proxy 3.0 using Avalonia.
 
 ## Features
 
@@ -37,7 +37,7 @@ TWXP/
 
 ### Prerequisites
 
-- .NET 8.0 SDK
+- .NET 10 SDK
 - Visual Studio 2022 (Windows) or Visual Studio for Mac
 - macOS 14.0+ or Windows 10.0.19041.0+
 
@@ -48,16 +48,16 @@ TWXP/
 dotnet build
 
 # Build for macOS
-dotnet build -f net8.0-maccatalyst
+dotnet build -f net10.0
 
 # Build for Windows
-dotnet build -f net8.0-windows10.0.19041.0
+dotnet build -f net10.0
 
 # Run on macOS
-dotnet run -f net8.0-maccatalyst
+dotnet run -f net10.0
 
 # Run on Windows
-dotnet run -f net8.0-windows10.0.19041.0
+dotnet run -f net10.0
 ```
 
 ## Configuration Storage
