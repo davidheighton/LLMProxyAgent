@@ -24,6 +24,7 @@ public static class CorpStrike
 
     /// <summary>
     /// What an alien's own fire destroys during a fight, for each fighter it has: Lokis 1.3, Tebu Qiihuch 1.0, Vannak 1.2, Lous 2.1 (2026-12-26).
+    /// Only for a hull whose odds are not known; otherwise <see cref="SoloHuntLosses"/> uses <see cref="CapturePrize.FireRate"/>.
     /// </summary>
     public const double ReturnFirePerFighter = 1.25;
 
@@ -39,40 +40,59 @@ public static class CorpStrike
 
     /// <summary>
     /// What an alien's own fire takes from the capture pilot in a strike, for each fighter the alien had when it was called. 21 strikes from 2026-12-05 to
-    /// 28 took 0 to 0.95, half of them under 0.3 and 19 of them 0.6 or less. The hull does not tell which: Vor'Chas took 0 to 0.95, and a rate per hull
-    /// foretold a strike no better than one rate for all.
+    /// 28 took 0 to 0.95, half of them under 0.3 and 19 of them 0.6 or less. Vor'Chas alone took 0 to 0.95: how many fighters an alien throws is chance and
+    /// depends on who fires at it, so the totals hide the exact rate per fighter thrown (<see cref="CapturePrize.FireRate"/>).
     /// </summary>
     public const double StrikeFireOnPilot = 0.6;
 
     /// <summary>The same for the defender, who leaves when its salvos are done: 0 to 0.58 in 19 strikes, 16 of them 0.35 or less.</summary>
     public const double StrikeFireOnDefender = 0.35;
 
+    /// <summary>
+    /// The share of its fighters an alien throws at us before our waves have killed the rest: it answers each wave with a random part of what is left, up to
+    /// about 15,000, and these are gone too. Mean 0.36 and nine in ten under 0.64 in 55 fights with 10,000 or more; at 0.4 a fight's losses were foretold
+    /// within 5,400 fighters on average, where the general formula above missed by 38,000.
+    /// </summary>
+    public const double ShareThrown = 0.4;
+
+    /// <summary>What a fight may take over the alien's fighters times the worse of the two rates: 73 of 78 fights stayed under it, the others were small.</summary>
+    public const double WorstCaseMargin = 1.1;
+
+    /// <summary>Fighters (and shields) a solo fight is expected to cost. <paramref name="fireRate"/> is <see cref="CapturePrize.FireRate"/>, null when unknown.</summary>
+    public static double SoloHuntLosses(int alienFighters, double lossPerKill, double? fireRate = null) =>
+        fireRate is { } fire
+            ? Math.Max(0, alienFighters) * ((1 - ShareThrown) * Math.Max(0, lossPerKill) + ShareThrown * fire)
+            : Math.Max(0, alienFighters) * Math.Max(0, lossPerKill) + ReturnFireLosses(alienFighters);
+
     /// <summary>What a solo fight is expected to cost in replacement fighters: our waves and the alien's fire.</summary>
-    public static long SoloHuntCost(int alienFighters, double lossPerKill) =>
-        (long)Math.Ceiling((Math.Max(0, alienFighters) * Math.Max(0, lossPerKill) + ReturnFireLosses(alienFighters)) * FighterReplacementCost);
+    public static long SoloHuntCost(int alienFighters, double lossPerKill, double? fireRate = null) =>
+        (long)Math.Ceiling(SoloHuntLosses(alienFighters, lossPerKill, fireRate) * FighterReplacementCost);
 
     /// <summary>
     /// Whether a sighting is worth the trip: unknown strength may go and look (user, 2026-11-30: small unknown hulls such as
     /// the Breen Tradeship are worth capturing to learn their stats); the scan on arrival decides the fight.
     /// </summary>
-    public static bool SoloHuntTripAffordable(int reportedFighters, double lossPerKill, long? budget) =>
-        budget is not null && (reportedFighters <= 0 || SoloHuntAffordable(reportedFighters, lossPerKill, budget));
+    public static bool SoloHuntTripAffordable(int reportedFighters, double lossPerKill, long? budget, double? fireRate = null) =>
+        budget is not null && (reportedFighters <= 0 || SoloHuntAffordable(reportedFighters, lossPerKill, budget, fireRate));
 
     /// <summary>A solo fight goes ahead only on a target of known strength whose expected cost fits the CEO's budget.</summary>
-    public static bool SoloHuntAffordable(int alienFighters, double lossPerKill, long? budget) =>
-        budget is { } allowed && alienFighters > 0 && SoloHuntCost(alienFighters, lossPerKill) <= allowed;
+    public static bool SoloHuntAffordable(int alienFighters, double lossPerKill, long? budget, double? fireRate = null) =>
+        budget is { } allowed && alienFighters > 0 && SoloHuntCost(alienFighters, lossPerKill, fireRate) <= allowed;
 
     /// <summary>
     /// Interdictor tactic 4: the capture pilot's hull holds at least twice the alien's fighters, and the expected losses at the
-    /// hull's own rate, and to the alien's fire, leave the defender's reserve intact. Such a fight needs no defender and no solo-hunt budget.
+    /// hull's own rate, and to the alien's fire, leave the defender's reserve intact. With the alien's fire rate known that is its worst case: every fighter
+    /// it has costs us one of the two rates, whether our wave kills it or it is thrown at us. Such a fight needs no defender and no solo-hunt budget.
     /// </summary>
-    public static bool SoloCaptureByStrength(int ourFighters, int alienFighters, double lossPerKill) =>
+    public static bool SoloCaptureByStrength(int ourFighters, int alienFighters, double lossPerKill, double? fireRate = null) =>
         alienFighters > 0 && lossPerKill > 0 && ourFighters >= alienFighters * 2L &&
-        alienFighters * lossPerKill + ReturnFireLosses(alienFighters) <= ourFighters - DefenderReserve;
+        (fireRate is { } fire
+            ? alienFighters * Math.Max(lossPerKill, fire) * WorstCaseMargin
+            : SoloHuntLosses(alienFighters, lossPerKill)) <= ourFighters - DefenderReserve;
 
     /// <summary>Why no strike goes to an alien of this size: it is the pilot's own to take, or beyond both ships.</summary>
-    public static string NotStruckBecause(int alienFighters, int capturerFighters, double lossPerKill) =>
-        alienFighters < MinimumTargetFighters || SoloCaptureByStrength(capturerFighters, alienFighters, lossPerKill)
+    public static string NotStruckBecause(int alienFighters, int capturerFighters, double lossPerKill, double? fireRate = null) =>
+        alienFighters < MinimumTargetFighters || SoloCaptureByStrength(capturerFighters, alienFighters, lossPerKill, fireRate)
             ? "the capture pilot can hunt it alone"
             : "too many for two ships";
 
@@ -140,7 +160,8 @@ public static class CorpStrike
         int defenderFighters,
         (double Rate, bool Calculated) loss,
         int capturerReserve,
-        double? defenderRate = null)
+        double? defenderRate = null,
+        double? fireRate = null)
     {
         // The alien fires from the moment both ships arrive, with all it has. Left out of the pilot's share, corp-d's was left 65,280 of N'pok's 67,216
         // fighters and lost its Soyuz (2026-12-28 04:55).
@@ -153,7 +174,7 @@ public static class CorpStrike
         int leave = loss.Calculated
             ? (int)Math.Floor((capturerFighters - capturerReserve) / (loss.Rate * 1.3))
             : capturerFighters / UnknownHullFinishOdds;
-        if (leave >= alienFighters && SoloCaptureByStrength(capturerFighters, alienFighters, loss.Rate))
+        if (leave >= alienFighters && SoloCaptureByStrength(capturerFighters, alienFighters, loss.Rate, fireRate))
         {
             return null; // the capture pilot's own hunt can take it
         }

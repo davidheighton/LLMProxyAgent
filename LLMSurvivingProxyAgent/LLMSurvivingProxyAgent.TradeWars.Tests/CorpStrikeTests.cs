@@ -156,6 +156,52 @@ public sealed class SoloHuntBudgetTests
         Assert.Null(AutonomousTestWorker.OwnFightersRemaining(["You destroyed 10,897 enemy fighters, 9,140 remain."]));
     }
 
+    /// <summary>The rate at which each alien's fire took our fighters, measured shot by shot in the logs of December 2026.</summary>
+    [Theory]
+    [InlineData("Romulen D'deridex Warbird", 1.3, 2.47)]       // the Soyuz
+    [InlineData("Romulen D'deridex Warbird", 1.9, 1.68)]       // the Galaxy
+    [InlineData("Klingon Vor'Cha Attack Cruiser", 2.1, 1.59)]  // a Warbird of ours
+    [InlineData("Ferengi Marauder", 1.3, 1.45)]
+    [InlineData("Ferengi Marauder", 1.9, 1.0)]                 // the Saber
+    [InlineData("Cardassian Hideki", 1.3, 3.14)]
+    public void AnAliensFireFollowsTheTwoHullsOdds(string hull, double ourDefense, double measured) =>
+        Assert.InRange(CapturePrize.FireRate(hull, ourDefense)!.Value, measured * 0.96, measured * 1.04);
+
+    [Fact]
+    public void AHullWithoutASheetKeepsTheGeneralFormula()
+    {
+        Assert.Null(CapturePrize.FireRate("Breen Interdictor Warship", 1.3));
+        Assert.Null(CapturePrize.FireRate("Ferengi Marauder", null));
+        Assert.Equal(CorpStrike.SoloHuntCost(35_816, 1.5), CorpStrike.SoloHuntCost(35_816, 1.5, null));
+    }
+
+    /// <summary>Whole solo fights of the Soyuz: fighters and shields gone in our waves and to the alien's fire.</summary>
+    [Theory]
+    [InlineData("Marauder", 59_840, 1.13, 77_075)]
+    [InlineData("Marauder", 52_883, 1.13, 71_236)]
+    [InlineData("Marauder", 50_455, 1.13, 72_104)]
+    [InlineData("Battle Cruiser", 59_992, 0.93, 70_886)]
+    [InlineData("K'Vort Bird of Prey", 65_075, 1.0, 82_940)]
+    [InlineData("D'deridex Warbird", 48_860, 1.4, 87_093)]
+    public void AFightsLossesAreForetoldFromTheHulls(string hull, int alien, double ownRate, int lost)
+    {
+        double expected = CorpStrike.SoloHuntLosses(alien, ownRate, CapturePrize.FireRate(hull, 1.3));
+        Assert.InRange(expected, lost * 0.8, lost * 1.25);
+        Assert.True(CorpStrike.SoloHuntLosses(alien, ownRate) > lost * 1.25); // the general formula asks far more
+    }
+
+    [Fact]
+    public void AFullSoyuzTakesAMarauderAloneButNotAWarbird()
+    {
+        double? marauder = CapturePrize.FireRate("Marauder", 1.3), warbird = CapturePrize.FireRate("D'deridex Warbird", 1.3);
+        Assert.False(CorpStrike.SoloCaptureByStrength(130_000, 59_994, 1.13)); // before: 134,000 expected
+        Assert.True(CorpStrike.SoloCaptureByStrength(130_000, 59_994, 1.13, marauder));
+        Assert.False(CorpStrike.SoloCaptureByStrength(119_000, 59_994, 1.13, marauder)); // still twice the alien's fighters
+        Assert.False(CorpStrike.SoloCaptureByStrength(130_000, 60_000, 1.4, warbird));
+        Assert.Null(CorpStrike.Plan(59_994, 130_000, 60_000, (1.13, true), 2_000, 0.8, marauder)); // so it needs no strike
+        Assert.Equal("the capture pilot can hunt it alone", CorpStrike.NotStruckBecause(59_994, 130_000, 1.13, marauder));
+    }
+
     [Fact]
     public void ADistressCallIsMadeOnlyWhenThePilotWouldAnswer()
     {

@@ -11,7 +11,7 @@ The code for these is new and has had little or no play:
 - Prize calls: the named mate comes at once, the others after 45 seconds. Does the ship stay, and is it taken?
 - Capturing an empty ship with small shots, and the smaller finishing waves (0.45 times what the prompt shows).
 - Capture pilots leave big aliens within a second or two, and still capture.
-- The cost of return fire against the 1.25 estimate.
+- The cost of a solo fight against the estimate from both hulls' odds ("Built 06:32" below).
 - The CEO's planet sell-off: whether it makes a trip that pays.
 - A second hull of the same kind gets its own name ("MC NovaB 01").
 - The notice after a server rollback, and radio messages waiting for a dialog under way.
@@ -203,6 +203,13 @@ The code for these is new and has had little or no play:
   cold trail for a fresh one 12 times in 12, and otherwise mostly took the first on the list. Watch live: how often there are two to choose from,
   answers later than five seconds, and whether its picks end in an empty sector less often. It cannot decline a hunt. Still without the
   pilot: the fuel haul, scouting, refits and calling a strike.
+  Built 06:32, not live: solo hunts are priced from both hulls' odds. Read shot by shot from 61 GB of terminal logs (268 waves): after each of our waves the
+  alien throws a random part of the fighters it has left at us, up to about 15,000, and those are used up. Each one costs us its offensive odds over our
+  defensive odds (207 shots, median 1.005 of that, 88% within a tenth). So a fight costs about alien x (0.6 x our own rate + 0.4 x its rate), and at worst
+  alien x the larger rate. Mean error over 55 fights 5,400 fighters, where the old formula (1.25 per fighter less 8,000) was 38,000 too high on average.
+  Effect: a full Soyuz hunts a 60,000-fighter Marauder alone (cost 72,000 to 87,000 in seven fights) instead of asking for a strike, budgets allow more
+  hunts, and Warbirds stay about as they were. Hulls without a sheet (Breen Interdictor Warship) keep the old formula. Watch live: more solo hunts, and
+  the fighters left after each.
   Built 06:00, not live: a strike's plan counts the alien's own fire: 0.6 fighters per alien fighter against the capture pilot and 0.35 against the
   defender, set from 21 and 19 recorded strikes of 2026-12-05 to 28. The defender is priced at its own odds, and does half unless one ship cannot. A version
   of 05:52 with a rate per hull, taken from ten strikes, was dropped the same hour: on all strikes the hull foretold the fire no better than one rate (mean
@@ -329,8 +336,11 @@ The code for these is new and has had little or no play:
 - A new capture ship leaves the yard with 0 shields: the shield purchase waits for the yard's cooldown.
 - The game cuts a speaker's name to six letters on the radio; sector displays give the full name.
 - 25 economic boundaries were recorded as "unclear", so their results teach nothing.
-- Return fire differs from 0 to 3.3 fighters per alien fighter between solo fights, and the hull does not explain it (31 fights; the general formula is
-  right in sum: 0.84 of what it expects). Something else does: time in the sector, the alien's rank, our shields? Not looked into.
+- Strikes still use flat figures for the alien's fire (0.6 and 0.35 of its fighters). Its exact rate is known now (see "Built 06:32"); a plan made from the
+  waves each ship will fire, and from fire taken while waiting, could replace them. Judge it on the recorded strikes first.
+- An alien fires first in about a third of fights (18 of 53, one to three volleys), before our first wave. What sets it off is not known.
+- The attack check (1.3 times our own wave losses) allows fights whose worst case would take the whole ship: a Soyuz with 128,332 against a Warbird's 62,873
+  could lose 154,764 and lost about 112,000. All 14 or so on record were won, so it was left alone.
 - Idea (`ls-cimhunter-v20`): a port that vanishes between two port reports shows where a rival moved in. Not verified on this server.
 
 ## Decisions to make

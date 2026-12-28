@@ -8,19 +8,19 @@ namespace LLMSurvivingProxyAgent.Runtime;
 /// </summary>
 public static class CapturePrize
 {
-    /// <summary>An alien hull's maximum shields and defensive odds.</summary>
-    public sealed record HullSheet(string Name, int MaxShields, double DefensiveOdds);
+    /// <summary>An alien hull's maximum shields, defensive odds (what our waves lose to it) and offensive odds (what its own fire takes).</summary>
+    public sealed record HullSheet(string Name, int MaxShields, double DefensiveOdds, double OffensiveOdds);
 
     // Read from ships the corps captured in Game X in December 2026; the hulls captured again since show the same figures.
     private static readonly HullSheet[] Sheets =
     [
-        new("Assault Trader", 1_000, 1.4), new("B'rel Bird of Prey", 2_000, 1.2), new("Battle Cruiser", 2_000, 1.4),
-        new("Bioprobe", 100, 1.5), new("Bird of Prey", 1_600, 1.2), new("Cargo Vessel", 500, 1), new("D'Kora Marauder", 10_000, 1.8),
-        new("D'deridex Warbird", 10_000, 2.1), new("Defender", 4_000, 2), new("Dreadnaught", 1_500, 1.7), new("Freighter", 600, 1),
-        new("Galor", 6_000, 1.8), new("Hideki", 1_000, 1), new("Impulse Ship", 2_000, 1), new("K'Tinga Battle Cruiser", 2_000, 1.4),
-        new("K'Vort Bird of Prey", 4_000, 1.5), new("Keldon", 9_000, 1.7), new("Marauder", 5_000, 1.7), new("Negh'Var FlagShip", 12_000, 2.3),
-        new("Peregrine Interceptor", 1_000, 1), new("Raider", 3_000, 1.2), new("Science Vessel", 1_000, 1.2), new("Scout", 1_000, 1),
-        new("Tradeship", 1_500, 1), new("Vor'Cha Attack Cruiser", 10_000, 1.9), new("Warship", 1_500, 1.6)
+        new("Assault Trader", 1_000, 1.4, 1.2), new("B'rel Bird of Prey", 2_000, 1.2, 1.8), new("Battle Cruiser", 2_000, 1.4, 2.4),
+        new("Bioprobe", 100, 1.5, 2.5), new("Bird of Prey", 1_600, 1.2, 1.8), new("Cargo Vessel", 500, 1, 0.8), new("D'Kora Marauder", 10_000, 1.8, 1.9),
+        new("D'deridex Warbird", 10_000, 2.1, 3.2), new("Defender", 4_000, 2, 1), new("Dreadnaught", 1_500, 1.7, 1.5), new("Freighter", 600, 1, 0.8),
+        new("Galor", 6_000, 1.8, 1.4), new("Hideki", 1_000, 1, 4.1), new("Impulse Ship", 2_000, 1, 1.2), new("K'Tinga Battle Cruiser", 2_000, 1.4, 2.4),
+        new("K'Vort Bird of Prey", 4_000, 1.5, 2.5), new("Keldon", 9_000, 1.7, 2.4), new("Marauder", 5_000, 1.7, 1.9), new("Negh'Var FlagShip", 12_000, 2.3, 3.7),
+        new("Peregrine Interceptor", 1_000, 1, 1), new("Raider", 3_000, 1.2, 1.8), new("Science Vessel", 1_000, 1.2, 1), new("Scout", 1_000, 1, 1.2),
+        new("Tradeship", 1_500, 1, 1.2), new("Vor'Cha Attack Cruiser", 10_000, 1.9, 3.3), new("Warship", 1_500, 1.6, 2.1)
     ];
 
     /// <summary>The largest share of what the shields should take that a sized shot sends: short is repeated, over destroys.</summary>
@@ -47,6 +47,14 @@ public static class CapturePrize
     public static bool ReadsShields(string? hull) =>
         hull is not null && new[] { "Galaxy", "Negh'Var", "Vor'Cha", "Defiant" }
             .Any(name => hull.Contains(name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// What we lose for each fighter an alien throws at us: its offensive odds over our defensive odds. 207 answers to our waves in the terminal logs of
+    /// December 2026 give a median of 1.005 times this, 88% of them within a tenth: a Warbird took 2.47 a fighter from the Soyuz and 1.68 from the Galaxy.
+    /// Null for a hull without a sheet or a ship of ours whose odds are not known.
+    /// </summary>
+    public static double? FireRate(string? alienHull, double? ourDefensiveOdds) =>
+        SheetFor(alienHull) is { } sheet && ourDefensiveOdds is > 0 and { } defense ? sheet.OffensiveOdds / defense : null;
 
     /// <summary>
     /// Fighters one percent of the hull's shields takes. Checked against two empty ships: a Galor at 41% took 1,436 (this says

@@ -42,9 +42,10 @@ public static class CorpHuntValue
         double lossPerKill,
         IReadOnlyList<ShipSpec> specs,
         IReadOnlyCollection<string> parkedHulls,
-        IReadOnlyCollection<string> flownHulls)
+        IReadOnlyCollection<string> flownHulls,
+        double? fireRate = null)
     {
-        long captureCost = CorpStrike.SoloHuntCost(alienFighters, lossPerKill);
+        long captureCost = CorpStrike.SoloHuntCost(alienFighters, lossPerKill, fireRate);
         if (string.IsNullOrWhiteSpace(hull))
         {
             return new HuntAssessment(HuntClass.Skip, "hull not identified", captureCost, 0);
