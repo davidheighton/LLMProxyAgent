@@ -202,7 +202,8 @@ server loss in three games, so back up the TWGS data regularly while a corp play
 
   Class M is the cheapest to carry: about twenty loads of colonists and 7,500 units, against 40,000 units for class L.
 - **An alien's return fire is the main cost of a capture:** 0.23 (D'Kora Marauder) to 1.15 (D'deridex Warbird) of our fighters for each
-  of theirs. Estimates use 1.25 and allow 8,000 for shields.
+  of theirs. How many fighters it throws is chance; each one costs its offensive odds over our defensive odds. Estimates use that for hulls
+  with known odds, and 1.25 less 8,000 for shields for the others.
 - **The last shot decides between a prize and debris.** With at most a tenth of its fighters to spare it captured 33 of 33; with over a
   fifth to spare it nearly always destroyed the ship. The Soyuz does not show the enemy's shields, so its pilot holds the ship and calls a
   mate whose hull does (Galaxy, Negh'Var, Vor'Cha, Defiant).

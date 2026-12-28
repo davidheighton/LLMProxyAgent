@@ -2309,9 +2309,15 @@ public sealed partial class AutonomousTestWorker(
             : (_learnedLossPerKill, false);
     }
 
+    /// <summary>What we lose for each fighter this alien throws at us; null when its hull or ours has no known odds.</summary>
+    private double? AlienFireRate(string agentId, string? enemyHull) =>
+        CapturePrize.FireRate(enemyHull, _team.ShipTypes.TryGetValue(agentId, out string? ourHull)
+            ? CorpFleetPlanner.SpecFor(ourHull, _team.ShipSpecs)?.DefensiveOdds
+            : null);
+
     private StrikePlan? PlanStrike(string pilot, string defender, string? hull, int alienFighters, int ours) =>
         CorpStrike.Plan(alienFighters, ours, _team.ShipFighters.GetValueOrDefault(defender), LossPerKillAgainst(pilot, hull), CombatFighterReserve,
-            LossPerKillAgainst(defender, hull) is { Calculated: true } theirs ? theirs.Rate : null);
+            LossPerKillAgainst(defender, hull) is { Calculated: true } theirs ? theirs.Rate : null, AlienFireRate(pilot, hull));
 
     private async Task ResolveCombatAsync(
         string currentAgentId,
@@ -6210,15 +6216,17 @@ public sealed partial class AutonomousTestWorker(
 
     /// <summary>Whether a solo fight with this alien fits the CEO's posted budget.</summary>
     private bool SoloHuntAffordable(string currentAgentId, int alienFighters, string? alienHull) =>
-        CorpStrike.SoloHuntAffordable(alienFighters, LossPerKillAgainst(currentAgentId, alienHull).Rate, _team.HuntBudget) ||
+        CorpStrike.SoloHuntAffordable(alienFighters, LossPerKillAgainst(currentAgentId, alienHull).Rate, _team.HuntBudget, AlienFireRate(currentAgentId, alienHull)) ||
         // Interdictor tactic 4 (docs/INTERDICTOR_TACTICS.md): a heavy capture hull finishes a small alien alone, whatever the budget.
-        _flyingInterdictorHunter && CorpStrike.SoloCaptureByStrength(_ourFighters, alienFighters, LossPerKillAgainst(currentAgentId, alienHull).Rate);
+        _flyingInterdictorHunter && CorpStrike.SoloCaptureByStrength(_ourFighters, alienFighters, LossPerKillAgainst(currentAgentId, alienHull).Rate,
+            AlienFireRate(currentAgentId, alienHull));
 
     private bool SoloHuntTripAffordable(string currentAgentId, int reportedFighters, string? alienHull) =>
-        CorpStrike.SoloHuntTripAffordable(reportedFighters, LossPerKillAgainst(currentAgentId, alienHull).Rate, _team.HuntBudget) ||
+        CorpStrike.SoloHuntTripAffordable(reportedFighters, LossPerKillAgainst(currentAgentId, alienHull).Rate, _team.HuntBudget, AlienFireRate(currentAgentId, alienHull)) ||
         // As on arrival: Vatak's Battle Cruiser, 59,966 fighters, passed corp-a's pilot (130,000) and corp-b's for two hours, too small for a
         // strike and over the solo budget, while the fight itself would have been allowed (2026-12-27 00:29 to 02:05).
-        _flyingInterdictorHunter && CorpStrike.SoloCaptureByStrength(_ourFighters, reportedFighters, LossPerKillAgainst(currentAgentId, alienHull).Rate);
+        _flyingInterdictorHunter && CorpStrike.SoloCaptureByStrength(_ourFighters, reportedFighters, LossPerKillAgainst(currentAgentId, alienHull).Rate,
+            AlienFireRate(currentAgentId, alienHull));
 
     private DateTimeOffset? _mailWaitSince;
 
@@ -9600,7 +9608,7 @@ public sealed partial class AutonomousTestWorker(
     /// </summary>
     private HuntAssessment AssessHunt(string currentAgentId, int alienFighters, string? hull) =>
         CorpHuntValue.Assess(hull, alienFighters, LossPerKillAgainst(currentAgentId, hull).Rate,
-            _team.ShipSpecs, _team.ParkedHulls, _team.ShipTypes.Values);
+            _team.ShipSpecs, _team.ParkedHulls, _team.ShipTypes.Values, AlienFireRate(currentAgentId, hull));
 
     private IEnumerable<string> KnownHulls() =>
         _team.ShipSpecs.Select(spec => spec.Name).Concat(_team.AlienOdds.Keys.Where(hull => !_team.InheritedOdds.Contains(hull)))
@@ -16116,7 +16124,7 @@ public sealed partial class AutonomousTestWorker(
             {
                 statusStore?.SetActivity(currentAgentId,
                     $"Strike: {who}'s {ship} in {hitSector} not struck: the corp saw about {estimate:N0} fighters, " +
-                    CorpStrike.NotStruckBecause(estimate, ours, LossPerKillAgainst(currentAgentId, ship).Rate),
+                    CorpStrike.NotStruckBecause(estimate, ours, LossPerKillAgainst(currentAgentId, ship).Rate, AlienFireRate(currentAgentId, ship)),
                     situation);
                 continue;
             }

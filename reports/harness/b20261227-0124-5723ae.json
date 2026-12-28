@@ -1,0 +1,160 @@
+{
+  "batchId": "b20261227-0124-5723ae",
+  "generatedAt": "2026-12-28T05:20:23.5126626+00:00",
+  "baseProfile": "twgs.exiled.org - Game X.json",
+  "goal": "FullyUpgradedShip",
+  "parallel": 3,
+  "wallClockMinutes": 10080,
+  "episodes": 3,
+  "stateCounts": {
+    "Error": 3
+  },
+  "completionRate": 0,
+  "shipLossRate": 0,
+  "medianNetWorthPerTurn": null,
+  "meanReward": 13239.651,
+  "decisionSources": {
+    "Policy": 35357,
+    "Pilot": 94,
+    "PilotFallbackToPolicy": 4,
+    "PilotOverriddenByPolicy": 1,
+    "CoachRuleVeto": 0
+  },
+  "verifiedStepRate": 0.561,
+  "funnel": [
+    {
+      "milestone": "ReachedStarDock",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 5.04
+    },
+    {
+      "milestone": "DensityScanner",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 5.19
+    },
+    {
+      "milestone": "FirstProfitableTrade",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 1.81
+    },
+    {
+      "milestone": "HoloScanner",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 45.09
+    },
+    {
+      "milestone": "MaxHolds",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 92.84
+    },
+    {
+      "milestone": "MaxFighters",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "MaxShields",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 227.17
+    },
+    {
+      "milestone": "FullyUpgraded",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "ShipPurchased",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 100.5
+    },
+    {
+      "milestone": "PlanetColonized",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 135.03
+    },
+    {
+      "milestone": "TurnedEvil",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    },
+    {
+      "milestone": "SsmStarted",
+      "episodesReached": 0,
+      "reachedRate": 0,
+      "medianTurnsUsed": null,
+      "medianMinutes": null
+    }
+  ],
+  "rows": [
+    {
+      "episodeId": "b20261227-0124-5723ae-01",
+      "agentId": "learner-5723ae-01",
+      "profileFileName": "twgs.exiled.org - Game X - learner-5723ae-01.json",
+      "state": "Error",
+      "segments": 16,
+      "steps": 13574,
+      "milestones": 8,
+      "totalReward": 10300.512,
+      "netWorthDelta": 14364691,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0,
+      "shipLost": false,
+      "endReason": "Login blocked: existing character not recognized; declined new-character creation."
+    },
+    {
+      "episodeId": "b20261227-0124-5723ae-02",
+      "agentId": "learner-5723ae-02",
+      "profileFileName": "twgs.exiled.org - Game X - learner-5723ae-02.json",
+      "state": "Error",
+      "segments": 16,
+      "steps": 18052,
+      "milestones": 8,
+      "totalReward": 26388.424,
+      "netWorthDelta": 30661488,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0,
+      "shipLost": false,
+      "endReason": "Login blocked: existing character not recognized; declined new-character creation."
+    },
+    {
+      "episodeId": "b20261227-0124-5723ae-03",
+      "agentId": "learner-5723ae-03",
+      "profileFileName": "twgs.exiled.org - Game X - learner-5723ae-03.json",
+      "state": "Error",
+      "segments": 16,
+      "steps": 3830,
+      "milestones": 8,
+      "totalReward": 3030.016,
+      "netWorthDelta": 8659925,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.022,
+      "shipLost": false,
+      "endReason": "Login blocked: existing character not recognized; declined new-character creation."
+    }
+  ]
+}

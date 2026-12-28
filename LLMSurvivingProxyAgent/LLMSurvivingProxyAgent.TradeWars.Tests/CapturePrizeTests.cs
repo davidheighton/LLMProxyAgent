@@ -35,7 +35,7 @@ public sealed class CapturePrizeTests
     public void ReadingThenShootingNeverLeavesMoreThanATenthOver(string hull, double startShare)
     {
         // The game's side: shields 7% tougher than the sheet says, shown as whole percent before each shot.
-        CapturePrize.HullSheet real = CapturePrize.SheetFor(hull) ?? new(hull, 2_000, 1.4);
+        CapturePrize.HullSheet real = CapturePrize.SheetFor(hull) ?? new(hull, 2_000, 1.4, 1.9);
         double full = real.MaxShields * real.DefensiveOdds / 2.9 * 1.07;
         double left = full * startShare;
         int? percent = null, last = null, sized = null, reading = null;

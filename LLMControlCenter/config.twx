@@ -67,7 +67,7 @@
     <ShowHaggleDetails>false</ShowHaggleDetails>
     <ShowBottomBar>true</ShowBottomBar>
     <ShowCommWindow>true</ShowCommWindow>
-    <ClassicCommWindowHeight>390</ClassicCommWindowHeight>
+    <ClassicCommWindowHeight>390.4</ClassicCommWindowHeight>
     <DeckCommWindowHeight>150</DeckCommWindowHeight>
     <ShowNotesPanel>false</ShowNotesPanel>
     <TerminalFontSize>14</TerminalFontSize>
@@ -81,7 +81,7 @@
     <CommandDeckSkinEnabled>false</CommandDeckSkinEnabled>
     <CommandDeckLayoutVersion>4</CommandDeckLayoutVersion>
     <LastNativeMombotBotName></LastNativeMombotBotName>
-    <MainWindowPosition X="295" Y="29" Width="2267" Height="1441" />
+    <MainWindowPosition X="-2265" Y="29" Width="2048" Height="1208.8" />
     <GameAgent>
       <Provider>ollama</Provider>
       <LmStudioEndpoint>http://127.0.0.1:1234/v1/chat/completions</LmStudioEndpoint>
@@ -100,11 +100,11 @@
       <ApprovalLevel>approve-actions</ApprovalLevel>
     </JsonRpc>
     <RecentFiles>
-      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-1cd627-03.json</File>
-      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-f8461c-02.json</File>
-      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-1cd627-02.json</File>
-      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-f8461c-03.json</File>
-      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-1cd627-01.json</File>
+      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-c48fbf-01.json</File>
+      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-5723ae-03.json</File>
+      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-c48fbf-02.json</File>
+      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-5723ae-01.json</File>
+      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-c48fbf-03.json</File>
     </RecentFiles>
     <Macros />
     <CommandDeckPanels />
