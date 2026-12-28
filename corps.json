@@ -22,6 +22,7 @@
   "corps": [
     {
       "name": "corp-c",
+      "batch": "b20261227-0124-5723ae",
       "description": "Three-member corp on the fourth Game X at twgs.exiled.org:2002 (CEO 01, members 02-03). Create it after the game is reset.",
       "baseProfile": "C:\\Projects\\TWBot\\LLMControlCenter\\games\\twgs.exiled.org - Game X.json",
       "members": 3,
@@ -43,6 +44,7 @@
     },
     {
       "name": "corp-d",
+      "batch": "b20261227-0129-c48fbf",
       "description": "Three-member corp on the fourth Game X at twgs.exiled.org:2002 (CEO 01, members 02-03). Create it once corp-c is in the game.",
       "baseProfile": "C:\\Projects\\TWBot\\LLMControlCenter\\games\\twgs.exiled.org - Game X.json",
       "members": 3,

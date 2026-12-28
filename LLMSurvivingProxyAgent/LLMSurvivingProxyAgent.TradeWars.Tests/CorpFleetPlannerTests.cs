@@ -462,6 +462,8 @@ public sealed class CorpFleetPlannerTests
     {
         // Game Y, 2026-12-18: 03 was refused the Nebula StarShip after the CEO had ordered it and a treasury draw paid for it.
         Assert.False(CorpFleetPlanner.RequiresCommission("Learned Test Hull"));
+        Assert.True(CorpFleetPlanner.RequiresCommission("Nebula StarShip")); // known from the start, in every new game
+        Assert.False(CorpFleetPlanner.RequiresCommission("Saber BattleShip"));
         CorpFleetPlanner.LearnCommissionHull("Learned Test Hull");
         Assert.True(CorpFleetPlanner.RequiresCommission("learned test hull"));
     }

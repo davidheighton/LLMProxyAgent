@@ -37,6 +37,16 @@ public static class CorpStrike
     public static int ReturnFireLosses(int alienFighters) =>
         Math.Max(0, (int)(Math.Max(0, alienFighters) * ReturnFirePerFighter) - ShieldsAgainstReturnFire);
 
+    /// <summary>
+    /// What an alien's own fire takes from the capture pilot in a strike, for each fighter the alien had when it was called. 21 strikes from 2026-12-05 to
+    /// 28 took 0 to 0.95, half of them under 0.3 and 19 of them 0.6 or less. The hull does not tell which: Vor'Chas took 0 to 0.95, and a rate per hull
+    /// foretold a strike no better than one rate for all.
+    /// </summary>
+    public const double StrikeFireOnPilot = 0.6;
+
+    /// <summary>The same for the defender, who leaves when its salvos are done: 0 to 0.58 in 19 strikes, 16 of them 0.35 or less.</summary>
+    public const double StrikeFireOnDefender = 0.35;
+
     /// <summary>What a solo fight is expected to cost in replacement fighters: our waves and the alien's fire.</summary>
     public static long SoloHuntCost(int alienFighters, double lossPerKill) =>
         (long)Math.Ceiling((Math.Max(0, alienFighters) * Math.Max(0, lossPerKill) + ReturnFireLosses(alienFighters)) * FighterReplacementCost);
@@ -121,16 +131,20 @@ public static class CorpStrike
     /// <summary>
     /// The plan, or null when a strike does not fit: the capture pilot is strong enough to take the alien alone whatever the solo budget
     /// (<see cref="SoloCaptureByStrength"/>), or the two fleets together are not enough. A pilot that could win alone but has not twice the
-    /// alien's fighters used to get neither a strike nor a solo fight; now the defender wears down half first. <c>Leave</c> is what the defender's salvos stop at - the most the capture pilot can finish
-    /// at its hunt margin - and <c>DefenderSpend</c> what wearing the rest down should cost the defender.
+    /// alien's fighters used to get neither a strike nor a solo fight. <c>Leave</c> is what the defender's salvos stop at: half, or what the
+    /// pilot can finish at its hunt margin after the alien's own fire; and <c>DefenderSpend</c> what wearing the rest down should cost the defender.
     /// </summary>
     public static StrikePlan? Plan(
         int alienFighters,
         int capturerFighters,
         int defenderFighters,
         (double Rate, bool Calculated) loss,
-        int capturerReserve)
+        int capturerReserve,
+        double? defenderRate = null)
     {
+        // The alien fires from the moment both ships arrive, with all it has. Left out of the pilot's share, corp-d's was left 65,280 of N'pok's 67,216
+        // fighters and lost its Soyuz (2026-12-28 04:55).
+        int fireOnPilot = (int)(alienFighters * StrikeFireOnPilot), fireOnDefender = (int)(alienFighters * StrikeFireOnDefender);
         if (alienFighters < MinimumTargetFighters || capturerFighters < MinimumCapturerFighters ||
             capturerFighters <= capturerReserve || loss.Rate <= 0)
         {
@@ -139,18 +153,18 @@ public static class CorpStrike
         int leave = loss.Calculated
             ? (int)Math.Floor((capturerFighters - capturerReserve) / (loss.Rate * 1.3))
             : capturerFighters / UnknownHullFinishOdds;
-        if (leave >= alienFighters)
+        if (leave >= alienFighters && SoloCaptureByStrength(capturerFighters, alienFighters, loss.Rate))
         {
-            if (SoloCaptureByStrength(capturerFighters, alienFighters, loss.Rate))
-            {
-                return null; // the capture pilot's own hunt can take it
-            }
-            leave = alienFighters / 2;
+            return null; // the capture pilot's own hunt can take it
         }
-        leave = Math.Max(1, leave);
-        int spend = (int)Math.Ceiling((alienFighters - leave) * loss.Rate * 1.15);
-        // The alien shoots back at the defender the whole time it is worn down.
-        return defenderFighters - spend - ReturnFireLosses(alienFighters - leave) >= DefenderReserve
+        int pilotCan = Math.Min(leave, (int)Math.Floor((capturerFighters - capturerReserve - fireOnPilot) / (loss.Rate * 1.3)));
+        // The defender works at its own odds: a Galaxy lost half of what the pilot's Soyuz would have.
+        double defenderCost = (defenderRate ?? loss.Rate) * 1.15;
+        int defenderCan = (int)Math.Floor((defenderFighters - DefenderReserve - fireOnDefender) / defenderCost);
+        // Half each; more for the pilot only when the defender cannot do its half.
+        leave = Math.Min(pilotCan, Math.Max(alienFighters / 2, alienFighters - defenderCan));
+        int spend = (int)Math.Ceiling((alienFighters - leave) * defenderCost);
+        return leave > 0 && alienFighters - leave is > 0 and var worn && worn <= defenderCan
             ? new StrikePlan(alienFighters, leave, spend)
             : null;
     }

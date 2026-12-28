@@ -41,6 +41,15 @@ public sealed class CorpAvoidLedger
         return entry;
     }
 
+    /// <summary>
+    /// Whether a hop leads on through the race space the ship already stands in. Asked only when no clean route is left: the way out of alien
+    /// territory goes through more of it, and race space never expires. Corp-d's pod and its 26,541-fighter mate fled into Klingon space and sat
+    /// in 13954 for the last quarter of an hour of that game, every exit "avoided" (2026-12-28 04:56-05:11).
+    /// </summary>
+    public bool LeadsOnThroughRaceSpace(int from, int hop) =>
+        _entries.TryGetValue(from, out Entry? here) && here.Kind == AvoidKind.RaceSpace &&
+        _entries.TryGetValue(hop, out Entry? next) && next.Kind == AvoidKind.RaceSpace;
+
     public bool Remove(int sector) => _entries.Remove(sector);
 
     /// <summary>A race's fighter stack smaller than this is not worth a corp-wide avoid.</summary>

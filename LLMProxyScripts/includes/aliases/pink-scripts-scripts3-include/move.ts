@@ -252,7 +252,15 @@ clientMessage "Only fighter-held sectors ahead!"
 halt
 end
 # Grid drops only where no fighters stand: "f1" sets the count to one and would pull a mate's or the home sector's fighters aboard.
-if ($ExtraSend <> "") and ($CurSector > 10) and (PORT.CLASS[$CurSector] < 9) and (SECTOR.FIGS.QUANTITY[$CurSector] = 0)
+# A single fighter dropped before the corporation existed is dropped again as the corp's: a mate pays its toll at every pass and never
+# trades there (corp-d's 02 and 03 paid their CEO's 1,300 times in 15 minutes, 2026-12-27).
+setVar $gridDrop 0
+if (SECTOR.FIGS.QUANTITY[$CurSector] = 0)
+setVar $gridDrop 1
+elseif (CURRENTCORP > 0) and (SECTOR.FIGS.QUANTITY[$CurSector] = 1) and (SECTOR.FIGS.OWNER[$CurSector] = "yours")
+setVar $gridDrop 1
+end
+if ($ExtraSend <> "") and ($CurSector > 10) and (PORT.CLASS[$CurSector] < 9) and ($gridDrop = 1)
 send $ExtraSend
 end
 if (SECTORS > 5000) or ($bestWarp < 600)

@@ -115,6 +115,32 @@ public sealed class CommsTests
     private static CommsLine Line(long id, double hoursAgo, string channel, string speaker, string text, string heardBy = "01") =>
         new(id, Now.AddHours(-hoursAgo), channel, speaker, text, heardBy);
 
+    [Fact]
+    public void AJokeThatRanForHoursStaysOutOfTheNotesOnceTheTalkMovedOn()
+    {
+        string[] topics = ["asteroid", "whiskey", "gambling", "tractor", "mutiny", "comet", "tavern", "smuggler", "nebula", "poker"];
+        CommsLine Line(int id, string text) => new(id, Now.AddMinutes(id - 200), "fed", "Nyrael", text, "01");
+        var memory = new CommsMemory();
+        memory.Add(Enumerable.Range(1, 30).Select(id => Line(id, $"That fridge beats a {topics[id % 10]} number {(char)('a' + id % 26)}{id}")));
+        memory.Add(Enumerable.Range(31, 45).Select(id => Line(id, $"Seen a {topics[id % 10]}{(char)('a' + id % 26)} lately {id}?")));
+        memory.Add(new CommsNote("Nyrael", "Nyrael's fridge jokes are a running gag.", Now));
+        Assert.Null(Assert.Single(memory.People("01", "Vorix", [], "fed", Now.AddMinutes(-10), Now)).YourNote);
+        memory.Add(new CommsNote("Nyrael", "Owes me a drink after the race.", Now));
+        Assert.NotNull(Assert.Single(memory.People("01", "Vorix", [], "fed", Now.AddMinutes(-10), Now)).YourNote);
+    }
+
+    [Fact]
+    public void ASayingThatKeepsComingBackIsOldThoughItsWordsAreFew()
+    {
+        string[] lines = ["I named a gang 'The Bold Ones'!", "The Bold Ones? Only I am bold enough.", "Your 'Bold Ones' got too bold, Tanion.",
+            "What is your take on the Bold Ones?", "Tanion flies well.", "Hey, Tanion flies again.", "Tanion flies low.", "Look, Tanion flies!"];
+        IReadOnlySet<string> sayings = FedBanter.OldSayings(lines, ["TanionDraion"]);
+        Assert.True(FedBanter.HasSaying("Another phrase: 'The Bold Ones' get caught.", sayings));
+        Assert.False(FedBanter.HasSaying("Be bold, only once.", sayings));
+        Assert.False(FedBanter.HasSaying("Tanion flies home.", sayings)); // names may come back
+        Assert.False(FedBanter.HasSaying(lines[0], FedBanter.OldSayings(lines.Take(3), [])));
+    }
+
     private static CommsMemory Memory()
     {
         var memory = new CommsMemory();
@@ -208,6 +234,27 @@ public sealed class CommsTests
         CommsMemory memory = Memory();
         Assert.DoesNotContain(memory.Recent("01", "VarkenShiver", Mates, Now.AddHours(-2), 14), line => line.Sender == "Zed");
         Assert.Contains(memory.Recent("02", "XenonVark", ["VarkenShiver"], Now.AddHours(-2), 14), line => line.Sender == "Zed");
+    }
+
+    [Fact]
+    public void ANoteThatStandsForEveryoneTellsOfNoOne()
+    {
+        var memory = new CommsMemory();
+        memory.Add([Line(1, 3, "fed", "XenonV", "Watch your six."), Line(2, 3, "fed", "MirisB", "Good trading today."), Line(3, 3, "fed", "Tanion", "Docked at last.")]);
+        IReadOnlyList<CommsAcquaintance> People() => memory.People("01", "OryonQuoeth", [], "fed", Now.AddMinutes(-10), Now);
+        string? NoteOn(string name) => People().Single(person => person.Name == name).YourNote;
+
+        memory.Add(new CommsNote("XenonV", "XenonV's Saber was the key to survival.", Now));
+        Assert.NotNull(NoteOn("XenonV"));
+        Assert.Null(memory.NoteFrom(new FedBanterAnswer(null, "MirisB", "MirisB's Saber was the key to survival."), People(), Now));
+        Assert.Null(memory.NoteFrom(new FedBanterAnswer(null, "MirisB", "XenonV flies a big ship."), People(), Now)); // tells of someone else
+        Assert.NotNull(memory.NoteFrom(new FedBanterAnswer(null, "MirisB", "MirisB raced XenonV and won."), People(), Now));
+
+        memory.Add(new CommsNote("MirisB", "MirisB's Saber was the key to survival.", Now)); // kept before the check was there
+        Assert.Null(NoteOn("XenonV"));
+        Assert.Null(NoteOn("MirisB"));
+        memory.Add(new CommsNote("Tanion", "Owes me a drink after the race.", Now));
+        Assert.NotNull(NoteOn("Tanion"));
     }
 
     [Fact]

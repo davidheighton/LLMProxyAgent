@@ -264,6 +264,15 @@ public sealed partial class AutonomousTestWorker
         return new RivalSite(sector, scan.RivalGuard?.Fighters ?? 0, scan.RivalGuard?.Owner, planets, scan.Warps, scan.SeenAt);
     }
 
+    /// <summary>
+    /// The scan without a guard that belongs to a corp mate. Before the corporation is founded a mate's fighter shows under its own name, and
+    /// corp-c's 01 and 03 both reported 02's as a rival's site (2026-12-27 08:29, sector 17956).
+    /// </summary>
+    public static SectorAlienScan WithoutMatesGuard(SectorAlienScan scan, IEnumerable<string> mates) =>
+        scan.RivalGuard?.Owner is { } owner && SectorOwners.IsFriendly(owner, mates.ToArray())
+            ? scan with { RivalGuard = null }
+            : scan;
+
     /// <summary>The bus form of a site: "sector|guard|owner|planet;planet|warp,warp".</summary>
     public static string EncodeSite(RivalSite site) => string.Join('|',
         site.Sector.ToString(CultureInfo.InvariantCulture),
@@ -303,7 +312,7 @@ public sealed partial class AutonomousTestWorker
     /// <summary>Notes and shares what the current sector shows of a rival's planets and fighters (any posture: intel is free).</summary>
     private async Task NoteRivalSiteAsync(string currentAgentId, SectorAlienScan scan, CancellationToken cancellationToken)
     {
-        if (SiteFromScan(scan, IsOurPlanetName) is not { } site)
+        if (SiteFromScan(WithoutMatesGuard(scan, _team.TraderNames.Values), IsOurPlanetName) is not { } site)
         {
             return;
         }

@@ -31,6 +31,24 @@ public sealed class StrategistGuard
     private readonly Dictionary<string, Change> _changes = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Why a rule may not be lowered or held, or null. The colonists are carried by this one, on the ship whose whole job it is; stopping them is
+    /// the "colonizing" setting's business. Corp-c's strategist lowered it because the colonizer spent 96% of its cycles on it (2026-12-27 13:24).
+    /// </summary>
+    public static string? MayNotBeLowered(string ruleId, RuleLevel level) =>
+        level is RuleLevel.Low or RuleLevel.Hold && string.Equals(ruleId, "RunPlanetRoutine", StringComparison.OrdinalIgnoreCase)
+            ? "carrying colonists is the colonizer's job; the colonizing setting stops it"
+            : null;
+
+    /// <summary>
+    /// Why a rule of the capture pilot's cannot be raised, or null: corp-c's strategist raised the hunter's planet errand because the corp has no
+    /// capture pilot, who alone runs it (2026-12-27 17:53).
+    /// </summary>
+    public static string? NeedsACapturePilot(string ruleId, RuleLevel level, string? capturePilot) =>
+        level == RuleLevel.High && capturePilot is null && string.Equals(ruleId, "RunHunterPlanetErrand", StringComparison.OrdinalIgnoreCase)
+            ? "only a capture pilot runs it, and the corp has none"
+            : null;
+
+    /// <summary>
     /// Why running a rule earlier cannot help, or null. Judged only for the rules that run on the CEO alone: the ledger is the CEO's own and
     /// says nothing about how often another member's rules get their turn.
     /// </summary>

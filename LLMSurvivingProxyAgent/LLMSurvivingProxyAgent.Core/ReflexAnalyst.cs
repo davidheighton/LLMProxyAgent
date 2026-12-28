@@ -40,10 +40,22 @@ public static class ReflexAnalyst
     /// </summary>
     public static bool StillHolds(string proposal, string agentId, IReadOnlyList<RuleStats> stats)
     {
+        // A gate that counts as a normal wait since is no proposal either.
+        if (IsItsOwnJob(proposal) || proposal.Contains("its top gate was 'no TransWarp drive on", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
         Match starved = NeverRan.Match(proposal);
         return !starved.Success || !proposal.StartsWith(agentId + " ", StringComparison.OrdinalIgnoreCase) ||
             !stats.Any(rule => rule.Claimed > 0 && string.Equals(rule.Rule, starved.Groups["rule"].Value, StringComparison.Ordinal));
     }
+
+    /// <summary>
+    /// A colonizer whose cycles go to colonists crowds nothing out. Told to "consider lowering it", corp-c's strategist took the duty off its only
+    /// colonizer (2026-12-27 13:24).
+    /// </summary>
+    public static bool IsItsOwnJob(string proposal) =>
+        proposal.Contains("(colonizer): RunPlanetRoutine took ", StringComparison.OrdinalIgnoreCase);
 
     private static readonly Regex NeverRan = new(@"(?<rule>\w+) never ran in the last", RegexOptions.Compiled);
 

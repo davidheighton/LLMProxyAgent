@@ -333,10 +333,20 @@ public partial class MainWindow
         var serverLineBuf = new System.Text.StringBuilder();
         var serverAnsiLineBuf = new System.Text.StringBuilder();
         bool serverScriptInAnsi = false;
+        // Set when the connection drops; cleared by the receive handler, the only one that touches the buffers.
+        int serverLineStale = 0;
 
         gi.ServerDataReceived += (_, e) =>
         {
             MarkGameTrafficActivity();
+            if (System.Threading.Interlocked.Exchange(ref serverLineStale, 0) == 1)
+            {
+                // The old connection's last prompt is over. Kept, it was shown again as the new connection's first prompt: corp-c 01 answered
+                // a fighter question into the server's login name (2026-12-27 08:32).
+                serverLineBuf.Clear();
+                serverAnsiLineBuf.Clear();
+                serverScriptInAnsi = false;
+            }
             string ansiChunk = Core.AnsiCodes.PrepareScriptAnsiText(e.Text);
             string plainChunk = Core.AnsiCodes.StripANSIStateful(ansiChunk, ref serverScriptInAnsi);
 
@@ -520,6 +530,7 @@ public partial class MainWindow
 
         gi.Disconnected += (_, _) =>
         {
+            System.Threading.Interlocked.Exchange(ref serverLineStale, 1);
             bool stopNativeMombot = _mombot.Enabled && ShouldStopNativeMombotAfterDisconnect();
             if (stopNativeMombot)
             {

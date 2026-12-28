@@ -20,6 +20,21 @@ public sealed partial class AutonomousTestWorker
     private bool CalledHome => _callHomeSince != DateTimeOffset.MinValue;
 
     /// <summary>
+    /// Whether a mate that asked for credits is no longer where it asked for them. A restart reads the asks of the last forty minutes again: corp-c's
+    /// earner flew to a port its CEO had left 22 minutes before and waited there (2026-12-27 21:55). A new ask gets three minutes, as its sender
+    /// may still be on the way to the place it named.
+    /// </summary>
+    internal static bool AskerHasLeft(DateTimeOffset askedAt, int askedFrom, int? askerNow, DateTimeOffset now) =>
+        askerNow is { } sector && sector != askedFrom && now - askedAt > TimeSpan.FromMinutes(3);
+
+    /// <summary>
+    /// Whether a member flies to a mate that asked for credits, and waits for it there. Not once called home, as the mate is called too: corp-c's
+    /// earner waited at port 12106 for a CEO that had docked at home minutes before, and held up the shutdown (2026-12-27 21:37).
+    /// </summary>
+    internal static bool GoesToFundAMate(DateTimeOffset calledHomeSince, string member, IEnumerable<string> askers) =>
+        calledHomeSince == DateTimeOffset.MinValue && askers.Any(asker => !string.Equals(asker, member, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
     /// Whether a ship-yard fetch at this stage is dropped for a call home. Before the tractor beam locks nothing is in tow, so
     /// leaving the job strands nothing; "Home" has a ship in tow and is finished first.
     /// </summary>

@@ -318,6 +318,9 @@ public static class DashboardApplication
         // Federation comm-link banter: each member's own model writes its lines in the background.
         builder.Services.AddHttpClient<IFedBanterProvider, OllamaFedBanterProvider>(
             client => client.Timeout = TimeSpan.FromMinutes(3));
+        // The pilot chooses its ship's next work from a menu.
+        builder.Services.AddHttpClient<IPilotChoiceProvider, OllamaPilotChoiceProvider>(
+            client => client.Timeout = TimeSpan.FromMinutes(1));
         if (autonomousTestingEnabled)
         {
         if (!pilotBrain.Endpoint.IsLoopback || !strategicBrain.Endpoint.IsLoopback || !reactiveBrain.Endpoint.IsLoopback)
@@ -414,7 +417,8 @@ public static class DashboardApplication
                 identityModelTemplate: reactiveBrain,
                 fedBanterProvider: serviceProvider.GetService<IFedBanterProvider>(),
                 tacticalJournal: serviceProvider.GetService<ITacticalJournal>(),
-                interactionHistory: serviceProvider.GetRequiredService<ILlmInteractionHistoryStore>());
+                interactionHistory: serviceProvider.GetRequiredService<ILlmInteractionHistoryStore>(),
+                pilotChoiceProvider: serviceProvider.GetService<IPilotChoiceProvider>());
         }
 
         if (autonomousTestingAutoStart)

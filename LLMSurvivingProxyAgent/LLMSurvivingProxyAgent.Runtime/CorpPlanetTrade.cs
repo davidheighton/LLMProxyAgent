@@ -76,7 +76,8 @@ public static class CorpPlanetTrade
         IReadOnlyList<AutonomousNearbyPort> ports,
         IReadOnlySet<string> noDrivePlanets,
         IReadOnlySet<int> skippedPorts,
-        IReadOnlySet<int>? laidBeamPorts = null)
+        IReadOnlySet<int>? laidBeamPorts = null,
+        IReadOnlySet<PlanetProduct>? keptForHome = null)
     {
         laidBeamPorts ??= new HashSet<int>();
         PlanetTradePlan? best = null;
@@ -94,6 +95,21 @@ public static class CorpPlanetTrade
                 [PlanetProduct.Equipment] = report.Row(PlanetProduct.Equipment) is { } equipment ? Sellable(equipment) : 0,
                 [PlanetProduct.Organics] = report.Row(PlanetProduct.Organics) is { } organics ? Sellable(organics) : 0
             };
+
+            // What a home citadel waits for is not for sale: corp-d's CEO set out to sell the 5,598 Equipment of a planet that was refused its next
+            // level for want of 10,000 (2026-12-27 23:04).
+            foreach (PlanetProduct product in keptForHome ?? new HashSet<PlanetProduct>())
+            {
+                surplus[product] = 0;
+            }
+
+            // Goods to sell are what a planet goes out for (user, 2026-12-05: "sell off their inventory, then upgrade the Fuel Ore and dump the fuel
+            // to the planet and move on"); fuel is taken on along the way. Counted as a gain of its own, it sent corp-c's fuel depot, with
+            // next to nothing to sell, to ten ports in 24 minutes: nothing sold, over a million credits spent (2026-12-27 21:10).
+            if (2 * surplus[PlanetProduct.Equipment] + surplus[PlanetProduct.Organics] < MinimumValue)
+            {
+                continue;
+            }
 
             // The planet's TransWarp power (hops its Fuel Ore buys) must cover the way out and back, with the PGrid reserve: 01 laid a
             // beacon at a port 8 hops out for Farm 2, whose fuel allowed 2 (2026-12-08 21:48), and the planet never left.

@@ -189,6 +189,18 @@ server loss in three games, so back up the TWGS data regularly while a corp play
   a 60M treasury. Corp-b had ten times that by day 4, before the rule existed, so in a new game captures should start days earlier.
 - **Money stops being the limit early.** Corp-b could not spend its billion: its citadels waited for colonists (14,000,000 for the
   home planet's TransWarp drive). Move colonists from the first day, and to the treasury planet first.
+- **The first citadel's price depends on the planet's class** (fourth game, 2026-12-27; 0 days to build). Colonists count whatever product they
+  work on, and a ship with 75 to 125 holds brings that many thousand a trip:
+
+  | Class | Colonists | Fuel Ore | Organics | Equipment |
+  |---|---|---|---|---|
+  | L Mountainous | 400,000 | 15,000 | 10,000 | 15,000 |
+  | H Volcanic | 1,600,000 | 5,000 | 3,000 | 6,000 |
+  | M Earth | 2,000,000 | 3,000 | 2,000 | 2,500 |
+  | K Desert, C Glacial | 2,000,000 | 4,000 | 3,000 | 6,000 |
+  | O Oceanic | 2,800,000 | 10,000 | 20,000 | 40,000 |
+
+  Class M is the cheapest to carry: about twenty loads of colonists and 7,500 units, against 40,000 units for class L.
 - **An alien's return fire is the main cost of a capture:** 0.23 (D'Kora Marauder) to 1.15 (D'deridex Warbird) of our fighters for each
   of theirs. Estimates use 1.25 and allow 8,000 for shields.
 - **The last shot decides between a prize and debris.** With at most a tenth of its fighters to spare it captured 33 of 33; with over a

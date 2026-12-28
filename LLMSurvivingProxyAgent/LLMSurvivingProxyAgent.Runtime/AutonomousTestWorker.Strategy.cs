@@ -21,7 +21,15 @@ public sealed partial class AutonomousTestWorker
     public static IReadOnlyList<string> EventsOfTheLastHours(IEnumerable<string> events, DateTimeOffset now)
     {
         string oldest = $"{now.UtcDateTime.AddHours(-3):yyyy-MM-dd HH:mm}";
-        return events.Where(line => string.CompareOrdinal(line, oldest) >= 0).ToArray();
+        // A refused deposit is no news once one has gone through: corp-c's strategist still found the corp "struggling with treasury deposits"
+        // half an hour after 6,032,977 were banked (2026-12-27 18:52).
+        string? banked = events.LastOrDefault(line => line.Contains("Banked ", StringComparison.Ordinal) ||
+            line.Contains(" and deposited ", StringComparison.Ordinal));
+        events = events.Where(line => banked is null || !line.Contains("Did not deposit", StringComparison.Ordinal) ||
+            string.CompareOrdinal(line, 0, banked, 0, 16) > 0).ToArray();
+        // The same news once, at its last time: corp-c's list was six times the same refused deposit (2026-12-27 12:39).
+        return events.Where(line => string.CompareOrdinal(line, oldest) >= 0)
+            .Reverse().DistinctBy(line => line.Length > 16 ? line[16..] : line).Reverse().ToArray();
     }
 
     private long? _treasuryAtLastStrategy;
@@ -46,17 +54,37 @@ public sealed partial class AutonomousTestWorker
     /// <summary>Bus posts worth the strategist's attention, kept as a short recent-events list.</summary>
     private static readonly HashSet<string> StrategyEventKinds = new(StringComparer.OrdinalIgnoreCase)
     {
-        "treasury", "strike", "strike-cancel", "strike-softened", "ship-odds", "villain", "distress", "distress-failed", "prize", "prize-done",
+        "treasury", "strike", "strike-cancel", "strike-softened", "ship-odds", "villain", "alien-gone", "distress", "distress-failed", "prize", "prize-done",
         "swap-done", "upgrade", "yard", "colonize-full", "soyuz", "escort-done"
     };
 
+    private readonly StrategyTriggers _strategyTriggers = new();
+    // As if the last call had been a while ago, but never before the corp has settled after a start.
+    private DateTimeOffset _lastStrategyAt = DateTimeOffset.UtcNow + CorpStrategist.FirstCallDelay - StrategyTriggers.Spacing;
+
+    /// <summary>An alien or a rival at a mate's ship or at the home sector, minutes old.</summary>
+    private void NoteAttacks()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if ((_team.HomeSector ?? _home?.HomeSector) is { } home && _team.Threats.TryGetValue(home, out var threat) &&
+            threat.Fighters > 0 && now - threat.At < TimeSpan.FromMinutes(10))
+        {
+            _strategyTriggers.Note($"home {home}", $"An enemy with {threat.Fighters.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} fighters is in the home sector.", now);
+        }
+    }
+
     private void RecordStrategyEvent(AgentTeamMessage message)
     {
+        if (message.Kind.Equals("distress", StringComparison.OrdinalIgnoreCase) && DateTimeOffset.UtcNow - message.SentAt < TimeSpan.FromMinutes(10))
+        {
+            _strategyTriggers.Note($"distress {message.FromAgentId}", $"{_team.TraderNames.GetValueOrDefault(message.FromAgentId) ?? message.FromAgentId} is under attack and called for help.",
+                DateTimeOffset.UtcNow);
+        }
         if (!StrategyEventKinds.Contains(message.Kind))
         {
             return;
         }
-        string body = CorpStrategist.Plain(message.Body);
+        string body = CorpStrategist.EventText(message.Kind, CorpStrategist.Plain(message.Body));
         _team.RecentEvents.Add($"{message.SentAt.UtcDateTime:yyyy-MM-dd HH:mm} {message.FromAgentId[^2..]} {message.Kind}: {(body.Length <= 160 ? body : body[..160])}");
         if (_team.RecentEvents.Count > 15)
         {
@@ -81,17 +109,29 @@ public sealed partial class AutonomousTestWorker
             await ApplyStrategyAsync(currentAgentId, finished, solo, cancellationToken).ConfigureAwait(false);
             return;
         }
-        if (_strategyTask is not null || DateTimeOffset.UtcNow < _nextStrategyAt)
+        NoteAttacks();
+        if (_strategyTask is not null)
         {
             return;
         }
+        string? treasuryMoved = StrategyTriggers.TreasuryMoved(_treasuryAtLastStrategy, _lastTreasuryBalance);
+        string? wokenBy = DateTimeOffset.UtcNow >= _nextStrategyAt
+            ? _strategyTriggers.Drain(treasuryMoved)
+            : _strategyTriggers.Take(treasuryMoved, _lastStrategyAt, DateTimeOffset.UtcNow);
+        if (wokenBy is null && DateTimeOffset.UtcNow < _nextStrategyAt)
+        {
+            return;
+        }
+        _lastStrategyAt = DateTimeOffset.UtcNow;
         _nextStrategyAt = DateTimeOffset.UtcNow + CorpStrategist.Interval;
-        CorpStrategyDigest digest = await BuildStrategyDigestAsync(currentAgentId, situation, solo, cancellationToken).ConfigureAwait(false);
+        CorpStrategyDigest digest = await BuildStrategyDigestAsync(currentAgentId, situation, solo, cancellationToken).ConfigureAwait(false) with { WokenBy = wokenBy };
         _treasuryAtLastStrategy = _lastTreasuryBalance;
         var model = new ModelConfiguration("Ollama", strategicModelName, modelEndpoint);
         ICorpStrategyProvider provider = corpStrategyProvider;
         _strategyTask = Task.Run(() => provider.AdviseAsync(model, digest, CancellationToken.None), CancellationToken.None);
-        statusStore?.SetActivity(currentAgentId, "CEO strategist: reviewing the corp in the background", situation);
+        statusStore?.SetActivity(currentAgentId, wokenBy is null
+            ? "CEO strategist: reviewing the corp in the background"
+            : $"CEO strategist: reviewing the corp in the background, for: {wokenBy}", situation);
     }
 
     private async Task<CorpStrategyDigest> BuildStrategyDigestAsync(
@@ -160,9 +200,14 @@ public sealed partial class AutonomousTestWorker
             _team.RivalPosture.ToString().ToLowerInvariant())
         {
             RequestingAgentId = currentAgentId,
+            TreasuryNow = CorpStrategist.TreasuryNow(_lastTreasuryBalance, solo, _team.EarnerMode,
+                (long)Tunable("earner.on_below"), (long)Tunable("earner.off_above")),
+            HomePlanets = _homeCitadelPlanets.Select(planet => CorpStrategist.HomePlanet(planet.Name, planet.Level,
+                _planetSurvey.TryGetValue(planet.Name, out var seen) ? seen.Report : null)).ToArray(),
+            HomeNeeds = CorpStrategist.HomeNeeds(_homeGoodsAsked, AllHomeCitadelsBuild, _homeCitadelPlanets.Count > 0),
             CapturePilotNow = CorpStrategist.CapturePilotNow(solo ? null : CapturePilot, _team.EarnerMode),
             RoleOptions = CorpDirectives.RoleOptions(currentAgentId, CapturePilot,
-                solo ? Array.Empty<string>() : _team.ShipTypes.Keys)
+                solo ? Array.Empty<string>() : _team.ShipTypes.Keys, _team.Roles, Strategy.Colonizing)
         };
     }
 
@@ -214,6 +259,13 @@ public sealed partial class AutonomousTestWorker
         }
     }
 
+    /// <summary>Whether a refusal of the last hour still says something about the ship.</summary>
+    public static bool RefusalStillHolds(string reason, bool driveFitted) =>
+        // The ship refuels or walks by itself, whatever the strategist says: told of it, corp-d's kept raising "fit the drive first" for a ship
+        // whose drive was fitted (2026-12-27 11:53, 12:38).
+        !string.Equals(reason, nameof(TransWarpOutcome.NotEnoughFuel), StringComparison.OrdinalIgnoreCase) &&
+        (!driveFitted || !string.Equals(reason, nameof(TransWarpOutcome.NoDrive), StringComparison.OrdinalIgnoreCase));
+
     /// <summary>
     /// The last hour's refusals by reason and stalls, in plain words for the strategist. They are counted by the CEO's own process, for its
     /// own ship: without saying so, corp-b's strategist blamed the capture pilot for them in every answer of 2026-12-26.
@@ -222,12 +274,19 @@ public sealed partial class AutonomousTestWorker
     {
         ResetSignalsIfStale();
         var lines = _refusalTally
+            // A drive bought since answers it. Corp-d's strategist read "drive FITTED" beside "the ship has no TransWarp drive" and told the corp to
+            // fix the drive first (2026-12-27 10:49).
+            .Where(pair => RefusalStillHolds(pair.Key, _transWarpOwned))
             .OrderByDescending(pair => pair.Value)
             .Select(pair => $"The CEO's own ship: TransWarp refused {pair.Value} time(s) in the last hour: {pair.Key}{CorpStrategist.RefusalMeaning(pair.Key)}.")
             .ToList();
+        if (_firstCitadelNeeds is { } citadelNeeds)
+        {
+            lines.Add(citadelNeeds);
+        }
         if (_watchdogStalls > 0)
         {
-            lines.Add($"The CEO's own ship: {_watchdogStalls} stalled cycles (no change for several Command cycles) in the last hour.");
+            lines.Add($"The CEO's own ship: {_watchdogStalls} stalled cycles (no change for several Command cycles) in the last hour. The code recovers from these by itself; no rule or setting causes or cures them.");
         }
         return lines;
     }
@@ -270,6 +329,11 @@ public sealed partial class AutonomousTestWorker
         CorpStrategyDirectives advice = CorpStrategist.Sanitize(finished.Result, Strategy, members);
         var refused = new List<string>();
         advice = advice with { Settings = _strategistGuard.Steady(advice.Settings, Strategy, DateTimeOffset.UtcNow, refused) };
+        if (!solo && CorpStrategist.CapturePriorityIsIdle(advice.Priority, CapturePilot, _lastTreasuryBalance))
+        {
+            refused.Add("priority capture: the corp has no capture pilot and gets its first one at 60M; economy instead");
+            advice = advice with { Priority = "economy" };
+        }
         RecordStrategistNote(currentAgentId, finished.Result);
         // Outfit priority (P4): the drive fit runs ahead of hunting in any case; holding the hunt budget at zero for the
         // hour keeps the treasury for the fit and lets the members reach StarDock.
@@ -284,12 +348,17 @@ public sealed partial class AutonomousTestWorker
         // first answer's lessons, and both were posted again).
         string[] newLessons = advice.Lessons
             .Where(lesson => !_team.Lessons.Any(known => CorpStrategist.SameLesson(known, lesson)))
+            .Where(lesson => !CorpStrategist.MisstatesEarnerMode(lesson, _team.EarnerMode))
             .ToArray();
         foreach (string lesson in newLessons)
         {
             _team.AddLesson(lesson);
         }
-        advice = advice with { Lessons = newLessons };
+        advice = advice with
+        {
+            Lessons = newLessons,
+            CorpMessage = CorpStrategist.MisstatesEarnerMode(advice.CorpMessage, _team.EarnerMode) ? null : advice.CorpMessage
+        };
         if (!solo)
         {
             await PostTeamAsync(currentAgentId, "strategy", CorpStrategist.Encode(advice.Settings, advice.Priority, advice.CorpMessage),
@@ -361,7 +430,7 @@ public sealed partial class AutonomousTestWorker
         foreach (CorpRoleRecommendation recommendation in recommendations)
         {
             (MemberDirective? directive, string? refusal) = CorpDirectives.Validate(
-                recommendation, currentAgentId, CapturePilot, _team.ShipTypes.Keys, now, Strategy.Colonizing);
+                recommendation, currentAgentId, CapturePilot, _team.ShipTypes.Keys, now, Strategy.Colonizing, _team.Roles);
             if (directive is null)
             {
                 // Advice about the capture pilot's earning was acted on above, through earner mode.
@@ -466,7 +535,8 @@ public sealed partial class AutonomousTestWorker
             // A request the policy would refuse must not count as a change of the rule's level.
             string? why = level == RuleLevel.Hold && PolicyRegistry.Rule(item.Rule) is { Holdable: false } ? "an upkeep rule cannot be held"
                 : string.IsNullOrWhiteSpace(item.Why) ? "no reason given"
-                : StrategistGuard.RuleRequestIsIdle(item.Rule, level, lastHour) ??
+                : StrategistGuard.MayNotBeLowered(item.Rule, level) ?? StrategistGuard.NeedsACapturePilot(item.Rule, level, CapturePilot) ??
+                  StrategistGuard.RuleRequestIsIdle(item.Rule, level, lastHour) ??
                 (_strategistGuard.MayMove("rule " + item.Rule, (int)levels.GetValueOrDefault(item.Rule, RuleLevel.Normal), (int)level, now)
                     ? null
                     : $"changed less than {StrategistGuard.Hold.TotalHours:0} h ago");

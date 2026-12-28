@@ -253,7 +253,9 @@ public static class CorpFleetPlanner
     public static bool RequiresCommission(string hull) =>
         hull.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) || hull.Contains("Imperial", StringComparison.OrdinalIgnoreCase) ||
         // Game X, 2026-12-18: "You're not commissioned by the Federation to fly the Nova StarShip" for 03, three orders and treasury draws.
-        hull.Contains("Nova", StringComparison.OrdinalIgnoreCase) || LearnedCommissionHulls.ContainsKey(hull.Trim());
+        hull.Contains("Nova", StringComparison.OrdinalIgnoreCase) ||
+        // Refused on 2026-12-18 and, forgotten with that game, again to corp-c's earner with 5,309,094 credits (2026-12-27 22:00).
+        hull.Contains("Nebula", StringComparison.OrdinalIgnoreCase) || LearnedCommissionHulls.ContainsKey(hull.Trim());
 
     /// <summary>
     /// A hull only the corp's CEO may board: "Your retinal scan does not match that of the CEO. Access denied!" Corp-a's defender, ordered
@@ -450,8 +452,18 @@ public static class CorpFleetPlanner
             {
                 return best.CombatScore >= baseline * WarshipUpgradeFactor ? best : null;
             }
-            double current = Math.Max(baseline, SpecFor(member.ShipType, specs)?.CombatScore ?? 0);
-            return best.CombatScore >= current * WarshipUpgradeFactor ? best : null;
+            ShipSpec? flown = SpecFor(member.ShipType, specs);
+            double current = Math.Max(baseline, flown?.CombatScore ?? 0);
+            if (best.CombatScore >= current * WarshipUpgradeFactor)
+            {
+                return best;
+            }
+            // A slightly better hull is no reason to change ships, and none to forget the warship flown: once the captured Marauder's figures were
+            // read, corp-c's strike partner counted as having no warship, was made an earner and put into the Marauder, which had no TransWarp
+            // drive yet. The next strike was called off for it (2026-12-28 04:48-04:51).
+            return baseline > 0 && flown is { TransWarp: true } && !IsCaptureOnly(flown) && flown.CombatScore >= baseline * WarshipUpgradeFactor
+                ? flown
+                : null;
         }
 
         foreach (FleetMember member in members.Where(member => string.Equals(member.Id, ceo, StringComparison.OrdinalIgnoreCase)))

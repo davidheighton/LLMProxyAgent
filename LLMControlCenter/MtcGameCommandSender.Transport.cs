@@ -641,6 +641,7 @@ internal sealed partial class MtcGameCommandSender
         CancellationToken cancellationToken = default)
     {
         ValidateAgentId(agentId);
+        await KeyTiming.WithinAsync(isAtCommandPrompt, KeyTiming.PromptGrace, cancellationToken).ConfigureAwait(false);
         EnsureAtCommandPromptFor("Clearing avoided sectors");
         bool computerOpened = false;
         bool computerQuitSent = false;

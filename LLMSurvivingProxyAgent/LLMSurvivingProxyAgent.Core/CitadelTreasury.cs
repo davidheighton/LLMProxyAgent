@@ -98,10 +98,37 @@ public static class CitadelTreasury
         }
     }
 
+    /// <summary>
+    /// Banks credits from Command in the planet's sector, once the planet has its guard: the same rule as every other deposit (user: the
+    /// treasury must be well defended). Corp-d's CEO banked 10,443,884 on a planet with 24 fighters and left none of its own 64,957, so its
+    /// earner's deposit was refused two minutes later (2026-12-27 16:00). Lifts off again whatever happens.
+    /// </summary>
+    public static async Task<(bool Banked, long? Balance, string Note)> BankAsync(
+        IAutonomousPlanetOperations planets, string agentId, string planet, long deposit,
+        int guard, int shipFightersToSpare, CancellationToken cancellationToken)
+    {
+        await planets.LandOnPlanetAsync(agentId, planet, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (await planets.LeavePlanetFightersAsync(agentId, guard, shipFightersToSpare, cancellationToken).ConfigureAwait(false) < 0)
+            {
+                return (false, null, $"Not banked: {planet} could not be brought to {guard:N0} fighters.");
+            }
+            long? balance = LastBalance(await planets.DepositCitadelTreasuryAsync(agentId, deposit, cancellationToken).ConfigureAwait(false));
+            return (true, balance, balance is null
+                ? $"Banked {deposit:N0} credits in the {planet} treasury."
+                : $"Banked {deposit:N0} credits in the {planet} treasury: the Treasury has {balance:N0}.");
+        }
+        finally
+        {
+            await planets.LeavePlanetAsync(agentId, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>The balance in the citadel's last "You have X credits, and the Treasury has N" line, if any.</summary>
     public static long? LastBalance(IEnumerable<string> lines) =>
-        lines.Select(line => TreasuryHas.Match(line))
-            .Where(match => match.Success)
+        // A post joins the citadel's screens in one line: the first figure there is the balance before the deposit.
+        lines.SelectMany(line => TreasuryHas.Matches(line))
             .Select(match => long.TryParse(match.Groups["n"].Value.Replace(",", string.Empty), NumberStyles.None,
                 CultureInfo.InvariantCulture, out long balance) ? (long?)balance : null)
             .LastOrDefault(balance => balance is not null);

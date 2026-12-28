@@ -60,6 +60,23 @@ public sealed class FirstCapturePilotTests
     }
 
     [Fact]
+    public void ACapturedHullALittleStrongerDoesNotCostTheStrikePartnerItsWarship()
+    {
+        // Corp-c, 2026-12-28 04:48.
+        ShipSpec[] specs = [.. Catalog, Hull("Saber BattleShip", 1_575_000, 100, 60_000, 2.3),
+            new("Marauder", 0, 180, 80_000, 5_000, 3, true, 1.9, 0, 1.7, ShipSpec.CapturedSource)];
+        FleetMember[] corp = [Corp[0], new("partner", "Martin Ind Saber BattleShip Ported=249 Kills=0", 67_957),
+            new("pilot", "Animoso Soyuz Destroyer Ported=57 Kills=0", 40_000)];
+        IReadOnlyDictionary<string, FleetAssignment> plan = CorpFleetPlanner.PlanCorpFleet("ceo", corp, specs, true, "pilot", 31_000_000,
+            ["Marauder"], currentDefender: "partner", treasury: 30_000_000);
+
+        Assert.Equal(CorpFleetPlanner.RoleColonizer, plan["partner"].Role);
+        Assert.Equal("Saber BattleShip", plan["partner"].Ship);
+        Assert.Contains("defends home", plan["partner"].Reason);
+        Assert.Equal(CorpFleetPlanner.RoleCapturer, plan["pilot"].Role);
+    }
+
+    [Fact]
     public void OlderAdviceToEarnDoesNotTakeThePilotOffTheHunt()
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;

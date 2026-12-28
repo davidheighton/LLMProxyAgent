@@ -160,6 +160,31 @@ public sealed class CorpPlanetTradeTests
     }
 
     [Fact]
+    public void GoodsThatAHomeCitadelWaitsForAreNotSold()
+    {
+        var buysBoth = new AutonomousNearbyPort(50, PortClass: 3, Hops: 2, FuelOreAmount: 0, OrganicsAmount: 9_000, EquipmentAmount: 9_000);
+        PlanetTradePlan? Plan(params PlanetProduct[] kept) =>
+            CorpPlanetTrade.Plan([Citadel], [buysBoth], NoPlanets, NoPorts, keptForHome: kept.ToHashSet());
+
+        Assert.True(Plan()!.Sell.ContainsKey(PlanetProduct.Equipment));
+        Assert.Equal([PlanetProduct.Organics], Plan(PlanetProduct.Equipment)!.Sell.Keys);
+        Assert.Null(Plan(PlanetProduct.Equipment, PlanetProduct.Organics));
+    }
+
+    [Fact]
+    public void APlanetWithNothingToSellDoesNotTravelForFuel()
+    {
+        // Corp-c's Meridian 01-0947-2 (Class K), 2026-12-27 21:10.
+        (string, int, PlanetReport) Depot(long equipment) => ("Meridian 01-0947-2", 10, Farm(
+            Row(PlanetProduct.FuelOre, 6_495, 500_000), Row(PlanetProduct.Organics, 0, 100_000), Row(PlanetProduct.Equipment, equipment, 20_000)) with { PowerHops = 16 });
+        var buysNothingItHas = new AutonomousNearbyPort(1644, PortClass: 3, Hops: 2, FuelOreAmount: 9_948, OrganicsAmount: 2_000, EquipmentAmount: 0);
+
+        Assert.Null(CorpPlanetTrade.Plan([Depot(0)], [buysNothingItHas], NoPlanets, NoPorts));
+        // With goods for a later port it may take fuel on here.
+        Assert.Equal(9_948, CorpPlanetTrade.Plan([Depot(5_000)], [buysNothingItHas], NoPlanets, NoPorts)!.FuelUnits);
+    }
+
+    [Fact]
     public void AWellFuelledPlanetDoesNotTravelForFuelButTopsUpWhereItSells()
     {
         // Corp-a's Farm 1 on 2026-12-26: 317 hops in store, 40 Organics to sell, thousands of Fuel Ore on offer.

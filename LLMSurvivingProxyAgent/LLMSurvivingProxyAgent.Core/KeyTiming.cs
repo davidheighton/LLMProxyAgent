@@ -8,6 +8,19 @@ public static partial class KeyTiming
     /// <summary>How long a yes to the same question is held back: a second sighting of the question within it is the same one.</summary>
     public static readonly TimeSpan RepeatAfter = TimeSpan.FromSeconds(2);
 
+    [GeneratedRegex(@"\bHow many\b.*\?\s*(?<n>[\d,]+)\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex AnsweredAmount();
+
+    /// <summary>
+    /// The amount the game took for an answer, from its echo. It ignores each digit that would make the number too large: "175" typed on a planet
+    /// with 99 units came out as 17, and with 16 as 15 (corp-c's CEO, 27 loads of 27, 2026-12-27 23:20).
+    /// </summary>
+    public static int AcceptedAmount(IEnumerable<string> lines, int typed) =>
+        lines.Select(line => AnsweredAmount().Match(line)).LastOrDefault(match => match.Success) is { } answer &&
+        int.TryParse(answer.Groups["n"].Value, System.Globalization.NumberStyles.AllowThousands, System.Globalization.CultureInfo.InvariantCulture, out int echoed)
+            ? Math.Min(echoed, typed)
+            : typed;
+
     [GeneratedRegex(@"^\s*Command \[.*\]:\[\d+\] \(\?=Help\)\? :\s*$", RegexOptions.IgnoreCase)]
     private static partial Regex WaitingCommandPrompt();
 
@@ -35,6 +48,70 @@ public static partial class KeyTiming
     /// </summary>
     public static bool BecameALine(string seen, IEnumerable<string> laterLines) =>
         seen.Trim() is { Length: > 0 } text && laterLines.Any(line => line.Trim().StartsWith(text, StringComparison.Ordinal));
+
+    /// <summary>
+    /// Whether the prompt is a radio message this ship is just sending: its text is already on the way and the prompt before it comes back.
+    /// Corp-c 01's landing and corp-d 01's credit transfers were given up there (2026-12-27 09:09, 09:26, 09:31).
+    /// </summary>
+    public static bool IsRadioMessageUnderWay(string prompt) =>
+        prompt.TrimStart().StartsWith("Sub-space radio", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The key that leaves a tow question nobody answers, or null for any other prompt. Corp-d's CEO sat at the first one for over six
+    /// minutes while two back-outs sent nothing (2026-12-27 10:23-10:30). N to it brings the list of empty ships, which Q leaves.
+    /// </summary>
+    public static string? TowQuestionExit(string prompt) =>
+        prompt.Contains("wish to tow a manned ship", StringComparison.OrdinalIgnoreCase) ? "N"
+        : prompt.Contains("which ship to tow", StringComparison.OrdinalIgnoreCase) ||
+          prompt.Contains("Which ship do you want to tow", StringComparison.OrdinalIgnoreCase) ? "Q"
+        : null;
+
+    /// <summary>
+    /// The prompt the ship is at after a fighter encounter that is already answered, or null while the encounter may still be open. The newest
+    /// text can be half a key echo ("Command ...: I"), which is no known prompt; the last known one before it counts then. Corp-d's 03, its toll
+    /// paid and two Genesis torpedoes aboard, gave up its trip home over that (2026-12-27 10:06), as did nine others that day.
+    /// </summary>
+    /// <param name="prompts">The recent prompts, oldest first, each with the name of its kind or null when it is not known.</param>
+    public static string? PromptAfterEncounter(IReadOnlyList<(string Text, string? Surface)> prompts)
+    {
+        const string Encounter = "FighterEncounter";
+        if (prompts.Count == 0 || prompts[^1].Surface is null && prompts[^1].Text.Contains("Option?", StringComparison.OrdinalIgnoreCase))
+        {
+            return null; // the question itself, not fully printed yet
+        }
+        string? last = prompts.LastOrDefault(prompt => prompt.Surface is not null).Surface;
+        return string.Equals(last, Encounter, StringComparison.OrdinalIgnoreCase) ? null : last;
+    }
+
+    [GeneratedRegex(@"Stop in this sector \([^)]*\)[^\[]*\[N\] \?\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex WaitingStopQuestion();
+
+    /// <summary>
+    /// Whether the autopilot asks to stop here, with no answer echoed yet. It asks after a toll paid on the way, where the toll's answer waited
+    /// for the Command prompt alone: 15 seconds lost, about three times an hour for each colonizer (2026-12-27).
+    /// </summary>
+    public static bool AsksToStopHere(string prompt) => WaitingStopQuestion().IsMatch(prompt);
+
+    /// <summary>How long a routine waits for the Command prompt before it gives up.</summary>
+    public static readonly TimeSpan PromptGrace = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Whether the condition comes true in time. A colonizer was at Terra between two status displays, 0.3 seconds from its prompt, and flew home
+    /// empty (corp-d 03, 2026-12-27 18:24, and five times before that day).
+    /// </summary>
+    public static async Task<bool> WithinAsync(Func<bool> condition, TimeSpan limit, CancellationToken cancellationToken)
+    {
+        DateTimeOffset deadline = DateTimeOffset.UtcNow + limit;
+        while (!condition())
+        {
+            if (DateTimeOffset.UtcNow >= deadline)
+            {
+                return false;
+            }
+            await Task.Delay(TimeSpan.FromMilliseconds(50), cancellationToken).ConfigureAwait(false);
+        }
+        return true;
+    }
 
     /// <summary>
     /// Whether a question seen now still needs its yes. The toll question was seen as a prompt and 6 ms later in a session

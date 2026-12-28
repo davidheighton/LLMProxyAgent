@@ -49,6 +49,8 @@ public sealed class CorpPlanetSellOffTests
         Assert.Null(CorpPlanetSellOff.Plan(farms, ports, holds: 1_000));
         // The same surplus fills most of a 300-hold ship: worth it.
         Assert.NotNull(CorpPlanetSellOff.Plan(farms, ports, holds: 300));
+        Assert.Null(CorpPlanetSellOff.Plan(farms, ports, holds: 300,
+            keptForHome: new HashSet<PlanetProduct> { PlanetProduct.Organics, PlanetProduct.Equipment }));
         Assert.Null(CorpPlanetSellOff.Plan(farms, ports, holds: 0));
     }
 

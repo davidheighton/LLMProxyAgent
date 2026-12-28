@@ -77,6 +77,56 @@ public sealed class TradeSearchSpeedTests : IDisposable
     }
 
     [Fact]
+    public void ASmallTollIsPaidRatherThanWalkedRoundForLong()
+    {
+        // 1-2-3-9 with a toll in 2 and 3, or round by 11..20; 30 is closed.
+        var warps = new Dictionary<int, int[]> { [1] = [2, 11, 30], [2] = [3], [3] = [9], [30] = [9], [20] = [9] };
+        for (int sector = 11; sector < 20; sector++)
+        {
+            warps[sector] = [sector + 1];
+        }
+        IReadOnlyList<int> Way(int toll) => TollRoute.Find(1, 9, sector => warps.GetValueOrDefault(sector) ?? [],
+            sector => sector == 30 ? null : sector is 2 or 3 ? toll : 1);
+        Assert.Equal([1, 2, 3, 9], Way(TollRoute.TollHops)); // 9 against 11
+        Assert.Equal(12, Way(6).Count);
+        Assert.Equal([9], TollRoute.Find(9, 9, _ => [], _ => 1));
+        Assert.Empty(TollRoute.Find(9, 1, sector => warps.GetValueOrDefault(sector) ?? [], _ => 1));
+    }
+
+    [Fact]
+    public async Task OnAMapWithoutTollsTheRouteIsTheClearOne()
+    {
+        ModDatabase database = Map(2_000, seed: 5, warpsPerSector: 3);
+        var provider = new MtcFreshAdjacentSectorProvider(() => database);
+        foreach (int to in new[] { 40, 400, 1_234 })
+        {
+            IReadOnlyList<int> clear = await provider.GetRouteAvoidingAsync(1, to, new HashSet<int>());
+            Assert.Equal(clear, await provider.GetRoutePayingTollsAsync(1, to, new HashSet<int>()));
+            Assert.NotEmpty(clear);
+        }
+        // A rival's one toll fighter on the clear way: closed to the one, a price to the other.
+        IReadOnlyList<int> way = await provider.GetRouteAvoidingAsync(1, 1_234, new HashSet<int>());
+        foreach (int hop in way.Skip(1).SkipLast(1))
+        {
+            database.GetSector(hop)!.Fighters = new SpaceObject { Quantity = 1, Owner = "MirisBrenix", FigType = FighterType.Toll };
+        }
+        IReadOnlyList<int> paying = await provider.GetRoutePayingTollsAsync(1, 1_234, new HashSet<int>());
+        IReadOnlyList<int> round = await provider.GetRouteAvoidingAsync(1, 1_234, new HashSet<int>());
+        Assert.NotEmpty(paying);
+        Assert.True(round.Count == 0 || paying.Count <= round.Count);
+        Assert.Empty(paying.Intersect([way[1]]).Where(_ => round.Count > 0 && round.Count <= way.Count)); // a way round as short is taken
+        // A sector to stay out of is not entered for any price.
+        Assert.DoesNotContain(way[1], await provider.GetRoutePayingTollsAsync(1, 1_234, new HashSet<int> { way[1] }));
+    }
+
+    [Fact]
+    public void TheFirstCitadelsGoodsAreBoughtWithLess()
+    {
+        Assert.True(349_040 >= AutonomousTestWorker.MassUpgradePurse(firstCitadel: true));
+        Assert.True(349_040 < AutonomousTestWorker.MassUpgradePurse(firstCitadel: false));
+    }
+
+    [Fact]
     public void APromptWaitCountsFromItsStartWhileItIsStillSeen()
     {
         DateTimeOffset start = DateTimeOffset.UtcNow;

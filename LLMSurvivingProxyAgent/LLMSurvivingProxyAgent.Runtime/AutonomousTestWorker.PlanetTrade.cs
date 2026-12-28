@@ -485,7 +485,7 @@ public sealed partial class AutonomousTestWorker
         if (DateTimeOffset.UtcNow < _nextPlanetTradeAt || sector != home)
         {
             NotePlanetTradeGate(currentAgentId, sector, home, sector != home ? "CEO not in the home sector" : $"waiting for the next trade interval (due {_nextPlanetTradeAt:HH:mm:ss}Z)");
-            GateBlocked("RunPlanetTrade", sector != home ? "CEO not in the home sector" : "waiting for the next trade interval");
+            GateBlocked("RunPlanetTrade", sector != home ? "CEO not in the home sector" : _planetTradeFoundNothing ? RuleLedger.FoundNothing : "waiting for the next trade interval");
             return null;
         }
         // The CEO's hourly survey of the citadel planets plans the run; without a fresh one, no run.
@@ -549,6 +549,7 @@ public sealed partial class AutonomousTestWorker
             ? _deployedGridSectors
             : new HashSet<int>();
         _nextPlanetTradeAt = DateTimeOffset.UtcNow + Minutes(Tunable("planet_trade.interval_minutes"));
+        _planetTradeFoundNothing = false;
         foreach (int expired in _planetTradePortSkippedUntil.Where(pair => pair.Value <= DateTimeOffset.UtcNow).Select(pair => pair.Key).ToArray())
         {
             _planetTradePortSkippedUntil.Remove(expired);
@@ -572,7 +573,7 @@ public sealed partial class AutonomousTestWorker
         PlanetTradePlan? plan = CorpPlanetTrade.Plan(citadels, ports,
             _planetTradeNoDriveUntil.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
             _planetTradePortSkippedUntil.Keys.Concat(PortsRestingFromPlanetTrade()).Concat(_rivalSites.Keys.Where(RivalHoldsSite)).ToHashSet(),
-            laidBeams);
+            laidBeams, HomeAsksFor);
         // A port the ship has no safe route to is dropped at planning time, not after the CEO has set out for it (port 14175 was planned
         // and dropped at 21:20, 21:36 and 00:28: "no safe route"; the hold is lost at each restart).
         for (int tries = 0; plan is not null && tries < 8; tries++)
@@ -586,7 +587,7 @@ public sealed partial class AutonomousTestWorker
             plan = CorpPlanetTrade.Plan(citadels, ports,
                 _planetTradeNoDriveUntil.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
                 _planetTradePortSkippedUntil.Keys.Concat(PortsRestingFromPlanetTrade()).Concat(_rivalSites.Keys.Where(RivalHoldsSite)).ToHashSet(),
-                laidBeams);
+                laidBeams, HomeAsksFor);
         }
         if (plan is null && DateTimeOffset.UtcNow >= _nextPlanetRefuelAt && DateTimeOffset.UtcNow >= _fuelDepotBlockedUntil &&
             citadels.Any(item => item.Planet == FuelDepotPlanetName && item.Report.Row(PlanetProduct.FuelOre) is { } depotFuel && depotFuel.PlanetAmount < 8_000))
@@ -608,7 +609,8 @@ public sealed partial class AutonomousTestWorker
                 $"No planet trade planned: {citadels.Count} surveyed planet(s), {ports.Count} port(s) within {CorpPlanetTrade.MaximumHops} hops of home, " +
                 $"{PortsRestingFromPlanetTrade().Count()} resting from the last 24 hours, {_planetTradePortSkippedUntil.Count} held after a failure. " +
                 string.Join("; ", citadels.Select(item => $"{item.Planet}: power {item.Report.PowerHops?.ToString() ?? "?"} hops, fuel {item.Report.Row(PlanetProduct.FuelOre)?.PlanetAmount:N0}, sellable Equipment {(item.Report.Row(PlanetProduct.Equipment) is { } eq ? CorpPlanetTrade.Sellable(eq) : 0):N0} / Organics {(item.Report.Row(PlanetProduct.Organics) is { } og ? CorpPlanetTrade.Sellable(og) : 0):N0}")), "planet trade"));
-            GateBlocked("RunPlanetTrade", "no planet or port worth a trade");
+            _planetTradeFoundNothing = true;
+            GateBlocked("RunPlanetTrade", RuleLedger.FoundNothing);
             return null;
         }
         if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
@@ -1534,7 +1536,7 @@ public sealed partial class AutonomousTestWorker
             ports.Where(port => port.Sector != at).ToList(),
             _planetTradeNoDriveUntil.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
             _planetTradePortSkippedUntil.Keys.Concat(PortsRestingFromPlanetTrade()).Concat(_rivalSites.Keys.Where(RivalHoldsSite)).ToHashSet(),
-            new HashSet<int>());
+            new HashSet<int>(), HomeAsksFor);
         if (next is null)
         {
             _planetTradeNotes.Add($"the walk ends after {_planetTradeChain} port(s): no port nearby has anything left to trade with {current.Planet}");

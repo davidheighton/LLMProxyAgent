@@ -370,6 +370,16 @@ internal sealed partial class MtcGameCommandSender(
                 }
                 return;
             }
+            if (stalled is not null && KeyTiming.TowQuestionExit(stalled.Text) is { } towExit)
+            {
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Leaving stalled tow question '{stalled.Text.Trim()}' with {towExit}.\n");
+                MtcRpcActionResult leaveTow = await submitCommand(towExit, towExit == "Q").WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!leaveTow.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the tow-question exit: {leaveTow.Message}");
+                }
+                return;
+            }
             if (stalled is not null && stalled.Text.Contains("construct one?", StringComparison.OrdinalIgnoreCase))
             {
                 // The citadel build offer left open when its answer was lost (2026-12-18 18:37: the CEO sat at it for 20
@@ -1114,7 +1124,7 @@ internal sealed partial class MtcGameCommandSender(
         CancellationToken cancellationToken,
         Action<MovementPhase>? observe = null)
     {
-        if (!isAtCommandPrompt())
+        if (!await KeyTiming.WithinAsync(isAtCommandPrompt, KeyTiming.PromptGrace, cancellationToken).ConfigureAwait(false))
         {
             throw new InvalidOperationException(
                 "A sector move requires the TradeWars Command prompt.");
@@ -1521,18 +1531,20 @@ internal sealed partial class MtcGameCommandSender(
     private async Task ResolveFighterEncounterAsync(CancellationToken cancellationToken)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        MtcServerPrompt? latestPrompt = GetRecentPromptObservations()
+        MtcServerPrompt[] prompts = GetRecentPromptObservations()
             .Where(prompt => prompt.Timestamp <= now)
-            .OrderByDescending(prompt => prompt.Timestamp)
-            .FirstOrDefault();
-        string surface = string.Empty;
-        bool recognized = latestPrompt is not null &&
-            TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(latestPrompt.Text, out surface);
-        bool atEncounter = recognized && string.Equals(surface, "FighterEncounter", StringComparison.OrdinalIgnoreCase);
-        if (recognized && !atEncounter)
+            .OrderBy(prompt => prompt.Timestamp)
+            .ToArray();
+        MtcServerPrompt? latestPrompt = prompts.LastOrDefault();
+        if (KeyTiming.PromptAfterEncounter(prompts
+                .Select(prompt => (prompt.Text, TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(prompt.Text, out string kind) ? kind : null))
+                .ToArray()) is { } reached)
         {
-            throw new FighterEncounterAnsweredException($"The fighter encounter was already answered; the game is at '{surface}'.");
+            throw new FighterEncounterAnsweredException($"The fighter encounter was already answered; the game is at '{reached}'.");
         }
+        bool atEncounter = latestPrompt is not null &&
+            TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(latestPrompt.Text, out string surface) &&
+            string.Equals(surface, "FighterEncounter", StringComparison.OrdinalIgnoreCase);
         if (latestPrompt is null || !atEncounter || now - latestPrompt.Timestamp > MaximumPromptAge)
         {
             throw new InvalidOperationException(
@@ -1617,6 +1629,7 @@ internal sealed partial class MtcGameCommandSender(
         DateTimeOffset lastPromptAt = submittedAt.AddTicks(-1);
         int confirmations = 0;
         DateTimeOffset? confirmedAt = null;
+        DateTimeOffset? stoppedAt = null;
         while (DateTimeOffset.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1680,6 +1693,17 @@ internal sealed partial class MtcGameCommandSender(
                 if (!fallback.Success)
                 {
                     throw new InvalidOperationException($"MTC rejected the fighter-encounter response: {fallback.Message}");
+                }
+                continue;
+            }
+            // An autopilot leg goes on after the toll and asks whether to stop here: yes, as plain movement does.
+            if (KeyTiming.AsksToStopHere(prompt.Text) && KeyTiming.MayAnswer(prompt.Timestamp, stoppedAt))
+            {
+                stoppedAt = DateTimeOffset.UtcNow;
+                MtcRpcActionResult stop = await submitCommand("Y", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!stop.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the stop-in-sector answer: {stop.Message}");
                 }
                 continue;
             }

@@ -35,6 +35,10 @@ public sealed partial class AutonomousTestWorker
             }
             _proposalReported[proposal.Key] = now;
             string text = $"{agentId} ({_myRole ?? "no role"}): {proposal.Text}";
+            if (ReflexAnalyst.IsItsOwnJob(text))
+            {
+                continue;
+            }
             DeveloperFeedbackLog.Append(new DeveloperFeedbackEntry(now, agentId, "reflex", "rule-proposal", proposal.Text,
                 $"{proposal.Kind}; target {proposal.Target}; role {_myRole ?? "none"}"));
             if (IsCorpCeo(agentId))

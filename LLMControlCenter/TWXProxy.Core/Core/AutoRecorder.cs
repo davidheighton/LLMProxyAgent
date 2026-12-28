@@ -2603,8 +2603,9 @@ namespace TWXProxy.Core
                     if (sector != null)
                     {
                         sector.Fighters.Quantity = _pendingSectorDefenseQuantity;
-                        if (!string.IsNullOrWhiteSpace(_pendingSectorDefenseOwner))
-                            sector.Fighters.Owner = _pendingSectorDefenseOwner;
+                        // The game asks "(C)orporate or (P)ersonal" only of a corporation's member: unasked, they are the player's own.
+                        // Left blank, a new ship's own grid counted as hostile and boxed it in (2026-12-27 08:38, sector 24290).
+                        sector.Fighters.Owner = string.IsNullOrWhiteSpace(_pendingSectorDefenseOwner) ? "yours" : _pendingSectorDefenseOwner;
                         if (_pendingSectorDefenseType != FighterType.None)
                             sector.Fighters.FigType = _pendingSectorDefenseType;
                         db.SaveSector(sector);

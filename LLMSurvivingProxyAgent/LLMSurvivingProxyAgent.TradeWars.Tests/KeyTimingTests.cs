@@ -4,6 +4,13 @@ namespace LLMSurvivingProxyAgent.TradeWars.Tests;
 
 public sealed class KeyTimingTests
 {
+    [Theory]
+    [InlineData("How many holds of Fuel Ore do you want to take ([175] empty holds) ? 17", 175, 17)] // 99 units on the planet, corp-c 23:20:22
+    [InlineData("How many holds of Fuel Ore do you want to take ([175] empty holds) ? 175", 175, 175)]
+    [InlineData("How many holds of Fuel Ore do you want to take ([175] empty holds) ?", 175, 175)]
+    [InlineData("You load the Fuel Ore aboard your ship.", 60, 60)]
+    public void TheEchoTellsTheAmountTaken(string line, int typed, int accepted) => Assert.Equal(accepted, KeyTiming.AcceptedAmount([line], typed));
+
     private static readonly DateTimeOffset Sent = new(2026, 12, 26, 13, 40, 31, TimeSpan.Zero);
 
     [Fact]

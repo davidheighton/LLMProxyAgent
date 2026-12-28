@@ -39,6 +39,42 @@ public sealed record PlanetReport(
     /// <summary>The planet display's "TransWarp power = N hops" line: the hops its Fuel Ore can move it (null when not shown).</summary>
     public int? PowerHops { get; init; }
 
+    /// <summary>The ship's empty holds, from the display's "You have N free cargo holds." (null when not shown): newer than any ship status.</summary>
+    public int? FreeHolds { get; init; }
+
+    /// <summary>The citadel is building its next level ("Planetary Defense Shielding under construction, 1 day(s) till complete."): nothing to start.</summary>
+    public bool Building => UnderConstruction is not null;
+
+    /// <summary>What is being built and for how long: "Quasar Cannon, 1 day(s) left"; null when nothing is.</summary>
+    public string? UnderConstruction { get; init; }
+
+    public static string? ReadConstruction(IEnumerable<string> landing) =>
+        landing.Select(line => System.Text.RegularExpressions.Regex.Match(line, @"^\s*(?<what>[A-Za-z][A-Za-z ]*?) under construction, (?<days>\d+) day"))
+            .Where(match => match.Success).Select(match => $"{match.Groups["what"].Value}, {match.Groups["days"].Value} day(s) left").LastOrDefault();
+
+    public static int? ReadFreeHolds(IEnumerable<string> landing) =>
+        landing.Select(line => System.Text.RegularExpressions.Regex.Match(line, @"^\s*You have (?<n>[\d,]+) free cargo holds?\b"))
+            .Where(match => match.Success)
+            .Select(match => (int?)int.Parse(match.Groups["n"].Value, System.Globalization.NumberStyles.AllowThousands,
+                System.Globalization.CultureInfo.InvariantCulture)).LastOrDefault();
+
+    /// <summary>
+    /// What the next load may hold, once landed: the planet's own word on the empty holds, or what was known before. Corp-d's CEO took "too few empty
+    /// holds" from a status read before its fuel was unloaded, and carried nobody with 175 holds free (2026-12-27 23:08).
+    /// </summary>
+    public int NextLoad(int believedEmpty, int left) => Math.Max(0, Math.Min(FreeHolds ?? believedEmpty, left));
+
+    /// <summary>
+    /// What to take of a product for a citadel that lacks <paramref name="left"/>: no more than stands here, and nothing once the planet is drained.
+    /// Corp-c's CEO went back 27 times for the 1 to 17 units its source had made since, four minutes for 151 of 3,000 (2026-12-27 23:20).
+    /// </summary>
+    public int FerryLoad(PlanetProduct product, int left, int worthIt) =>
+        Row(product) is not { } row ? left : row.PlanetAmount < Math.Min(worthIt, left) ? 0 : (int)Math.Min(row.PlanetAmount, left);
+
+    /// <summary>The report after goods were brought (or, below zero, taken): between two landings it is the best there is.</summary>
+    public PlanetReport After(PlanetProduct product, long change) =>
+        this with { Production = Production.Select(row => row.Product == product ? row with { PlanetAmount = Math.Max(0, row.PlanetAmount + change) } : row).ToArray() };
+
     public PlanetProductionRow? Row(PlanetProduct product) =>
         Production.FirstOrDefault(row => row.Product == product);
 }
@@ -87,6 +123,23 @@ public sealed record PlanetPortTradeResult(
     IReadOnlyDictionary<PlanetProduct, int> Bought,
     IReadOnlyDictionary<PlanetProduct, int> BuyingPercent,
     IReadOnlyList<string> Lines);
+
+public static class PlanetLanding
+{
+    private const string NoPlanets = "the sector has no planets";
+
+    /// <summary>
+    /// The failure of a landing in a sector without planets. Not worded as "not in the landing list": that would drop the farms of a new
+    /// home from the corp's records before they are built.
+    /// </summary>
+    public static string NoPlanetsFailure(string planetName) => $"Landing on {planetName} was not possible: {NoPlanets}.";
+
+    public static bool IsNoPlanetsFailure(string failure) => failure.Contains(NoPlanets, StringComparison.Ordinal);
+
+    /// <summary>The game's answer to "L" in a sector without planets, given at the Command prompt.</summary>
+    public static bool SaysNoPlanets(string line) =>
+        line.TrimStart().StartsWith("There isn't a planet in this sector", StringComparison.OrdinalIgnoreCase);
+}
 
 public interface IAutonomousPlanetOperations
 {
@@ -148,6 +201,17 @@ public interface IAutonomousPlanetOperations
         bool manned = false);
 
     /// <summary>
+    /// At a Command prompt: asks for a course to a distant sector and takes the autopilot's express over it only when <paramref name="mayCross"/>
+    /// accepts the whole route the game shows; declines it otherwise. Ends at the Command prompt, or at a fighter prompt met on the way.
+    /// </summary>
+    Task<ExpressWarpResult> ExpressWarpAsync(
+        string agentId,
+        int targetSector,
+        Func<IReadOnlyList<int>, bool> mayCross,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Express moves are not supported by this session.");
+
+    /// <summary>
     /// At a Command prompt: TransWarps to the target (the destination needs our fighter as a locator beam, except
     /// StarDock and FedSpace for a high-alignment trader). Declines a jump without a beam. Returns the outcome.
     /// </summary>
@@ -158,14 +222,15 @@ public interface IAutonomousPlanetOperations
 
     /// <summary>
     /// At a Command prompt in a port sector: docks and waits at the trade prompt (safe from the sector's aliens) until a
-    /// server line contains one of <paramref name="releaseOn"/> or <paramref name="hold"/> passes, then trades nothing
-    /// and leaves. Returns the server's lines.
+    /// server line contains one of <paramref name="releaseOn"/>, <paramref name="release"/> says so or <paramref name="hold"/>
+    /// passes, then trades nothing and leaves. Returns the server's lines.
     /// </summary>
     Task<IReadOnlyList<string>> ShelterInPortAsync(
         string agentId,
         TimeSpan hold,
         IReadOnlyList<string> releaseOn,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Func<bool>? release = null);
 
     /// <summary>At a Command prompt: sets this sector's deployed defensive corporate fighters to the given count.</summary>
     Task<IReadOnlyList<string>> DeployFightersAsync(
@@ -392,7 +457,8 @@ public interface IAutonomousPlanetOperations
         long budget,
         CancellationToken cancellationToken = default,
         bool includeHolds = true,
-        bool classZeroPort = false);
+        bool classZeroPort = false,
+        bool holdsFirst = false);
 
     /// <summary>At StarDock's Command prompt: buys up to the given shield points from the port's hardware menu.</summary>
     Task<IReadOnlyList<string>> BuyShieldPointsAsync(

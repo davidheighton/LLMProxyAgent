@@ -42,6 +42,13 @@ public sealed partial class AutonomousTestWorker
         int? currentSector,
         CancellationToken cancellationToken)
     {
+        // The first citadel is paid in the goods a sell-off sells. Corp-c's strategist raised it to "fund colonist recruitment", which costs
+        // nothing, with 0 Organics on the planet that needed 2,000 (2026-12-27 12:39).
+        if (HomeHasNoCitadelYet && _sellOffStage == SellOffStage.None && IsCorpCeo(currentAgentId))
+        {
+            GateBlocked("RunPlanetSellOff", RuleLedger.WaitingForFirstCitadel);
+            return null;
+        }
         if (!allowGameActions ||
             !CeoFreeToHunt ||
             !_team.CaughtUp ||
@@ -143,7 +150,7 @@ public sealed partial class AutonomousTestWorker
             snapshot.SynchronizedCredits is not { } credits)
         {
             GateBlocked("RunPlanetSellOff",
-                DateTimeOffset.UtcNow < _nextSellOffAt ? "waiting for the next sell-off interval"
+                DateTimeOffset.UtcNow < _nextSellOffAt ? _sellOffFoundNothing ? RuleLedger.FoundNothing : "waiting for the next sell-off interval"
                 : sector != home ? "CEO not in the home sector"
                 : _fuelDepotStage != "None" ? "fuel depot run in progress"
                 : snapshot.HoldsTotal is not > 0 ? "holds unknown"
@@ -171,16 +178,18 @@ public sealed partial class AutonomousTestWorker
             farms.Add((planetName, seen.Report));
         }
         _nextSellOffAt = DateTimeOffset.UtcNow + Minutes(Tunable("sell_off.interval_minutes"));
+        _sellOffFoundNothing = false;
         foreach (int expired in _sellOffPortSkippedUntil.Where(pair => pair.Value <= DateTimeOffset.UtcNow).Select(pair => pair.Key).ToArray())
         {
             _sellOffPortSkippedUntil.Remove(expired);
         }
         IReadOnlyList<AutonomousNearbyPort> ports = await gameWorldProvider!
             .GetPortsWithinHopsAsync(home, CorpPlanetSellOff.MaximumHops, cancellationToken).ConfigureAwait(false);
-        if (CorpPlanetSellOff.Plan(farms, ports, holds, _sellOffPortSkippedUntil.Keys.ToHashSet()) is not { } plan)
+        if (CorpPlanetSellOff.Plan(farms, ports, holds, _sellOffPortSkippedUntil.Keys.ToHashSet(), HomeAsksFor) is not { } plan)
         {
             _nextSellOffAt = DateTimeOffset.UtcNow + Minutes(Tunable("sell_off.idle_interval_minutes"));
-            GateBlocked("RunPlanetSellOff", "no port worth the trip, or no farm surplus");
+            _sellOffFoundNothing = true;
+            GateBlocked("RunPlanetSellOff", RuleLedger.FoundNothing);
             string stores = string.Join("; ", farms.Select(farm =>
                 $"{farm.Planet} Eq {StoreFill(farm.Report, PlanetProduct.Equipment)} Org {StoreFill(farm.Report, PlanetProduct.Organics)}"));
             return RecordPlanetStep(currentAgentId, situation, "CEO planet sell-off nothing to sell", "MovePlanetProduct",

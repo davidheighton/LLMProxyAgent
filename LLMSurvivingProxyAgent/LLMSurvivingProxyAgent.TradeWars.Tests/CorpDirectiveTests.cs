@@ -6,6 +6,18 @@ namespace LLMSurvivingProxyAgent.TradeWars.Tests;
 
 public sealed class CorpDirectiveTests
 {
+    [Fact]
+    public void ARoleThatWouldBeRefusedIsNotOffered()
+    {
+        var roles = new Dictionary<string, string> { ["m1"] = "ops", ["m2"] = "colonizer", ["m3"] = "earner" };
+        IReadOnlyDictionary<string, string[]> options = CorpDirectives.RoleOptions("m1", null, roles.Keys, roles);
+        Assert.Equal(["keep"], options["m2"]);
+        Assert.Equal(["keep"], options["m3"]);
+        roles["m4"] = "earner";
+        Assert.Equal(["keep", "colonizer", "earner"], CorpDirectives.RoleOptions("m1", null, roles.Keys, roles)["m3"]);
+        Assert.Equal(["keep", "colonizer", "earner"], CorpDirectives.RoleOptions("m1", null, roles.Keys, roles, colonizing: false)["m2"]);
+    }
+
     private static readonly DateTimeOffset Now = new(2026, 12, 6, 12, 0, 0, TimeSpan.Zero);
     private static readonly string[] Members = ["c", "m2", "m3", "m4", "pilot"];
 
@@ -33,6 +45,54 @@ public sealed class CorpDirectiveTests
         (MemberDirective? directive, string? refusal) = Check(new CorpRoleRecommendation(member, role, "x"));
         Assert.Null(directive);
         Assert.False(string.IsNullOrWhiteSpace(refusal));
+    }
+
+    [Fact]
+    public void TheOnlyEarnerKeepsEarning()
+    {
+        var one = new Dictionary<string, string> { ["c"] = "ops", ["m2"] = "colonizer", ["m3"] = "earner" };
+        var two = new Dictionary<string, string>(one) { ["m4"] = "earner" };
+
+        // corp-d, 2026-12-27 08:52
+        Assert.Contains("only earner", Refusal(new CorpRoleRecommendation("m3", "colonizer", "growth"), one));
+        Assert.Contains("only earner", Refusal(new CorpRoleRecommendation("m3", "keep", "growth") { RemoveDuties = ["Trader"] }, one));
+        Assert.Null(Refusal(new CorpRoleRecommendation("m3", "colonizer", "growth"), two));
+        // corp-c, 2026-12-27 15:22
+        Assert.Contains("only colonizer", Refusal(new CorpRoleRecommendation("m2", "earner", "capital"), one));
+        Assert.Null(Refusal(new CorpRoleRecommendation("m2", "earner", "capital"), new Dictionary<string, string>(one) { ["m4"] = "colonizer" }));
+
+        static string? Refusal(CorpRoleRecommendation advice, IReadOnlyDictionary<string, string> roles) =>
+            CorpDirectives.Validate(advice, "c", null, Members, Now, roles: roles).Refusal;
+    }
+
+    [Fact]
+    public void AMemberKeepsTheDutyItsRoleIsFor()
+    {
+        var roles = new Dictionary<string, string> { ["c"] = "ops", ["m2"] = "colonizer", ["m3"] = "earner", ["m4"] = "earner" };
+
+        // corp-c, 2026-12-27 13:24: "The colonizer is overworked (96% of cycles)"
+        var overworked = new CorpRoleRecommendation("m2", "colonizer", "overworked") { RemoveDuties = ["Colonizer"] };
+        Assert.Contains("what the role", CorpDirectives.Validate(overworked, "c", null, Members, Now, roles: roles).Refusal);
+        Assert.Contains("what the role", CorpDirectives.Validate(overworked with { Role = "keep" }, "c", null, Members, Now, roles: roles).Refusal);
+        (MemberDirective? kept, _) = CorpDirectives.Validate(overworked with { RemoveDuties = ["Colonizer", "Builder"] }, "c", null, Members, Now, roles: roles);
+        Assert.Equal([CorpDuty.Builder], kept!.Remove);
+        roles["m3"] = "colonizer";
+        (MemberDirective? moved, _) = CorpDirectives.Validate(overworked with { Role = "earner" }, "c", null, Members, Now, roles: roles);
+        Assert.Equal([CorpDuty.Colonizer], moved!.Remove); // it leaves the role, so the duty may go
+    }
+
+    [Fact]
+    public void ColonistRunsAreNotLoweredAndNotCalledCrowding()
+    {
+        Assert.NotNull(StrategistGuard.MayNotBeLowered("RunPlanetRoutine", RuleLevel.Low));
+        Assert.NotNull(StrategistGuard.MayNotBeLowered("RunPlanetRoutine", RuleLevel.Hold));
+        Assert.Null(StrategistGuard.MayNotBeLowered("RunPlanetRoutine", RuleLevel.High));
+        Assert.Null(StrategistGuard.MayNotBeLowered("RunPlanetSellOff", RuleLevel.Low));
+        Assert.NotNull(StrategistGuard.NeedsACapturePilot("RunHunterPlanetErrand", RuleLevel.High, null));
+        Assert.Null(StrategistGuard.NeedsACapturePilot("RunHunterPlanetErrand", RuleLevel.High, "learner-03"));
+        Assert.Null(StrategistGuard.NeedsACapturePilot("RunPlanetSellOff", RuleLevel.High, null));
+        Assert.False(ReflexAnalyst.StillHolds("learner-5723ae-02 (colonizer): RunPlanetRoutine took 96% of the 138 cycles claimed in the last 1 h.", "ceo", []));
+        Assert.True(ReflexAnalyst.StillHolds("learner-1 (ops): RunPlanetRoutine took 96% of the 138 cycles claimed in the last 1 h.", "ceo", []));
     }
 
     [Fact]

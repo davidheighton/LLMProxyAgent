@@ -131,7 +131,10 @@ public sealed class CommsMemory
         }
         // What this member talked about lately is worn out: shown again as a memory, it is what the model says next (all six members
         // said "teamwork", "on track" and "afloat" to each other for hours on 2026-12-26).
-        IReadOnlySet<string> worn = FedBanter.WornWords(known.Select(line => line.Text), known.Select(line => line.Speaker).Concat(mates));
+        IReadOnlySet<string> worn = FedBanter.WornWords(known.Select(line => line.Text), known.Select(line => line.Speaker).Concat(mates))
+            .Union(FedBanter.OldJokes(known.Select(line => line.Text), known.Select(line => line.Speaker).Concat(mates)))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        IReadOnlySet<string> sayings = FedBanter.OldSayings(known.Select(line => line.Text), known.Select(line => line.Speaker).Concat(mates));
         var shown = new List<string>(known.Where(line => line.At >= recentSince).Select(line => line.Text));
         return names.Select(name =>
         {
@@ -141,7 +144,7 @@ public sealed class CommsMemory
                 .Where(line => line.At < recentSince &&
                                (SamePerson(line.Speaker, name) ||
                                 SamePerson(line.Speaker, ownTrader) && line.Text.Contains(called, StringComparison.OrdinalIgnoreCase))))
-                .Where(line => !FedBanter.HasWorn(line.Text, worn) && !FedBanter.Echoes(line.Text, shown))
+                .Where(line => !FedBanter.HasWorn(line.Text, worn) && !FedBanter.HasSaying(line.Text, sayings) && !FedBanter.Echoes(line.Text, shown))
                 .TakeLast(EarlierShown)
                 .Select(line => $"{Ago(now - line.At)}, {(SamePerson(line.Speaker, ownTrader) ? "you" : name)}: {line.Text}")
                 .ToArray();
@@ -150,12 +153,38 @@ public sealed class CommsMemory
                 theirs.Length == 0 ? null : Ago(now - theirs[0].At),
                 theirs.Length,
                 earlier,
-                NoteOn(name)?.Note is { } note && SaysSomething(note) && !FedBanter.IsWorn(note, worn) ? note : null);
+                NoteOn(name)?.Note is { } note && SaysSomething(note) && IsAbout(name, note) && !FedBanter.HasWorn(note, worn) && !FedBanter.HasSaying(note, sayings) ? note : null);
         }).ToArray();
     }
 
     /// <summary>A note of one word tells nothing about anyone: corp-a's defender had kept "Vexala" as its note on two people.</summary>
     private static bool SaysSomething(string note) => note.Trim().Contains(' ');
+
+    /// <summary>
+    /// Whether a note tells of this person: it does not name only somebody else, and no other person's note says the same. The model wrote one
+    /// sentence down for everyone it was shown: by 2026-12-28 04:25 "...'s Saber was the key to survival during the chase" stood for four traders,
+    /// and corp-d's 03 had two rivals down as "a corp mate". About half of the thirty notes were such copies.
+    /// </summary>
+    private bool IsAbout(string name, string note)
+    {
+        string[] others = _lines.Select(line => line.Speaker).Concat(_notes.Keys)
+            .Where(other => !SamePerson(other, name)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        string[] words = Words(note);
+        bool namesOther = words.Any(word => others.Any(other => SamePerson(word, other)));
+        if (namesOther && !words.Any(word => SamePerson(word, name)))
+        {
+            return false;
+        }
+        string gist = Gist(words);
+        return !_notes.Values.Any(kept => !SamePerson(kept.About, name) && Gist(Words(kept.Note)) == gist);
+
+        string Gist(IEnumerable<string> said) => string.Join(' ', said
+            .Where(word => !SamePerson(word, name) && !others.Any(other => SamePerson(word, other)))
+            .Select(word => word.ToLowerInvariant()));
+    }
+
+    private static string[] Words(string note) =>
+        Regex.Matches(Regex.Replace(note, @"'s\b", string.Empty), @"[A-Za-z0-9_-]+").Select(word => word.Value).ToArray();
 
     public CommsNote? NoteOn(string name) => _notes.Values.FirstOrDefault(note => SamePerson(note.About, name));
 
@@ -173,7 +202,7 @@ public sealed class CommsMemory
             text = text[..MaximumNote].TrimEnd();
         }
         CommsNote? old = NoteOn(person.Name);
-        return !SaysSomething(text) || string.Equals(old?.Note, text, StringComparison.Ordinal)
+        return !SaysSomething(text) || !IsAbout(person.Name, text) || string.Equals(old?.Note, text, StringComparison.Ordinal)
             ? null
             : new CommsNote(old?.About ?? person.Name, text, now);
     }

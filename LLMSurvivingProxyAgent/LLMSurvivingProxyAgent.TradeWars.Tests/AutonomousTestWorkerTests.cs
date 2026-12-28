@@ -108,6 +108,86 @@ public sealed class AutonomousTestWorkerTests
     }
 
     [Theory]
+    [InlineData(true, false)] // corp-c 03 at 5566, 2026-12-27 10:07: the move had paid the toll, and its trip home ended all the same
+    [InlineData(false, false)]
+    [InlineData(false, true)] // corp-d 03, 2026-12-27 14:44: a 5-credit toll closed 22727, the only way home, for twelve minutes
+    public async Task AStalledEncounterTheMoveAlreadyAnsweredDoesNotEndTheTrip(bool alreadyAnswered, bool smallToll)
+    {
+        const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public |
+                                                   System.Reflection.BindingFlags.NonPublic;
+        using var worker = CreateWorker(
+            new ProxyGameEventHub(),
+            new FreshSnapshotSituationProvider(new GameSnapshot(5566, 6_403, 300, null, DateTimeOffset.UtcNow)),
+            new RecordingActionProvider(new AutonomousTestActionDecision(AutonomousTestAction.None, "No action.")),
+            new RecordingCommandSender { EncountersAlreadyAnswered = alreadyAnswered },
+            allowGameActions: true,
+            maximumActionsPerSession: AutonomousTestWorker.UnlimitedActionsPerSession,
+            gameWorldProvider: new GraphGameWorldProvider(new Dictionary<int, IReadOnlyList<int>>(), starDockSector: 13) { SmallTolls = smallToll ? [5566] : [] });
+        System.Reflection.MethodInfo recover = typeof(AutonomousTestWorker).GetMethod("TryRecoverStalledPromptAsync", Any)!;
+        using var session = (IDisposable)Activator.CreateInstance(recover.GetParameters()[1].ParameterType, true)!;
+        DateTimeOffset tripStartedAt = DateTimeOffset.UtcNow.AddSeconds(-5);
+
+        await (Task)recover.Invoke(worker, ["meridian", session, 5566, "FighterEncounter", TimeSpan.FromMinutes(1), CancellationToken.None])!;
+
+        DateTimeOffset? At(string name) => (DateTimeOffset?)session.GetType().GetProperty(name, Any)!.GetValue(session);
+        Assert.Equal(!alreadyAnswered,
+            AutonomousTestWorker.EncounterStopsTrip(At("LastFighterEncounterAt"), At("AnsweredFighterEncounterAt"), tripStartedAt));
+        var shunned = (System.Collections.IDictionary)typeof(AutonomousTestWorker).GetField("_combatSectors", Any)!.GetValue(worker)!;
+        Assert.Equal(!alreadyAnswered && !smallToll, shunned.Contains(5566));
+    }
+
+    [Theory]
+    [InlineData(40, true)] // corp-d, 2026-12-27 09:58: 40 of 125 holds and 400,000 credits, and World Trade never let go
+    [InlineData(125, false)]
+    public async Task ARunningWorldTradeStopsForCargoHolds(int holds, bool stops)
+    {
+        var eventHub = new ProxyGameEventHub();
+        var bus = new BusTeamStore();
+        var statusStore = new AutonomousTestWorkerStatusStore();
+        var scriptRunner = new RecordingGameScriptRunner();
+        await scriptRunner.StartWorldTradeModeAsync("meridian");
+        using var worker = CreateCalledHomeWorker(eventHub, bus, statusStore, scriptRunner, new GameSnapshot(551, 400_000, 300,
+            new Ship("HS Courier", "OryonQuoeth", "Peregrine Courier", 551, 596, DateTimeOffset.UtcNow), DateTimeOffset.UtcNow)
+        {
+            HoloScannerInstalled = true,
+            DensityScannerInstalled = true,
+            HoldsTotal = holds,
+            Shields = 676
+        });
+        SetPrivate(worker, "_myRole", AutonomousTestWorker.RoleEarner);
+        object team = typeof(AutonomousTestWorker).GetField("_team", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(worker)!;
+        ((List<ShipSpec>)team.GetType().GetProperty("ShipSpecs")!.GetValue(team)!)
+            .Add(new("Peregrine Courier", 0, 125, 5_000, 1_000, 3, false, 1, 1));
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            eventHub.TryPublish(new ProxySessionEvent("meridian", new ProxyGameEvent(DateTimeOffset.UtcNow, "Connected")));
+            DateTimeOffset until = DateTimeOffset.UtcNow.AddSeconds(3);
+            await PumpPromptsUntilAsync(eventHub,
+                () => stops ? scriptRunner.Stopped.Task.IsCompleted : scriptRunner.StatusChecked.Task.IsCompleted && DateTimeOffset.UtcNow > until,
+                () => Activity(statusStore));
+            Assert.Equal(stops, scriptRunner.Stopped.Task.IsCompleted);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData(100_000, true, true, false, false, false, "buy a ship")]
+    [InlineData(80_000, true, true, false, false, false, null)]
+    [InlineData(900_000, false, true, true, true, true, "buy the ordered ship")]
+    [InlineData(300_000, false, true, false, true, true, null)] // saving for the ordered hull: nothing is bought for the old one
+    [InlineData(300_000, false, false, false, true, true, "arm the ship")]
+    [InlineData(100_000, false, false, false, true, false, null)]
+    [InlineData(300_000, false, false, false, false, true, "buy cargo holds")]
+    [InlineData(300_000, false, false, false, false, false, null)]
+    public void WorldTradeStopsOnlyForAPurchaseItCanPay(long credits, bool pod, bool ordered, bool affordable, bool unarmed, bool holds, string? purchase) =>
+        Assert.Equal(purchase, AutonomousTestWorker.PurchaseWorthStopping(credits, pod, ordered, affordable, unarmed, holds));
+
+    [Theory]
     [InlineData("Fuel")]
     [InlineData("Out")]
     [InlineData("Beam")]
@@ -138,6 +218,26 @@ public sealed class AutonomousTestWorkerTests
         {
             await worker.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Theory]
+    [InlineData(23, 22240, true)]
+    [InlineData(23, 12106, false)] // still there
+    [InlineData(2, 22240, false)] // just asked: on its way there
+    [InlineData(23, null, false)] // nobody knows
+    public void AnAskIsForgottenWhenTheAskerHasLeft(int minutesAgo, int? askerNow, bool left)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        Assert.Equal(left, AutonomousTestWorker.AskerHasLeft(now.AddMinutes(-minutesAgo), 12106, askerNow, now));
+    }
+
+    [Fact]
+    public void AMemberCalledHomeFliesToNobodyWithCredits()
+    {
+        Assert.True(AutonomousTestWorker.GoesToFundAMate(DateTimeOffset.MinValue, "earner", ["ceo"]));
+        Assert.False(AutonomousTestWorker.GoesToFundAMate(DateTimeOffset.UtcNow, "earner", ["ceo"]));
+        Assert.False(AutonomousTestWorker.GoesToFundAMate(DateTimeOffset.MinValue, "earner", ["Earner"]));
+        Assert.False(AutonomousTestWorker.GoesToFundAMate(DateTimeOffset.MinValue, "earner", []));
     }
 
     [Fact]
@@ -214,10 +314,11 @@ public sealed class AutonomousTestWorkerTests
 
     /// <summary>A corp member at StarDock (551), which is also its home, able to start World Trade.</summary>
     private static AutonomousTestWorker CreateCalledHomeWorker(
-        ProxyGameEventHub eventHub, BusTeamStore bus, AutonomousTestWorkerStatusStore statusStore, RecordingGameScriptRunner scriptRunner) =>
+        ProxyGameEventHub eventHub, BusTeamStore bus, AutonomousTestWorkerStatusStore statusStore, RecordingGameScriptRunner scriptRunner,
+        GameSnapshot? snapshot = null) =>
         CreateWorker(
             eventHub,
-            new FreshSnapshotSituationProvider(new GameSnapshot(551, 6_403, 300, null, DateTimeOffset.UtcNow)
+            new FreshSnapshotSituationProvider(snapshot ?? new GameSnapshot(551, 6_403, 300, null, DateTimeOffset.UtcNow)
             {
                 HoloScannerInstalled = true,
                 DensityScannerInstalled = true
@@ -2771,6 +2872,15 @@ public sealed class AutonomousTestWorkerTests
     }
 
     [Fact]
+    public void WorldTradeIsTriedAgainInTheSameSectorAfterAWhile()
+    {
+        DateTimeOffset started = new(2026, 12, 27, 8, 33, 35, TimeSpan.Zero);
+        Assert.False(AutonomousTestWorker.WorldTradeMayRetryHere(false, started, started.AddMinutes(2)));
+        Assert.True(AutonomousTestWorker.WorldTradeMayRetryHere(false, started, started.AddMinutes(3)));
+        Assert.False(AutonomousTestWorker.WorldTradeMayRetryHere(true, started, started.AddHours(1)));
+    }
+
+    [Fact]
     public void ACorpEarnerStartsWorldTradeWhereverItIs()
     {
         Assert.True(AutonomousTestWorker.WorldTradeStartsHere(23005, 23005, corpEarner: false)); // StarDock, solo
@@ -3517,6 +3627,118 @@ public sealed class AutonomousTestWorkerTests
         Assert.True(AutonomousTestWorker.RetowGivesUp(3));
     }
 
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)] // just restarted: which planet holds the treasury is not known yet
+    [InlineData(true, true, false)]
+    public void TheTreasuryErrandWaitsForTheCorpsPosts(bool corpPostsRead, bool calledHome, bool starts) =>
+        Assert.Equal(starts, AutonomousTestWorker.ErrandMayStart(corpPostsRead, calledHome));
+
+    [Theory]
+    [InlineData("the ship was captured: Its all yours!", 1609, 48_119, null, true)]
+    [InlineData("the ship was captured: Its all yours!", 1609, 48_119, 1, true)] // the map still counts the one the alien shot
+    [InlineData("the ship was captured: Its all yours!", 22240, 48_119, 10_000, false)]
+    [InlineData("the ship was captured: Its all yours!", 7, 48_119, null, false)]
+    [InlineData("the ship was captured: Its all yours!", 1609, 1, null, false)]
+    [InlineData("the enemy ship was destroyed", 1609, 48_119, null, false)]
+    public void ACapturedShipIsLeftWithABeacon(string ending, int sector, int? left, int? ours, bool leaves) =>
+        Assert.Equal(leaves, AutonomousTestWorker.LeavesBeaconWithCapture(ending, sector, left, ours));
+
+    [Theory]
+    [InlineData(true, true, 0, 2, true)]
+    [InlineData(false, true, 0, 2, false)] // everything is bought
+    [InlineData(true, false, 0, 2, false)] // already away from StarDock: arm first
+    [InlineData(true, true, 5, 2, false)]  // the hand-off itself is held up
+    [InlineData(true, true, 0, 11, false)] // it does not get on
+    public void NothingComesBetweenTheNewSoyuzsPurchases(bool fitting, bool atDock, int blockedForMinutes, int minutes, bool holds)
+    {
+        DateTimeOffset now = DateTimeOffset.UnixEpoch.AddDays(1);
+        Assert.Equal(holds, AutonomousTestWorker.HoldsForFittingOut(fitting, atDock, now.AddMinutes(blockedForMinutes), now.AddMinutes(-minutes), now));
+        Assert.False(AutonomousTestWorker.HoldsForFittingOut(fitting, atDock, now, null, now));
+    }
+
+    [Fact]
+    public void AnAlienIsHuntedOnlyWhereItWasSeenLast()
+    {
+        DateTimeOffset now = DateTimeOffset.UnixEpoch.AddDays(1);
+        var sightings = new Dictionary<int, (int Fighters, DateTimeOffset At, string Text)>
+        {
+            [10382] = (0, now.AddMinutes(-9), "10382|Ferengi Larilet (Marauder) - grid report"),
+            [9970] = (0, now.AddMinutes(-5), "9970|Ferengi Larilet (Marauder) - grid report"),
+            [10269] = (0, now.AddMinutes(-8), "10269|Ferengi Larilet (Marauder) - grid report"),
+            [14313] = (0, now.AddMinutes(-7), "14313|Breen Thohi Goekich (Tradeship) - grid report"),
+            [500] = (900, now.AddMinutes(-3), "fighters there"),
+            [501] = (900, now.AddMinutes(-4), "fighters there")
+        };
+
+        Assert.Equal([500, 501, 9970, 14313], AutonomousTestWorker.NewestPerAlien(sightings).Select(seen => seen.Key).Order());
+    }
+
+    [Fact]
+    public void AnEmptyVaultElsewhereIsNotTheCorpTreasury()
+    {
+        const string treasury = "Meridian 01-0947-1";
+        long? Read(params string[] lines) => AutonomousTestWorker.CorpTreasuryReading(lines, treasury);
+
+        Assert.Null(Read(AutonomousTestWorker.TreasuryAfterDraw("Farm 1", 0)));
+        Assert.Equal(0, Read(AutonomousTestWorker.TreasuryAfterDraw(treasury, 0)));
+        Assert.Equal(5_000, Read(AutonomousTestWorker.TreasuryAfterDraw(treasury, 5_000)));
+        Assert.Null(Read("Planet #24 in sector 22240: Farm 1", "You have 595,435 credits, and the Treasury has 0"));
+        Assert.Equal(62_847_848, Read("Planet #9 in sector 22240: " + treasury, "Planet has a level 3 Citadel, treasury contains 62,847,848 credits.",
+            "Planet #24 in sector 22240: Farm 1", "Planet has a level 5 Citadel, treasury contains 0 credits.", "You have 5 credits, and the Treasury has 0"));
+
+        Assert.False(AutonomousTestWorker.TellsFarmNames(ceo: false, ownFarms: 1, sharedFarms: 3));
+        Assert.True(AutonomousTestWorker.TellsFarmNames(ceo: false, ownFarms: 3, sharedFarms: 3));
+        Assert.True(AutonomousTestWorker.TellsFarmNames(ceo: false, ownFarms: 1, sharedFarms: 0));
+        Assert.True(AutonomousTestWorker.TellsFarmNames(ceo: true, ownFarms: 1, sharedFarms: 3));
+    }
+
+    [Fact]
+    public void ANewSoyuzTakesWhatStarDockHasBeforeItLeavesToArm()
+    {
+        HashSet<char> all = ['R', 'W', 'F', 'Y'];
+        Assert.False(AutonomousTestWorker.LeavesToArm(true, atDock: true, new HashSet<char> { 'R' }, armedAtDock: false)); // corp-c 02, 03:24
+        Assert.False(AutonomousTestWorker.LeavesToArm(true, atDock: true, all, armedAtDock: false));
+        Assert.True(AutonomousTestWorker.LeavesToArm(true, atDock: true, all, armedAtDock: true));
+        Assert.True(AutonomousTestWorker.LeavesToArm(true, atDock: false, new HashSet<char>(), armedAtDock: false)); // a camped StarDock
+        Assert.False(AutonomousTestWorker.LeavesToArm(false, atDock: false, new HashSet<char>(), armedAtDock: false));
+    }
+
+    [Fact]
+    public void ANewRoleThatDoesNotTradeEndsWorldTrade()
+    {
+        AgentTeamMessage Post(string from, string kind, string body) => new(1, "corp", from, null, kind, body, DateTimeOffset.UtcNow);
+        string? Ends(string? role, params AgentTeamMessage[] unread) => AutonomousTestWorker.RoleThatEndsTrading(unread, "02", "01", role);
+
+        Assert.Equal("capturer", Ends("earner", Post("01", "role", "02|capturer")));
+        Assert.Null(Ends("earner", Post("01", "role", "02|earner")));
+        Assert.Null(Ends("earner", Post("01", "role", "03|capturer")));
+        Assert.Null(Ends("earner", Post("03", "role", "02|capturer"))); // only the CEO gives roles
+        Assert.Null(Ends("earner", Post("01", "role", "02|capturer"), Post("01", "role", "02|earner"))); // taken back meanwhile
+        Assert.Null(Ends("defender", Post("01", "role", "02|defender"))); // an idle defender may trade
+        Assert.Null(Ends("earner", Post("01", "fleet", "02|Soyuz Destroyer|capture pilot")));
+    }
+
+    [Fact]
+    public void HoldsSeenEmptyEndTheFuelAssumption()
+    {
+        DateTimeOffset assumed = DateTimeOffset.UtcNow;
+        Assert.True(AutonomousTestWorker.FuelAssumptionDisproved(assumed.AddSeconds(5), assumed, 165, 90));
+        Assert.False(AutonomousTestWorker.FuelAssumptionDisproved(assumed.AddSeconds(5), assumed, 0, 90));
+        Assert.False(AutonomousTestWorker.FuelAssumptionDisproved(assumed.AddSeconds(-5), assumed, 165, 90));
+        Assert.False(AutonomousTestWorker.FuelAssumptionDisproved(assumed, DateTimeOffset.MinValue, 165, 90));
+    }
+
+    [Fact]
+    public void AStatusFromBeforeTheColonistsLandedIsNotJudgedForFuel()
+    {
+        DateTimeOffset left = DateTimeOffset.UtcNow;
+        Assert.True(AutonomousTestWorker.StatusPredatesUnloading(left.AddSeconds(-3), left, left.AddSeconds(2)));
+        Assert.False(AutonomousTestWorker.StatusPredatesUnloading(left.AddSeconds(1), left, left.AddSeconds(2)));
+        Assert.False(AutonomousTestWorker.StatusPredatesUnloading(left.AddSeconds(-3), left, left.AddSeconds(61))); // never a wait without end
+        Assert.False(AutonomousTestWorker.StatusPredatesUnloading(left, DateTimeOffset.MinValue, left));
+    }
+
     [Fact]
     public void TheFuelCheckRefreshesStatusAtMostOnceAMinute()
     {
@@ -4075,6 +4297,9 @@ public sealed class AutonomousTestWorkerTests
         Assert.True(AutonomousTestWorker.CapturerTooLowOnFuelToCall(12));
         Assert.False(AutonomousTestWorker.CapturerTooLowOnFuelToCall(84));
         Assert.False(AutonomousTestWorker.CapturerTooLowOnFuelToCall(null));
+        Assert.False(AutonomousTestWorker.CapturerTooLowOnFuelToCall(40, 40)); // all it can carry
+        Assert.True(AutonomousTestWorker.CapturerTooLowOnFuelToCall(40, 120));
+        Assert.True(AutonomousTestWorker.CapturerTooLowOnFuelToCall(10, 40));
 
         // An operator "maintenance" post holds new hunts and strikes for its minutes (observed 2026-12-02 10:24: a restart
         // two seconds into a TransWarp cost the Soyuz).
@@ -8317,7 +8542,7 @@ public sealed class AutonomousTestWorkerTests
         {
             await DriveUntilMovesAsync(eventHub, commandSender, expectedMoves: 1);
             eventHub.TryPublish(new ProxySessionEvent(
-                "meridian", new ProxyGameEvent(DateTimeOffset.UtcNow, "ServerPrompt", PromptSurface: "FighterEncounter")));
+                "meridian", new ProxyGameEvent(DateTimeOffset.UtcNow, "ServerPrompt", CurrentSector: 10, PromptSurface: "FighterEncounter")));
             for (int prompt = 0; prompt < 20 && Moves() < 3; prompt++)
             {
                 eventHub.TryPublish(new ProxySessionEvent(
@@ -8328,6 +8553,10 @@ public sealed class AutonomousTestWorkerTests
             Assert.Contains(commandSender.Commands, command => command.Command == GameCommand.ResolveFighterEncounter);
             Assert.Equal(3, Moves());
             Assert.Equal(alreadyAnswered ? 0 : 1, logger.Lines.Count(line => line.Contains("encounter interrupted the route")));
+            // A paid toll leaves the way back open (corp-d's only road from home, 2026-12-27 10:15).
+            var shunned = (System.Collections.IDictionary)typeof(AutonomousTestWorker)
+                .GetField("_combatSectors", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(worker)!;
+            Assert.False(shunned.Contains(10)); // and FedSpace is never closed by an encounter
         }
         finally
         {
@@ -8585,6 +8814,10 @@ public sealed class AutonomousTestWorkerTests
         IReadOnlySet<int>? hazardousSectors = null)
         : IAutonomousGameWorldProvider
     {
+        public IReadOnlyList<int> SmallTolls { get; init; } = [];
+
+        public Task<bool> IsSmallTollSectorAsync(int sector, CancellationToken cancellationToken = default) => Task.FromResult(SmallTolls.Contains(sector));
+
         public Task<int?> GetStarDockSectorAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<int?>(starDockSector);
 

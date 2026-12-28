@@ -28,6 +28,8 @@ public sealed class CommsWorkerTests
         public int FuelBought { get; private set; }
         public Func<int, TransWarpOutcome>? Jump { get; set; }
         public List<int> Jumped { get; } = [];
+        public SectorAlienScan? InSight { get; set; }
+        public List<int> Salvos { get; } = [];
 
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
@@ -35,6 +37,13 @@ public sealed class CommsWorkerTests
             {
                 case nameof(IAutonomousCombatOperations.ReadRecentServerLines):
                     return Lines.ToArray();
+                case nameof(IAutonomousCombatOperations.ReadSectorAliens) when InSight is not null:
+                    return InSight;
+                case nameof(IAutonomousCombatOperations.AttackAlienAsync) when InSight is not null:
+                    int sent = (int)args![1]!, left = InSight.Aliens[0].Fighters - sent;
+                    Salvos.Add(sent);
+                    InSight = InSight with { Aliens = [InSight.Aliens[0] with { Fighters = left }] };
+                    return Task.FromResult(new CombatRoundResult(null, sent, null, sent, null, sent, left, 0, 0, 0, false, false, false, false, []));
                 case nameof(IAutonomousPlanetOperations.BuyFuelOreAsync):
                     FuelBought += (int)args![1]!;
                     return Task.FromResult((int)args[1]!);
@@ -75,10 +84,16 @@ public sealed class CommsWorkerTests
     public class SilentStore : DispatchProxy
     {
         public List<string> Posted { get; } = [];
+        public List<GameCommandRequest> Ordered { get; } = [];
+        public List<AgentTeamMessage> Waiting { get; } = [];
 
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
             Type returned = method!.ReturnType;
+            if (args is [_, GameCommandRequest order, ..])
+            {
+                Ordered.Add(order);
+            }
             if (!returned.IsGenericType)
             {
                 return returned == typeof(Task) ? Task.CompletedTask : null;
@@ -90,7 +105,7 @@ public sealed class CommsWorkerTests
             }
             if (value == typeof(IReadOnlyList<AgentTeamMessage>))
             {
-                return Task.FromResult<IReadOnlyList<AgentTeamMessage>>([]);
+                return Task.FromResult<IReadOnlyList<AgentTeamMessage>>(Waiting.ToArray());
             }
             return typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(value)
                 .Invoke(null, [value.IsValueType ? Activator.CreateInstance(value) : null]);
@@ -233,6 +248,105 @@ public sealed class CommsWorkerTests
             Assert.Equal([4197], ship.Jumped);
             Assert.Contains("strike-ready: 03|02", posted);
         }
+    }
+
+    /// <summary>A member told to go in, next to a Vor'Cha that fires every three seconds (corp-d, 2026-12-28 04:55).</summary>
+    private static (AutonomousTestWorker Worker, Ship Ship, SilentStore Bus, SilentStore Helm, GameSituationReport Now) AtTheGo(
+        string agentId, string hull, int fighters)
+    {
+        IAgentTeamStore store = DispatchProxy.Create<IAgentTeamStore, SilentStore>();
+        (AutonomousTestWorker worker, Ship ship) = Member(agentId, agentId == "03" ? "XenonKdx" : "OryonQuoeth", store);
+        Type strike = worker.GetType().GetNestedType("StrikeState", BindingFlags.NonPublic)!;
+        object state = Activator.CreateInstance(strike, "03", 21042, 3699, "Pirate N'pok", "Klingon Vor'Cha Attack Cruiser", 67_216, "02", 40_000,
+            DateTimeOffset.UtcNow.AddSeconds(-40))!;
+        strike.GetProperty("GoAt")!.SetValue(state, DateTimeOffset.UtcNow);
+        Field(worker, "_strike").SetValue(worker, state);
+        Field(worker, "_strikeStage").SetValue(worker, "Go");
+        Field(worker, "_myRole").SetValue(worker, agentId == "03" ? "capturer" : "colonizer");
+        ship.InSight = new SectorAlienScan(3699, false, DateTimeOffset.UtcNow, [new("Klingon", "Dread Pirate", "N'pok", 67_216, "Klingon Vor'Cha Attack Cruiser")]);
+        GameSituationReport now = AtCommand() with
+        {
+            Snapshot = new GameSnapshot(21042, 267_989, 1_000_000,
+                new LLMSurvivingProxyAgent.Core.Ship("Ours", "Halcyon", hull, 21042, fighters, DateTimeOffset.UtcNow), DateTimeOffset.UtcNow)
+                { FuelOre = 69, HoldsTotal = 120, Shields = 5_600 }
+        };
+        object helm = worker.GetType().GetFields(Private).Select(field => field.GetValue(worker)).First(value => value is IGameCommandSender)!;
+        return (worker, ship, (SilentStore)(object)store, (SilentStore)helm, now);
+    }
+
+    [Fact]
+    public async Task TheDefenderFiresInTheStepItArrivesIn()
+    {
+        var (worker, ship, bus, helm, now) = AtTheGo("02", "Galaxy StarShip", 60_000);
+        await Run(worker, "TryRunStrikeAsync", "02", now);
+        Assert.NotEmpty(ship.Salvos);
+        Assert.Contains(bus.Posted, post => post.StartsWith("strike-softened: 03|", StringComparison.Ordinal));
+        Assert.Equal([3699, 21042], helm.Ordered.Where(order => order.Command == GameCommand.MoveToSector).Select(order => order.TargetSector!.Value));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheCapturePilotStepsOutWhenItIsOnlyShotAt(bool softened)
+    {
+        var (worker, ship, bus, helm, now) = AtTheGo("03", "AldenShrike Soyuz Destroyer", 109_842);
+        DateTimeOffset soon = DateTimeOffset.UtcNow.AddSeconds(1);
+        ship.Lines.Add((soon, "Shipboard Computers Klingon N'pok destroyed 5600 shield points and 4090 fighters."));
+        if (softened)
+        {
+            bus.Waiting.Add(new AgentTeamMessage(1, "corp-a", "02", null, "strike-softened", "03|40000", DateTimeOffset.UtcNow));
+        }
+        else
+        {
+            ship.Lines.Add((soon, "Shipboard Computers Klingon N'pok destroyed 2612 fighters."));
+        }
+        await Run(worker, "TryRunStrikeAsync", "03", now);
+        Assert.Null(Field(worker, "_strike").GetValue(worker));
+        Assert.Equal(softened ? [3699] : [3699, 21042],
+            helm.Ordered.Where(order => order.Command == GameCommand.MoveToSector).Select(order => order.TargetSector!.Value));
+        Assert.Equal(softened ? 0 : 1, bus.Posted.Count(post => post.StartsWith("strike-cancel", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void AStrikePilotWaitsForSalvosButNotUnderFire()
+    {
+        DateTimeOffset came = DateTimeOffset.UtcNow;
+        (DateTimeOffset, string) At(double seconds, string text) => (came.AddSeconds(seconds), text);
+        bool Leaves(double now, params (DateTimeOffset, string)[] lines) =>
+            AutonomousTestWorker.StrikePilotLeaves(lines, came, 109_842, came.AddSeconds(now));
+        var wave = At(1, "a Klingon ship launches a wave of fighters at OryonQuoeth");
+        Assert.False(Leaves(15, At(-3, "Shipboard Computers Klingon N'pok destroyed 50949 fighters."),
+            At(2, "Shipboard Computers The Interdictor Generator on Meridian Interdictor prevented Lar from escaping"),
+            At(3, "MirisBrenix launches a wave of fighters at Lar")));
+        Assert.False(Leaves(5, wave));
+        Assert.True(Leaves(9.1, wave));
+        Assert.True(Leaves(3, At(2, "Shipboard Computers Klingon N'pok destroyed 50,949 fighters.")));
+    }
+
+    [Fact]
+    public async Task APodWithNoWayHomeKeepsItsTripToStarDock()
+    {
+        // Corp-d's 03, 2026-12-28 04:56-05:11: home was closed, and looking for a way there dropped the trip every cycle.
+        IAgentTeamStore store = DispatchProxy.Create<IAgentTeamStore, SilentStore>();
+        (AutonomousTestWorker worker, _) = Member("03", "XenonKdx", store);
+        object team = Field(worker, "_team").GetValue(worker)!;
+        team.GetType().GetProperty("BaseHomeSector")!.SetValue(team, 13296);
+        MethodInfo board = worker.GetType().GetMethod("TryBoardSpareCorpShipAsync", Private)!;
+        object session = Activator.CreateInstance(board.GetParameters()[1].ParameterType, true)!;
+        PropertyInfo travel = session.GetType().GetProperty("Travel")!;
+        object trip = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(travel.PropertyType);
+        travel.PropertyType.GetField("<Destination>k__BackingField", Private)!.SetValue(trip, new AutonomousTravelDestination(2623, "StarDock", 12));
+        travel.SetValue(session, trip);
+        ((IDictionary<int, DateTimeOffset>)session.GetType().GetProperty("TravelBlockedUntil")!.GetValue(session)!)[13296] = DateTimeOffset.UtcNow.AddMinutes(10);
+        GameSituationReport inPod = AtCommand() with
+        {
+            Snapshot = new GameSnapshot(13954, 25, 1_000_000,
+                new LLMSurvivingProxyAgent.Core.Ship("Galileo", "XenonKdx", "Markham Space Tech *** Escape Pod *** Ported=0 Kills=0", 13954, 1, DateTimeOffset.UtcNow),
+                DateTimeOffset.UtcNow) { Experience = 30_853, Shields = 30 }
+        };
+        var boarding = (Task)board.Invoke(worker, ["03", session, inPod, 13954, CancellationToken.None])!;
+        await boarding;
+        Assert.Same(trip, travel.GetValue(session));
     }
 
     [Fact]

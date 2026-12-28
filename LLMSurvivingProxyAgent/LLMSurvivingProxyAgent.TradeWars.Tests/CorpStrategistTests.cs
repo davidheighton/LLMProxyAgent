@@ -9,6 +9,30 @@ namespace LLMSurvivingProxyAgent.TradeWars.Tests;
 
 public sealed class CorpStrategistTests
 {
+    [Fact]
+    public void TheStrategistIsToldOfTheHomePlanets()
+    {
+        var farm = new PlanetReport(24, 100, "Farm 1", 'L', "Mountainous", [new PlanetProductionRow(PlanetProduct.FuelOre, 20_149, 1, 5, 450_000, 20_149)])
+            { UnderConstruction = "Quasar Cannon, 1 day(s) left" };
+        Assert.Equal("Farm 1: citadel level 2, building Quasar Cannon, 1 day(s) left; makes 20,149 Fuel Ore a day.", CorpStrategist.HomePlanet("Farm 1", 2, farm));
+        Assert.Equal("Halcyon: citadel level 6, the highest.", CorpStrategist.HomePlanet("Halcyon", 6, null));
+        Assert.Null(CorpStrategist.HomeNeeds("Organics=5", false, anyCitadel: false));
+        Assert.Null(CorpStrategist.HomeNeeds(null, false, true));
+        Assert.StartsWith("Every home citadel is building", CorpStrategist.HomeNeeds("Organics=5", true, true));
+        Assert.Equal("The next citadel levels lack 6,000 Fuel Ore, 18,000 Organics (the home planets make 13,600 a day).",
+            CorpStrategist.HomeNeeds("FuelOre=6000;Organics=18000;OrganicsDaily=13600", false, true));
+        Assert.Equal("The next citadel levels lack no goods.", CorpStrategist.HomeNeeds("none", false, true));
+    }
+
+    [Theory]
+    [InlineData("ops", true)]
+    [InlineData("defender", true)]
+    [InlineData("capturer", true)]
+    [InlineData("colonizer", false)]
+    [InlineData("earner", false)]
+    [InlineData(null, false)]
+    public void AHuntTripGoesOnForThoseWhoHunt(string? role, bool goesOn) => Assert.Equal(goesOn, AutonomousTestWorker.FliesHuntTrips(role));
+
     private static readonly CorpStrategySettings Current = CorpStrategist.Defaults(0.03, 2_000_000);
 
     [Fact]
@@ -46,6 +70,17 @@ public sealed class CorpStrategistTests
     }
 
     [Fact]
+    public void ALessonThatBlamesAStallIsNotReadBack()
+    {
+        const string Kept = "Hunts under 20,000 fighters pay for themselves";
+        Assert.Equal([Kept], CorpStrategist.DistinctLessons(
+        [
+            Kept,
+            "The CEO's ship stalled for 15 cycles, suggesting a need to reduce the sell-off interval from 30 minutes to 10 minutes to prevent delays in planet sales (sell_off.interval_minutes = 30)"
+        ]));
+    }
+
+    [Fact]
     public void ALessonInOtherWordsIsTheSameLesson()
     {
         // Corp-b's lessons on 2026-12-26.
@@ -78,6 +113,8 @@ public sealed class CorpStrategistTests
     [InlineData("The capture pilot's 3% hunt budget share is too low for current threat levels, as strikes against pirate ships are failing", true)] // corp-a, 23:34
     [InlineData("RunPlanetTrade is blocked by no fresh survey of Farm 5, which requires a survey to proceed (signals).", true)] // corp-b, 00:30
     [InlineData("The home sector's farm surveys are outdated (Halcyon 03-1318-1), which blocks planet trade and sell-offs.", true)] // corp-b, 02:20
+    [InlineData("The earner has 147,897 credits with no fighters, so the corp needs to generate fighters before hunting.", true)] // corp-c, 2026-12-27
+    [InlineData("The corp's treasury is below 6M, so earner mode should activate (tunable: earner.on_below 6000000).", true)] // corp-d, 2026-12-27
     [InlineData("Raise the hunt budget once captures pay for their fighters", false)]
     [InlineData("Set the home sector to sector 8 to unlock planet trading and sell-offs", true)]
     [InlineData("Fuel Ore allocation must prioritize TransWarp (CEO's ship has 155)", true)]
@@ -94,8 +131,39 @@ public sealed class CorpStrategistTests
     [InlineData("Fuel shortages for TransWarp routes prevent the capture pilot from completing strikes, as seen in the 4 failed TransWarp attempts due to NotEnoughFuel.", true)]
     [InlineData("After losses raise the treasuryReserve to 6,000,000", false)]
     [InlineData("A Galor of 75,000 fighters needs both ships", false)]
+    [InlineData("The home planet Meridian 01-0948-3 requires 10,000 Fuel Ore for its citadel to be secured (from signals)", true)]
+    [InlineData("A fitted TransWarp drive (130k credits) is needed for the CEO's ship to enable TransWarp, but the treasury can fund it", true)]
+    [InlineData("The CEO's ship lacks Fuel Ore for TransWarp despite having a fitted drive, so it cannot use TransWarp routes (per member facts).", true)]
+    [InlineData("A TransWarp jump burns 3 Fuel Ore a hop, so a ship carries 200 for the way to Terra", false)]
+    [InlineData("The CEO's ship lacks a TransWarp drive (fuel ore = 0), so it cannot use TransWarp despite having the drive capacity.", true)]
+    [InlineData("The CEO's ship has a TransWarp drive but lacks Fuel Ore (150 aboard), so it cannot execute TransWarp routes despite having the drive capacity.", true)]
+    [InlineData("The home citadels are all building next levels (level 5, 3, 4), so no immediate expansion can start without completing one.", true)]
+    [InlineData("The home citadels are building critical infrastructure (TransWarp, Interdictor, Quasar Cannon) with no immediate goods needed until the 1-day Quasar Cannon on Farm 1 completes", true)]
+    [InlineData("The corp's home planets are building critical infrastructure: Meridian 01-0947-1 is finishing a TransWarp drive, which will enable faster interstellar travel and fuel production.", true)]
+    [InlineData("The treasury (45,376,151) is above 6M, so earner mode remains off; no need for change.", true)]
+    [InlineData("The citadel growth (level 5) shows the corp is expanding, but the treasury is stable at 38.8M, so no urgent changes are needed.", true)]
     [InlineData("planet.shield_refill at 1 kept home safe from the 90,000-fighter Negh'Var", false)]
     public void AnHoursCountIsNoLesson(string lesson, bool passing) => Assert.Equal(passing, CorpStrategist.IsPassingState(lesson));
+
+    [Theory]
+    [InlineData("ship-odds", "Romulen Science Vessel;1.565;488", "fought a Romulen Science Vessel: 488 of its fighters shot down, its defense counts 1.565 to 1.")]
+    [InlineData("villain", "29761|Breen| Thohi Goekich|Breen Tradeship|5989", "fought the alien Thohi Goekich (Breen Tradeship, 5989 fighters) in sector 29761.")]
+    [InlineData("alien-gone", "Pirate Soina", "beat the alien Pirate Soina: its ship is captured or destroyed.")]
+    [InlineData("soyuz", "learner-5723ae-02", "took over the corp's Soyuz, the capture ship.")]
+    [InlineData("villain", "something else", "something else")]
+    public void AFightIsToldInWords(string kind, string post, string told) => Assert.Equal(told, CorpStrategist.EventText(kind, post));
+
+    [Fact]
+    public void ADepositIsToldWithItsBalance()
+    {
+        Assert.Equal("deposited 3,595,559 credits; the treasury then held 38,391,200.", CorpStrategist.EventText("treasury",
+            "Left 0 fighters on Halcyon 01-1011-7 and deposited 3,595,559 credits: Transfer To or From the Treasury (T/F) [F]? T | You have 4,595,559 credits, and the Treasury has 34,795,641 | How much to transfer? 3595559 | You have 1,000,000 credits, and the Treasury has 38,391,200"));
+        // Cut off before the new balance: the old one is not given for it.
+        Assert.Equal("deposited 3,595,559 credits.", CorpStrategist.EventText("treasury",
+            "Left 0 fighters on Halcyon 01-1011-7 and deposited 3,595,559 credits: You have 4,595,559 credits, and the Treasury has 34,795,641 | How much to tr"));
+        const string withdrawn = "Halcyon 01-1011-7: after a withdrawal the Treasury has 34,785,759 credits.";
+        Assert.Equal(withdrawn, CorpStrategist.EventText("treasury", withdrawn));
+    }
 
     [Fact]
     public void AKnobAskedForAmongTheTunablesIsSet()

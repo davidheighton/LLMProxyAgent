@@ -17,6 +17,36 @@ public sealed class WorldTradeScriptCompileTests
     }
 
     [Fact]
+    public void WorldTradeUsesPortsUnderTheCorpsOwnFighters()
+    {
+        // Corp-d, 2026-12-27: density-only ships took only a density of exactly 100 for a port, and a fighter adds 5.
+        string includes = Path.Combine(ScriptsRoot(), "includes", "aliases", "pink-scripts-scripts3-include");
+        string check = File.ReadAllText(Path.Combine(includes, "PortCheck.ts")).ReplaceLineEndings("\n");
+        int guard = check.IndexOf("multiply $guardDensity 5\nadd $guardedPort $guardDensity", StringComparison.Ordinal);
+        int use = check.IndexOf("(SECTOR.DENSITY[$sect] = $guardedPort)", StringComparison.Ordinal);
+        Assert.True(guard > 0 && use > guard);
+
+        // A personal fighter from before the corporation becomes the corp's; a stack never does ("f1" would pull it aboard).
+        string move = File.ReadAllText(Path.Combine(includes, "move.ts"));
+        Assert.Contains("(CURRENTCORP > 0) and (SECTOR.FIGS.QUANTITY[$CurSector] = 1) and (SECTOR.FIGS.OWNER[$CurSector] = \"yours\")", move);
+    }
+
+    [Theory]
+    [InlineData("findProduct.ts")]
+    [InlineData("moveProduct.ts")]
+    public void APortReportThatDoesNotPrintIsAskedForAgain(string name)
+    {
+        string script = File.ReadAllText(Path.Combine(ScriptsRoot(), "includes", "aliases", "pink-scripts-scripts3-include", name))
+            .ReplaceLineEndings("\n");
+        Assert.DoesNotContain("waitOn \"Commerce report for \"", script);
+        int here = script.IndexOf("reportHere :reportHere \"Commerce report for \"", StringComparison.Ordinal);
+        int missed = script.IndexOf("reportMissed :reportMissed \"<Computer deactivated>\"", StringComparison.Ordinal);
+        int again = script.IndexOf("goto :askReport", StringComparison.Ordinal);
+        Assert.True(here > 0 && missed > here && again > missed);
+        Assert.Contains(":getProduct\nkillTrigger reportMissed", script); // a report that printed is not asked for twice
+    }
+
+    [Fact]
     public void MassColoniseNeverSaysYesToABlindJumpHome()
     {
         // Corp-a's defender, 2026-12-26 15:15: a second "y" typed ahead answered "Do you want to make this jump blind?".

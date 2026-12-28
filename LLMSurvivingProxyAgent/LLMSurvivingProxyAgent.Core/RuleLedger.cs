@@ -34,6 +34,9 @@ public sealed class RuleLedger
     /// <summary>How long counts are kept.</summary>
     public static readonly TimeSpan Retention = TimeSpan.FromHours(3);
 
+    /// <summary>The planet sell-off's gate while its goods are the price of the first citadel.</summary>
+    public const string WaitingForFirstCitadel = "waiting for the first citadel";
+
     private const int MaximumReasonsPerRule = 12;
     private const int MaximumReasonLength = 100;
 
@@ -157,12 +160,23 @@ public sealed class RuleLedger
     private static bool OnceInPassing(RuleStats stats, int count) => stats.Claimed > 0 && count <= 2 && stats.Passed >= 50;
 
     /// <summary>
+    /// The gate of a rule that looked, found nothing that pays and rests before it looks again. As "waiting for the next interval" it was proposed
+    /// to shorten the interval, and corp-c's strategist did so for the sell-off and the trade, with nothing to sell (2026-12-28 02:22).
+    /// </summary>
+    public const string FoundNothing = "looked and found nothing that pays";
+
+    /// <summary>
     /// A gate that is only the rule's clock, or the CEO out on its work. Listed as "blocked by", corp-a's strategist called the CEO's absence
     /// the corp's main problem and set the same two rules high at every review (2026-12-26 18:20 and 19:06).
     /// </summary>
     public static bool IsNormalWait(string reason) =>
         reason.StartsWith("waiting for the next", StringComparison.OrdinalIgnoreCase) ||
+        reason.Equals(WaitingForFirstCitadel, StringComparison.OrdinalIgnoreCase) ||
+        reason.Equals(FoundNothing, StringComparison.OrdinalIgnoreCase) ||
         reason.Equals("CEO not in the home sector", StringComparison.OrdinalIgnoreCase) ||
+        // A planet gets its drive with a later citadel level. Told to "lift the rule", corp-c's strategist wrote that the corp was "stuck in a
+        // sell-off loop due to unmet TransWarp requirements" (2026-12-27 14:36).
+        reason.StartsWith("no TransWarp drive on", StringComparison.OrdinalIgnoreCase) ||
         // Colonists or fuel on their way: "stalled due to holds being full", said corp-a's strategist (2026-12-26 19:47).
         reason.Equals("holds not empty", StringComparison.OrdinalIgnoreCase);
 
@@ -181,10 +195,11 @@ public sealed class RuleLedger
             }
             KeyValuePair<string, int>[] gates = stats.Blocked.Where(pair => !IsNormalWait(pair.Key) && !OnceInPassing(stats, pair.Value) && !stats.IsPast(pair.Key)).Take(3).ToArray();
             int waits = stats.Blocked.Where(pair => IsNormalWait(pair.Key)).Sum(pair => pair.Value);
-            string blocked = (gates.Length == 0
+            bool foundNothing = stats.Blocked.Any(pair => pair.Key.Equals(FoundNothing, StringComparison.OrdinalIgnoreCase));
+            string blocked = (foundNothing ? $"; {FoundNothing}, and looks again by itself" : string.Empty) + (gates.Length == 0
                     ? string.Empty
                     : "; blocked by " + string.Join(", ", gates.Select(pair => $"'{pair.Key}' x{pair.Value}"))) +
-                (waits == 0 ? string.Empty : $"; normal waits x{waits} (its interval, or the CEO away or carrying cargo){(stats.Claimed > 0 ? ", no action needed" : string.Empty)}");
+                (waits == 0 ? string.Empty : $"; normal waits x{waits} (its interval, a planet without its drive yet, or the CEO away or carrying cargo){(stats.Claimed > 0 || foundNothing ? ", no action needed" : string.Empty)}");
             if (stats.Claimed == 0 && stats.Blocked.Count == 0)
             {
                 continue; // passed quietly with no named gate: nothing to say yet

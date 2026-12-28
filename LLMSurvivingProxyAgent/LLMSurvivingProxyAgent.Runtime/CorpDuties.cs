@@ -108,6 +108,21 @@ public static class CorpDuties
         _ => new HashSet<AutonomousTestWorker.CorpTask>()
     };
 
+    /// <summary>
+    /// Whether the corp has no home or no planets there yet. The first planets cost 1M: corp-d's CEO, left with 650,158 credits after founding
+    /// the corporation, waited at its empty home for money from mates who had none (2026-12-27 09:04). What stands at the home is known
+    /// only once this ship has read its farm records.
+    /// </summary>
+    public static bool IsStartingOut(bool postsRead, bool hasHome, bool farmsRead, bool hasFarms) =>
+        postsRead && (!hasHome || (farmsRead && !hasFarms));
+
+    /// <summary>
+    /// The duties while the corp is starting out: whatever the role, the ship also trades. The CEO's work is all at home, so corp-c's
+    /// stood in open space "holding on duty" from the minute it founded the corporation (2026-12-27 08:34).
+    /// </summary>
+    public static IReadOnlySet<CorpDuty> StartingOut(IReadOnlySet<CorpDuty> duties) =>
+        duties.Contains(CorpDuty.Trader) ? duties : new HashSet<CorpDuty>(duties) { CorpDuty.Trader };
+
     /// <summary>Whether a bundle includes a duty responsible for this routine.</summary>
     public static bool Allows(IEnumerable<CorpDuty> duties, AutonomousTestWorker.CorpTask task) =>
         duties.Any(duty => TasksFor(duty).Contains(task));

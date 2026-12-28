@@ -8,6 +8,19 @@ public sealed class CorpAvoidLedgerTests
     private static readonly DateTimeOffset Now = new(2026, 12, 2, 8, 0, 0, TimeSpan.Zero);
 
     [Fact]
+    public void AShipInsideRaceSpaceMayGoOnThroughIt()
+    {
+        var ledger = new CorpAvoidLedger();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        ledger.Record(13954, AvoidKind.RaceSpace, 0, now, "race space");
+        ledger.Record(3699, AvoidKind.RaceSpace, 0, now, "race space");
+        ledger.Record(20419, AvoidKind.Mines, 0, now, "space mines detonated");
+        Assert.True(ledger.LeadsOnThroughRaceSpace(13954, 3699));
+        Assert.False(ledger.LeadsOnThroughRaceSpace(13954, 20419)); // mines stay shut
+        Assert.False(ledger.LeadsOnThroughRaceSpace(415, 3699));    // from outside, race space stays shut
+    }
+
+    [Fact]
     public void AvoidsLastAsLongAsTheirDanger()
     {
         Assert.Null(CorpAvoidLedger.Lifetime(AvoidKind.RaceSpace, 0)); // race space stays avoided

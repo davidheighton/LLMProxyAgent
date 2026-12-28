@@ -28,7 +28,7 @@ public sealed class RuleLedgerTests
         ledger.NoteBlocked("Starved", "holds not empty", Now.AddMinutes(1));
         IReadOnlyList<string> lines = ledger.Lines(Now.AddMinutes(2), TimeSpan.FromHours(1));
         Assert.StartsWith("Rule Starved: ran 0", lines[0]);
-        Assert.Contains("normal waits x3 (its interval, or the CEO away or carrying cargo).", lines[0]);
+        Assert.Contains("normal waits x3 (its interval, a planet without its drive yet, or the CEO away or carrying cargo).", lines[0]);
         Assert.Contains("Rule Busy: ran 1", lines[1]);
     }
 

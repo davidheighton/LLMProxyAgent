@@ -50,11 +50,13 @@ public sealed partial class AutonomousTestWorker
     private readonly Queue<string> _usedSubjects = new();
 
     /// <summary>
-    /// The model that talks: the strategist's, when there is one. The pilot's smallest model parroted its instructions on the
+    /// The model that talks: the small brain (user, 2026-12-27: banter is not for the heavy model; qwen3:1.7b answers in under a second and to the
+    /// point), else the strategist's. The pilot's smallest model parroted its instructions on the
     /// public channel ("[keep a light tone and add a joke or something]", 2026-12-26 09:53) and learned nothing about anyone.
     /// </summary>
     private ModelConfiguration? ConversationModel() =>
-        !string.IsNullOrWhiteSpace(strategicModelName)
+        SmallBrain() is { } small ? small
+        : !string.IsNullOrWhiteSpace(strategicModelName)
             ? new ModelConfiguration("Ollama", strategicModelName, modelEndpoint)
             : pilotModelTemplate ?? identityModelTemplate;
 
@@ -93,7 +95,8 @@ public sealed partial class AutonomousTestWorker
                 _wantsQuiet = true;
                 _nextQuietAt = DateTimeOffset.UtcNow + MessageQuietEvery;
             }
-            if (answer?.Say is { } said)
+            if (answer?.Say is { } written &&
+                FedBanter.WithoutIntroduction(written, _fedBanterAsked?.Speaker ?? currentAgentId, _fedBanterAsked?.Personality ?? string.Empty) is { } said)
             {
                 if (FedBanter.Echoes(said, _fedHeard.Where(line => line.Channel == channel).Select(line => line.Text)) ||
                     FedBanter.BorrowsPhrase(said, _fedHeard.Select(line => line.Text)))
@@ -210,13 +213,22 @@ public sealed partial class AutonomousTestWorker
         {
             return null;
         }
+        IReadOnlySet<string> worn = WornCommsWords(currentAgentId);
+        if (replyTo is not null && FedBanter.CarriesOldJoke(replyTo.Text, worn))
+        {
+            // Said instead of an answer: the line itself is not shown, or its joke would go round once more.
+            replyTo = null;
+            subject = FedBanter.NextSubject(_usedSubjects, Random.Shared);
+            // Told "The talk has gone stale", qwen3:1.7b said so on the air in 8 answers of 19 (2026-12-27): the occasion names only what to say.
+            occasion = "Tell a short story or make a boast about the subject.";
+        }
         string speaker = _team.OwnTraderName ?? currentAgentId;
         string[] mates = CorpMateTraders();
         // What the corp says among itself is not put before a model that is about to speak in public.
         IReadOnlyList<FedCommLine> heard = FedBanter.WithoutWorn(
             _fedHeard.Where(line => speakOn == CommsChannels.Corp || line.Channel != CommsChannels.Corp).ToArray(),
             [.. mates, speaker, .. _fedHeard.Select(line => line.Sender)],
-            WornCommsWords(currentAgentId), replyTo);
+            worn, replyTo, keepLast: subject is null);
         AgentPersonality personality = await EnsurePersonalityAsync(currentAgentId, _team.OwnTraderName, cancellationToken).ConfigureAwait(false);
         GameSnapshot? snapshot = situation.Snapshot;
         DateTimeOffset now = DateTimeOffset.UtcNow;

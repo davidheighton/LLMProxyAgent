@@ -381,6 +381,37 @@ public interface IAutonomousPortTradePromptRecovery
         bool sellingExistingCargo = false);
 }
 
+public static class SectorOwners
+{
+    /// <summary>
+    /// Whether fighters or mines recorded under this owner are the player's, its corporation's or a corp mate's. A blank owner is the
+    /// player's too: maps recorded before 2026-12-27 left it out when a player without a corporation dropped a fighter, and nothing else
+    /// records fighters without an owner.
+    /// </summary>
+    public static bool IsFriendly(string? owner, IReadOnlyCollection<string> mates)
+    {
+        string name = (owner ?? string.Empty).Trim();
+        if (name.Length == 0 || name.Equals("yours", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("belong to your Corp", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        const string Prefix = "belong to ";
+        if (name.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            name = name[Prefix.Length..].Trim();
+        }
+        return mates.Contains(name, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The most toll fighters a trip passes without a better route: the toll is a few credits a fighter.</summary>
+    public const int SmallTollGuard = 25;
+
+    /// <summary>Whether a sector's guard only asks for a small toll: a few fighters set to toll, and no mines of others.</summary>
+    public static bool IsSmallToll(int fighters, bool toll, bool hostileMines) =>
+        toll && !hostileMines && fighters is > 0 and <= SmallTollGuard;
+}
+
 public interface IAutonomousGameWorldProvider
 {
     Task<int?> GetStarDockSectorAsync(CancellationToken cancellationToken = default);
@@ -449,6 +480,17 @@ public interface IAutonomousGameWorldProvider
             : Task.FromResult<IReadOnlyList<int>>(Array.Empty<int>());
 
     /// <summary>
+    /// Like <see cref="GetRouteAvoidingAsync"/>, but a sector whose guard asks only a small toll counts as a few hops instead of being closed.
+    /// The sectors in <paramref name="avoidSectors"/> stay closed.
+    /// </summary>
+    Task<IReadOnlyList<int>> GetRoutePayingTollsAsync(
+        int currentSector,
+        int targetSector,
+        IReadOnlySet<int> avoidSectors,
+        CancellationToken cancellationToken = default) =>
+        GetRouteAvoidingAsync(currentSector, targetSector, avoidSectors, cancellationToken);
+
+    /// <summary>
     /// Like <see cref="GetRouteAvoidingAsync"/> but allowed through sectors that only hold recorded hostile fighters
     /// or mines; the fighter-encounter handler pays, clears (aliens only) or retreats there. Used when every route
     /// is fighter-blocked (observed: all approaches to a busy StarDock).
@@ -492,6 +534,16 @@ public interface IAutonomousGameWorldProvider
         int currentSector,
         CancellationToken cancellationToken = default) =>
         Task.FromResult<int?>(null);
+
+    /// <summary>
+    /// The corp mates by trader name. Fighters a mate dropped before joining the corporation show under its own name for good.
+    /// </summary>
+    void SetFriendlyTraders(IReadOnlyCollection<string> traderNames)
+    {
+    }
+
+    /// <summary>True when all that makes the sector hazardous is a small toll guard, which a trip pays when it has no other route.</summary>
+    Task<bool> IsSmallTollSectorAsync(int sector, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
     /// <summary>True when recorded sector data shows hostile fighters or mines.</summary>
     Task<bool> IsSectorHazardousAsync(

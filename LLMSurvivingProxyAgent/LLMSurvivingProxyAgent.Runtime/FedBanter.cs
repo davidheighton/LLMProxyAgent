@@ -14,6 +14,21 @@ public static class FedBanter
     /// <summary>The game takes 155 characters a line; the model is asked for under 120.</summary>
     public const int MaximumLength = 150;
 
+    /// <summary>
+    /// The line without its speaker's introduction and character sheet: "I'm MirisBrenix, part of the Meridian Collective. I'm gruff, terse, and I
+    /// say 'Credits are king.'", told to its own corp mates (2026-12-27 22:15; three of twenty lines began so). Null when nothing else was said.
+    /// A rule in the prompt made no difference in a trial.
+    /// </summary>
+    public static string? WithoutIntroduction(string line, string speaker, string manner)
+    {
+        string[] traits = manner.Split([' ', ',', '-'], StringSplitOptions.RemoveEmptyEntries).Where(word => word.Length > 3 && word != "spoken").ToArray();
+        string kept = string.Join(' ', Regex.Split(line.Trim(), @"(?<=[.!?]['""]?)\s+").Where(sentence =>
+            !Regex.IsMatch(sentence, @"^\W*(?:\w+[,!]?\s+){0,2}(?:I['’]?m|I am|This is)\s+" + Regex.Escape(speaker) + @"\b", RegexOptions.IgnoreCase) &&
+            !(Regex.IsMatch(sentence, @"\bI(?:['’]?m| am)\b", RegexOptions.IgnoreCase) &&
+              traits.Any(trait => Regex.IsMatch(sentence, $@"\b{Regex.Escape(trait)}\b", RegexOptions.IgnoreCase)))));
+        return kept.Length > 0 ? kept : null;
+    }
+
     // A Fed comm line as the game prints it with compact messages: "F <short name> <text>" (sub-space radio is "R ...").
     private static readonly Regex FedLine = new(@"^F (?<sender>[A-Za-z0-9_.\-]{1,12}) (?<text>\S.*)$", RegexOptions.Compiled);
 
@@ -113,16 +128,58 @@ public static class FedBanter
     }
 
     /// <summary>
+    /// The jokes that ran for hours, though the newest lines have left them: words in a fifth of the last three hundred. Two hours after the
+    /// fridge joke had worn out, the notes kept from it ("fridge jokes are a running gag") were shown again and three members told it anew
+    /// (2026-12-28 01:01).
+    /// </summary>
+    public static IReadOnlySet<string> OldJokes(IEnumerable<string> lines, IEnumerable<string> names)
+    {
+        string[] people = names.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        string[] said = lines.TakeLast(300).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return said.SelectMany(line => Content(line).Distinct(StringComparer.OrdinalIgnoreCase))
+            .Where(word => !people.Any(name => name.StartsWith(word, StringComparison.OrdinalIgnoreCase)))
+            .GroupBy(word => word, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() >= Math.Max(8, said.Length / 5))
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The sayings that keep coming back: two content words side by side in four different lines of the last three hundred. "The Bold Ones" stood
+    /// in only 15 of them, too few for a worn word, yet four times in one prompt, and two members said it again within two seconds, 18 hours
+    /// after it was new (2026-12-28 02:51).
+    /// </summary>
+    public static IReadOnlySet<string> OldSayings(IEnumerable<string> lines, IEnumerable<string> names)
+    {
+        string[] people = names.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return lines.TakeLast(300).Distinct(StringComparer.OrdinalIgnoreCase)
+            .SelectMany(line => Pairs(line).Distinct(StringComparer.OrdinalIgnoreCase))
+            .GroupBy(pair => pair, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() >= 4 &&
+                            !group.Key.Split(' ').Any(word => people.Any(name => name.StartsWith(word, StringComparison.OrdinalIgnoreCase))))
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static bool HasSaying(string line, IReadOnlySet<string> sayings) => Pairs(line).Any(sayings.Contains);
+
+    private static IEnumerable<string> Pairs(string line)
+    {
+        string[] words = Content(line).ToArray();
+        return words.Zip(words.Skip(1), (first, second) => $"{first} {second}");
+    }
+
+    /// <summary>
     /// The lines to show the model: without the older ones made of worn words, which it says again (all three of corp-b answered
     /// "on track" and "stars checked" with the same, 2026-12-26 14:19-14:30). The line being answered always stays, or the last
     /// one of somebody else: with only a later public line left, the model was told that a mate had just spoken on the corp radio and spent two
     /// minutes on the contradiction (corp-b, 2026-12-27 00:44 and 00:51).
     /// </summary>
     public static IReadOnlyList<FedCommLine> WithoutWorn(IReadOnlyList<FedCommLine> heard, IEnumerable<string> names, IReadOnlySet<string>? knownWorn = null,
-        FedCommLine? replyTo = null)
+        FedCommLine? replyTo = null, bool keepLast = true)
     {
         IReadOnlySet<string> worn = knownWorn ?? WornWords(heard.Select(line => line.Text), names);
-        FedCommLine? kept = replyTo ?? heard.LastOrDefault(line => !line.FromSelf);
+        FedCommLine? kept = replyTo ?? (keepLast ? heard.LastOrDefault(line => !line.FromSelf) : null);
         return heard.Where(line => ReferenceEquals(line, kept) || !HasWorn(line.Text, worn)).ToArray();
     }
 
@@ -157,6 +214,13 @@ public static class FedBanter
     /// <summary>Whether a line has any worn word in it: too much to put before the model again, though it may still say one itself.</summary>
     public static bool HasWorn(string line, IReadOnlySet<string> worn) => Content(line).Any(worn.Contains);
 
+    /// <summary>
+    /// Whether answering a line would only carry an old joke on: it has two worn words. One joke about a fridge went round both corps from 15:09
+    /// to 20:57 on 2026-12-27. With the worn line and the worn notes before it qwen3:1.7b told it again 18 times in 18, with neither not once.
+    /// </summary>
+    public static bool CarriesOldJoke(string line, IReadOnlySet<string> worn) =>
+        Content(line).Where(worn.Contains).Distinct(StringComparer.OrdinalIgnoreCase).Count() >= 2;
+
     /// <summary>Whether half of what a line says is in worn words.</summary>
     public static bool IsWorn(string line, IReadOnlySet<string> worn)
     {
@@ -165,7 +229,7 @@ public static class FedBanter
     }
 
     private static IEnumerable<string> Content(string line) =>
-        ContentWord.Matches(line).Select(match => Regex.Replace(match.Value, "'s$", string.Empty)).Where(word => !PlainWords.Contains(word)).Select(Stem).Select(OneJoke);
+        ContentWord.Matches(line).Select(match => Regex.Replace(match.Value.Trim('\''), "'s$", string.Empty)).Where(word => word.Length >= 3).Where(word => !PlainWords.Contains(word)).Select(Stem).Select(OneJoke);
 
     /// <summary>
     /// The two jokes the model always comes back to, each counted as one word: with "cold", "chill", "frosty", "ice" and "froze" counted apart,

@@ -12,6 +12,18 @@ public sealed class ReflexAnalystTests
         new(rule, claimed, passed, blocked.Select(item => new KeyValuePair<string, int>(item.Reason, item.Count)).ToArray());
 
     [Fact]
+    public void ARuleThatFoundNothingToDoIsNotStarved()
+    {
+        Assert.Empty(ReflexAnalyst.Analyze([Stats("WorkHomeCitadel", 5, 0), Stats("RunPlanetSellOff", 0, 720, (RuleLedger.FoundNothing, 545))], Hour));
+        var ledger = new RuleLedger();
+        ledger.NoteBlocked("RunPlanetTrade", RuleLedger.FoundNothing, DateTimeOffset.UtcNow);
+        string line = Assert.Single(ledger.Lines(DateTimeOffset.UtcNow, Hour));
+        Assert.Contains("found nothing that pays, and looks again by itself", line);
+        Assert.DoesNotContain("blocked by", line);
+        Assert.Contains("no action needed", line);
+    }
+
+    [Fact]
     public void AStarvedRuleWithATunableGateProposesThatTunable()
     {
         var proposals = ReflexAnalyst.Analyze([Stats("WorkHomeCitadel", 5, 0), Stats("RunPlanetSellOff", 0, 3000, ("waiting for the next sell-off interval", 2900))], Hour);

@@ -41,6 +41,26 @@ public sealed class WornChatTests
         Assert.True(shown.Count < heard.Length);
     }
 
+    [Fact]
+    public void TheStrategistIsToldThatANewCorpHasNoTreasury()
+    {
+        Assert.Contains("not a treasury", CorpStrategist.TreasuryNow(null, solo: false)); // corp-d, 2026-12-27 08:52
+        Assert.Contains("1,056,000,000", CorpStrategist.TreasuryNow(1_056_000_000, solo: false));
+        Assert.DoesNotContain("citadel", CorpStrategist.TreasuryNow(null, solo: true));
+        Assert.EndsWith("Earner mode is off; it is only for a treasury under 6,000,000.",
+            CorpStrategist.TreasuryNow(30_988_998, solo: false, earnerMode: false)); // corp-c, 17:16
+        Assert.DoesNotContain("arner mode", CorpStrategist.TreasuryNow(null, solo: false, earnerMode: true));
+    }
+
+    [Theory]
+    [InlineData("capture", null, null, true)] // corp-d, 2026-12-27 08:52
+    [InlineData("capture", null, 59_000_000L, true)]
+    [InlineData("capture", null, 60_000_000L, false)]
+    [InlineData("capture", "learner-03", 2_000_000L, false)]
+    [InlineData("economy", null, null, false)]
+    public void CaptureIsNoPriorityWithoutAPilotOrTheMoneyForOne(string priority, string? pilot, long? treasury, bool idle) =>
+        Assert.Equal(idle, CorpStrategist.CapturePriorityIsIdle(priority, pilot, treasury));
+
     [Theory]
     [InlineData(null, false, "no capture pilot")]
     [InlineData("learner-03", false, "earner mode is off")]
@@ -107,6 +127,41 @@ public sealed class CitadelTreasuryMoveTests
 
     private static Task<(long Moved, long Aboard, string Note)> MoveAsync(IAutonomousPlanetOperations planets) =>
         CitadelTreasury.MoveAsync(planets, "learner-01", Meridian, "Farm 1", 170_115_088, 10_000, 0, CancellationToken.None);
+
+    [Theory]
+    [InlineData(10_000, true)]
+    [InlineData(-1, false)]
+    public async Task CreditsAreBankedOnlyOnceThePlanetHasItsGuard(int guardLeft, bool banks)
+    {
+        (IAutonomousPlanetOperations planets, TwoCitadels state) = Home();
+        state.GuardLeft = guardLeft;
+        long before = state.Balances["Farm 1"];
+
+        (bool banked, long? balance, string note) = await CitadelTreasury.BankAsync(planets, "learner-01", "Farm 1", 1_000_000, 10_000, 19_957, CancellationToken.None);
+
+        Assert.Equal(banks, banked);
+        Assert.Equal(banks ? before + 1_000_000 : null, balance);
+        Assert.Equal(balance, CitadelTreasury.LastBalance([note])); // what the mates read in the post
+        Assert.StartsWith(banks ? "Banked " : "Not banked", note);
+        Assert.Equal(before + (banks ? 1_000_000 : 0), state.Balances["Farm 1"]);
+        Assert.Null(state.LandedOn);
+    }
+
+    [Theory]
+    [InlineData(64_957, 19_957)] // corp-d's CEO: enough for the 10,000 the planet needs
+    [InlineData(16_381, 0)]      // its earner
+    [InlineData(null, 0)]
+    public void AShipGuardsTheTreasuryWithWhatItCanSpare(int? aboard, int spare) =>
+        Assert.Equal(spare, AutonomousTestWorker.GuardToSpare(aboard));
+
+    [Fact]
+    public void AnEarnerLeavesAnUnguardedTreasuryAloneForAWhile()
+    {
+        DateTimeOffset now = new(2026, 12, 27, 14, 40, 0, TimeSpan.Zero);
+        Assert.True(AutonomousTestWorker.TreasuryAwaitsGuard(8_510_614, now.AddMinutes(30), now));
+        Assert.False(AutonomousTestWorker.TreasuryAwaitsGuard(8_510_614, now, now));
+        Assert.False(AutonomousTestWorker.TreasuryAwaitsGuard(25_000_000, now.AddMinutes(30), now));
+    }
 
     [Fact]
     public async Task TheMoneyOfASecondCitadelGoesToTheTreasuryAndTheShipKeepsItsOwn()

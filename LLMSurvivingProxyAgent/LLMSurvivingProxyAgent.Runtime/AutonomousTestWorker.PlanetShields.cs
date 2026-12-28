@@ -103,7 +103,12 @@ public sealed partial class AutonomousTestWorker
     /// "Halcyon 03-1328-2", absent from its home's landing list, about 80 times on 2026-12-21), or a citadel too low for a
     /// Planetary Shielding System (corp-a's level 3, 2026-12-22). Each is skipped for six hours.
     /// </summary>
+    /// <summary>How long a planet that could not be used is left alone: briefly in a home that has no planets yet, since the first ones are due.</summary>
+    public static TimeSpan DepotShunnedFor(string failure) =>
+        PlanetLanding.IsNoPlanetsFailure(failure) ? TimeSpan.FromMinutes(15) : TimeSpan.FromHours(6);
+
     private static string? DepotUnusable(string failure) =>
+        PlanetLanding.IsNoPlanetsFailure(failure) ? "is not built yet" :
         failure.Contains("has no citadel", StringComparison.Ordinal) ? "has no citadel" :
         failure.Contains("no Planetary Shielding System", StringComparison.Ordinal) ? "has a citadel without a shield generator" :
         failure.Contains("Planets listed:", StringComparison.Ordinal) ? "is not in the sector" : null;
@@ -171,7 +176,7 @@ public sealed partial class AutonomousTestWorker
                 .ConfigureAwait(false);
             if (DepotUnusable(failure) is { } reason)
             {
-                WriteShieldDepot(planet, depot => depot with { NoCitadelUntil = DateTimeOffset.UtcNow.AddHours(6) });
+                WriteShieldDepot(planet, depot => depot with { NoCitadelUntil = DateTimeOffset.UtcNow + DepotShunnedFor(failure) });
                 notes.Add($"{planet} {reason}");
                 continue;
             }
@@ -295,7 +300,7 @@ public sealed partial class AutonomousTestWorker
                 .ConfigureAwait(false);
             if (DepotUnusable(failure) is { } reason)
             {
-                WriteShieldDepot(planet, depot => depot with { NoCitadelUntil = DateTimeOffset.UtcNow.AddHours(6) });
+                WriteShieldDepot(planet, depot => depot with { NoCitadelUntil = DateTimeOffset.UtcNow + DepotShunnedFor(failure) });
                 notes.Add($"{planet} {reason}");
                 continue;
             }

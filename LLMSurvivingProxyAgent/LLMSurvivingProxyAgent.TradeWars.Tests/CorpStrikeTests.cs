@@ -29,8 +29,8 @@ public sealed class CorpStrikeTests
         // The Soyuz (125,167) and a full Nova (75,000) against a 60,000-fighter Ferengi Marauder of unknown odds.
         StrikePlan? plan = CorpStrike.Plan(60_000, 125_167, 75_000, (1.1, false), 2_000);
         Assert.NotNull(plan);
-        Assert.Equal(41_722, plan!.Leave); // a third of the Soyuz: its unknown-hull finishing margin
-        Assert.Equal(23_122, plan.DefenderSpend);
+        Assert.Equal(30_000, plan!.Leave); // half each
+        Assert.Equal(37_950, plan.DefenderSpend);
     }
 
     [Fact]
@@ -48,7 +48,37 @@ public sealed class CorpStrikeTests
         // A 90,000-fighter Breen Interdictor Warship needs ~61,000 from the defender: 05's 64,171 leaves under the reserve.
         Assert.Null(CorpStrike.Plan(90_000, 125_167, 64_171, (1.1, false), 2_000));
         Assert.Null(CorpStrike.Plan(90_000, 125_167, 75_000, (1.1, false), 2_000)); // the salvos alone fit, the alien's own fire does not
-        Assert.NotNull(CorpStrike.Plan(90_000, 125_167, 120_000, (1.1, false), 2_000));
+        Assert.NotNull(CorpStrike.Plan(90_000, 125_167, 130_000, (1.1, false), 2_000));
+    }
+
+    /// <summary>
+    /// Recorded strikes through the plan of 2026-12-28: the fighters each ship had, the Soyuz's 1.27 and the defender hull's own rate. A first version with a
+    /// rate of fire per hull refused the Warbirds and Vor'Chas here, all captured.
+    /// </summary>
+    [Theory]
+    [InlineData(104_973, 130_000, 121_204, 0.65)] // Warbird, 12-05 02:01
+    [InlineData(104_986, 128_332, 119_328, 0.65)] // Warbird, 12-05 06:45
+    [InlineData(112_487, 126_617, 138_953, 0.65)] // Vor'Cha, 12-08 11:22
+    [InlineData(93_881, 128_926, 129_096, 0.65)]  // Vor'Cha, 12-26 23:41
+    [InlineData(89_983, 128_023, 119_903, 0.65)]  // D'Kora, 12-09 10:07
+    [InlineData(69_768, 128_124, 129_918, 0.65)]  // Galor, 12-26 23:28
+    [InlineData(59_994, 94_182, 60_000, 0.8)]     // Marauder, 12-28 04:03
+    public void StrikesThatWonAreStillFlown(int alien, int pilot, int defender, double defenderRate)
+    {
+        StrikePlan plan = Assert.IsType<StrikePlan>(CorpStrike.Plan(alien, pilot, defender, (1.27, true), 2_000, defenderRate));
+        Assert.True(plan.Leave <= alien / 2 + 1 || plan.DefenderSpend + alien * CorpStrike.StrikeFireOnDefender >= defender - CorpStrike.DefenderReserve - 2);
+        Assert.True(plan.Leave * 1.27 + alien * CorpStrike.StrikeFireOnPilot <= pilot - 2_000);
+        Assert.True(plan.DefenderSpend + alien * CorpStrike.StrikeFireOnDefender <= defender - CorpStrike.DefenderReserve + 2);
+    }
+
+    [Fact]
+    public void ThePilotIsNeverLeftNearlyTheWholeAlien()
+    {
+        // N'pok, 2026-12-28 04:54: 67,216 fighters, of which corp-d's pilot was left 65,280.
+        StrikePlan? plan = CorpStrike.Plan(67_216, 109_842, 60_000, (1.27, true), 2_000, 0.8);
+        Assert.True(plan is null || plan.Leave < 42_000);
+        Assert.Equal(33_608, CorpStrike.Plan(67_216, 109_842, 100_000, (1.27, true), 2_000, 0.8)?.Leave);
+        Assert.Null(CorpStrike.Plan(112_486, 58_136, 140_000, (1.27, true), 2_000, 0.65)); // its fire alone could take this pilot
     }
 
     [Fact]
@@ -106,7 +136,8 @@ public sealed class SoloHuntBudgetTests
     public void AWeakCapturePilotCallsNoStrike()
     {
         Assert.Null(CorpStrike.Plan(89_993, 2_589, 130_000, (1.98, true), 500)); // the Soyuz at 09:21
-        Assert.NotNull(CorpStrike.Plan(89_993, 60_000, 130_000, (1.0, true), 500));
+        Assert.Null(CorpStrike.Plan(89_993, 60_000, 130_000, (1.0, true), 500)); // its fire alone may take 54,000
+        Assert.NotNull(CorpStrike.Plan(89_993, 100_000, 130_000, (1.0, true), 500));
     }
 
     [Fact]

@@ -106,8 +106,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
             .Where(candidate => candidate > 0 && candidate != sector && candidate <= database!.SectorCount);
         int[] owned = around
             .Where(candidate => database!.GetSector(candidate)?.Fighters is { Quantity: > 0 } fighters &&
-                                (string.Equals(fighters.Owner, "yours", StringComparison.OrdinalIgnoreCase) ||
-                                 string.Equals(fighters.Owner, "belong to your Corp", StringComparison.OrdinalIgnoreCase)))
+                                IsOurs(fighters.Owner))
             .ToArray();
         return Task.FromResult<IReadOnlyList<int>>(owned);
     }
@@ -120,8 +119,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
             ? database.GetSector(sector)?.Fighters
             : null;
         int? owned = fighters is { Quantity: > 0 } &&
-                     (string.Equals(fighters.Owner, "yours", StringComparison.OrdinalIgnoreCase) ||
-                      string.Equals(fighters.Owner, "belong to your Corp", StringComparison.OrdinalIgnoreCase))
+                     IsOurs(fighters.Owner)
             ? (int)Math.Min(int.MaxValue, fighters.Quantity)
             : null;
         return Task.FromResult(owned);
@@ -140,8 +138,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
         bool hasOwnedFighter =
             IsFresh(sectorData) &&
             fighters is { Quantity: > 0 } &&
-            (string.Equals(fighters.Owner, "yours", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(fighters.Owner, "belong to your Corp", StringComparison.OrdinalIgnoreCase));
+            IsOurs(fighters.Owner);
         return Task.FromResult(hasOwnedFighter);
     }
 
@@ -265,6 +262,30 @@ internal sealed class MtcFreshAdjacentSectorProvider(
         int[] result = path.Count > 1 ? path.ToArray() : [];
         LastClearDirectRoute = clearEndpoint && result.Length == 2 ? result : null;
         return Task.FromResult<IReadOnlyList<int>>(result);
+    }
+
+    public async Task<IReadOnlyList<int>> GetRoutePayingTollsAsync(
+        int currentSector,
+        int targetSector,
+        IReadOnlySet<int> avoidSectors,
+        CancellationToken cancellationToken = default)
+    {
+        IReadOnlyList<int> clear = await GetRouteAvoidingAsync(currentSector, targetSector, avoidSectors, cancellationToken).ConfigureAwait(false);
+        Core.ModDatabase? database = getDatabase();
+        // A way round of up to this many hops is no longer than one toll.
+        if (clear.Count is > 0 and <= TollRoute.TollHops + 1 || database is null ||
+            currentSector < 1 || currentSector > database.SectorCount || targetSector < 1 || targetSector > database.SectorCount)
+        {
+            return clear;
+        }
+        IReadOnlyList<int> way = TollRoute.Find(currentSector, targetSector,
+            sector => database.GetSector(sector)?.Warp.Where(warp => warp > 0 && warp <= database.SectorCount).Select(warp => (int)warp) ?? [],
+            sector => avoidSectors.Contains(sector) ? null
+                : !IsHostileSector(database, sector) ? 1
+                : IsSmallTollSector(database.GetSector(sector)) ? TollRoute.TollHops
+                : null);
+        // No toll on it: the clear way itself, which others know by reference.
+        return way.Count == 0 || way.Skip(1).SkipLast(1).All(sector => !IsHostileSector(database, sector)) && clear.Count > 0 ? clear : way;
     }
 
     public Task<IReadOnlyList<int>> GetRouteThroughHostilesAsync(
@@ -469,6 +490,18 @@ internal sealed class MtcFreshAdjacentSectorProvider(
         return Task.FromResult<IReadOnlyList<int>>([]);
     }
 
+    public Task<bool> IsSmallTollSectorAsync(int sector, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        Core.SectorData? data = sector > 0 && database is not null && sector <= database.SectorCount ? database.GetSector(sector) : null;
+        return Task.FromResult(IsSmallTollSector(data));
+    }
+
+    private static bool IsSmallTollSector(Core.SectorData? data) => data is not null && SectorOwners.IsSmallToll(
+        data.Fighters.Quantity, data.Fighters.FigType == Core.FighterType.Toll,
+        data.MinesArmid.Quantity > 0 && !IsOurs(data.MinesArmid.Owner));
+
     public Task<bool> IsSectorHazardousAsync(
         int sector,
         CancellationToken cancellationToken = default)
@@ -488,8 +521,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
 
         static bool IsHostile(Core.SpaceObject? spaceObject) =>
             spaceObject is { Quantity: > 0 } &&
-            !string.Equals(spaceObject.Owner, "yours", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(spaceObject.Owner, "belong to your Corp", StringComparison.OrdinalIgnoreCase);
+            !IsOurs(spaceObject.Owner);
     }
 
     public async Task<int?> GetNextSectorTowardNearestRefurbPortAsync(
@@ -1287,6 +1319,13 @@ internal sealed class MtcFreshAdjacentSectorProvider(
 
     private const int MinimumTradeStock = 10;
 
+    // Shared by the process, like the map: one MTC flies one trader.
+    private static volatile IReadOnlyCollection<string> s_mates = [];
+
+    public void SetFriendlyTraders(IReadOnlyCollection<string> traderNames) => s_mates = traderNames.ToArray();
+
+    private static bool IsOurs(string? owner) => SectorOwners.IsFriendly(owner, s_mates);
+
     /// <summary>A sector holding another player's or an alien's fighters or mines (toll, combat, or damage).</summary>
     private static bool IsHostileSector(Core.ModDatabase database, int sector) =>
         IsHostileSector(database.GetSector(sector));
@@ -1297,8 +1336,7 @@ internal sealed class MtcFreshAdjacentSectorProvider(
 
         static bool IsHostileObject(Core.SpaceObject? spaceObject) =>
             spaceObject is { Quantity: > 0 } &&
-            !string.Equals(spaceObject.Owner, "yours", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(spaceObject.Owner, "belong to your Corp", StringComparison.OrdinalIgnoreCase);
+            !IsOurs(spaceObject.Owner);
     }
 
     private static AutonomousPortTradeOpportunity? FindNearestTradePlan(

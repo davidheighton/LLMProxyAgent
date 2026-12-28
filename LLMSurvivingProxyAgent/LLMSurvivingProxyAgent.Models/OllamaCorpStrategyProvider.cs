@@ -30,7 +30,13 @@ public sealed class OllamaCorpStrategyProvider(
         Recommend only what those facts allow: never a scanner or holds a member already has or has at maximum. A TransWarp
         route is possible only where the facts say the drive is FITTED and Fuel Ore is aboard; where the drive is NOT fitted
         and the treasury can fund it, the drive is the priority. Where a fact is unknown, say it is unknown rather than assume it.
+        The digest's treasuryNow says what the treasury is: members' own credits are never part of it. Without a treasury the
+        corp is starting out: its priority is economy, and its only earner stays earner.
+        The digest's homePlanets are the home planets as the CEO last saw them, and homeNeeds says what their next levels lack: go by
+        them for what the corp should gather, colonize or wait for.
         The digest's capturePilotNow says what the capture pilot does at present: go by it, never work it out from the treasury.
+        The digest's wokenBy, when present, says what has just happened. Start the assessment with it and decide first whether it
+        changes the priority or a setting; when it does not, keep them as they are.
         Earner mode: when the corp needs capital, advise the capture pilot -> earner and the capture role is no longer assigned (the
         pilot trades; the defender and the CEO hunt only what pays, otherwise they work the yard and the planets); advise it back to
         capturer once credits recover. This is your strategic call: weigh the treasury, the profitable hunts in sight and what the
@@ -64,6 +70,7 @@ public sealed class OllamaCorpStrategyProvider(
         missing facts stop the corp from doing what you judge best, say what you wanted and why. Leave it empty otherwise.
         The digest's signals are the last hour's TransWarp refusals by reason and stalled cycles: a repeated refusal reason
         is evidence to act on, not noise. One or two are ordinary: the ship then walks or refuels by itself.
+        Stalled cycles are for the code to mend: change no rule or setting and write no lesson because of them.
         Write an assessment (two or three sentences grounded in the digest), a priority (one of economy, defense,
         expansion, capture, colonize, outfit), up to three short lessons that would help future decisions (only new ones, drawn
         from the evidence, each quoting a figure from the digest or naming a tunable; a lesson without one is dropped), an optional one-line corpMessage the CEO says on the corp channel (plain words, under 150

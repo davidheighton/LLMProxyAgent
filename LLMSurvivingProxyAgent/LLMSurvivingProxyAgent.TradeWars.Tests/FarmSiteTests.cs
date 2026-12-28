@@ -30,8 +30,7 @@ public sealed class FarmSiteTests
     [Fact]
     public void AShipCalledHomeMayTakeTheLongWay()
     {
-        Assert.Equal(16, AutonomousTestWorker.TravelHopLimit(11, calledHome: false));
-        Assert.Equal(27, AutonomousTestWorker.TravelHopLimit(11, calledHome: true)); // corp-a 02, 2026-12-27: home was 19 hops away
+        Assert.Equal(27, AutonomousTestWorker.TravelHopLimit(11)); // corp-a 02, 2026-12-27: home was 19 hops away
     }
 
     [Fact]
