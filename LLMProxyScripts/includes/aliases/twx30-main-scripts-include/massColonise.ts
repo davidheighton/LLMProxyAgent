@@ -109,6 +109,10 @@
   if ($Colonise~Result = 1)
     return
   end
+  if ($Colonise~Result = 11)
+    # still at Terra with the colonists aboard: the "q" below would ask to quit the game
+    return
+  end
   
   # go find another planet
   send "q"

@@ -95,7 +95,7 @@ public sealed class AutonomousLoginCredentialStore(string profilePath)
                     temporaryPath,
                     root.ToJsonString(JsonOptions),
                     cancellationToken).ConfigureAwait(false);
-                File.Move(temporaryPath, fullPath, overwrite: true);
+                await ReplaceAsync(temporaryPath, fullPath, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
@@ -108,6 +108,24 @@ public sealed class AutonomousLoginCredentialStore(string profilePath)
         finally
         {
             _writeLock.Release();
+        }
+    }
+
+    // Windows refuses to replace a file while anything has it open (a reader, a virus scan), which ended the login.
+    private static async Task ReplaceAsync(string temporaryPath, string fullPath, CancellationToken cancellationToken)
+    {
+        DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        while (true)
+        {
+            try
+            {
+                File.Move(temporaryPath, fullPath, overwrite: true);
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(15, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 

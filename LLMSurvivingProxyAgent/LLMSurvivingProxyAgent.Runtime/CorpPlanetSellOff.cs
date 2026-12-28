@@ -95,7 +95,8 @@ public static class CorpPlanetSellOff
         IReadOnlyList<(string Planet, PlanetReport Report)> farms,
         IReadOnlyList<AutonomousNearbyPort> ports,
         int holds,
-        IReadOnlySet<int>? skippedPorts = null)
+        IReadOnlySet<int>? skippedPorts = null,
+        IReadOnlySet<PlanetProduct>? keptForHome = null)
     {
         if (holds <= 0)
         {
@@ -103,6 +104,7 @@ public static class CorpPlanetSellOff
         }
         var surplus = farms
             .SelectMany(farm => new[] { PlanetProduct.Equipment, PlanetProduct.Organics }
+                .Where(product => keptForHome?.Contains(product) != true) // what a home citadel waits for is ferried to it, not sold
                 .Select(product => (farm.Planet, Product: product,
                     Units: farm.Report.Row(product) is { } row ? Surplus(row) : 0)))
             .Where(entry => entry.Units > 0)

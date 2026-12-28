@@ -121,7 +121,7 @@ public sealed class CorpusBuildService
         }
         finally
         {
-            Directory.Delete(stagingDirectory, recursive: true);
+            StagingFolder.Delete(stagingDirectory);
         }
     }
 

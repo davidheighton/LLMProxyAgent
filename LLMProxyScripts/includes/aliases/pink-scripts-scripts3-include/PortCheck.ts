@@ -59,8 +59,16 @@ setVar $TradeProdB ""
 while ($i <= SECTOR.WARPCOUNT[$Sector]) and ($TradeProdA = "")
 setVar $sect SECTOR.WARPS[$Sector][$i]
 setVar $pairClass PORT.CLASS[$sect]
+# A lone port reads 100, one of our fighters 5 more. Against 100 alone, a corp's own toll fighters closed every port to its density-only
+# ships: corp-d's 02 and 03 flew 1,400 sectors each in 15 minutes without one trade (2026-12-27 09:22-09:37).
+setVar $guardedPort 100
+if ((SECTOR.FIGS.OWNER[$sect] = "yours") or (SECTOR.FIGS.OWNER[$sect] = "belong to your Corp"))
+setVar $guardDensity SECTOR.FIGS.QUANTITY[$sect]
+multiply $guardDensity 5
+add $guardedPort $guardDensity
+end
       
-if (($pairClass > 0) and ($pairClass < 9) and (($DensityOnly <> 1) or (SECTOR.DENSITY[$sect] = 100)) and ((SECTOR.FIGS.QUANTITY[$sect] = "0") or (SECTOR.FIGS.OWNER[$sect] = "yours") or (SECTOR.FIGS.OWNER[$sect] = "belong to your Corp") or (($Danger = "1") and ($SECTOR.FIGS.QUANTITY[$sect] <= 20)) or ($Danger = "2")) and ((SECTOR.MINES.QUANTITY[$sect] = "0") or (SECTOR.MINES.OWNER[$sect] = "yours") or (SECTOR.MINES.OWNER[$sect] = "belong to your Corp") or (($Danger = "1") and ($SECTOR.MINES.QUANTITY[$sect] <= 5)) or ($Danger = "2")) and ((SECTOR.NAVHAZ[$sect] = 0) or ((SECTOR.NAVHAZ[$sect] <= 3) and ($Danger = "1")) or ($Danger = "2")) and ((SECTOR.PLANETCOUNT[$sect] = 0) or ($Danger = "2")) and ((SECTOR.TRADERCOUNT[$sect] = 0) or ($Danger = "2")))
+if (($pairClass > 0) and ($pairClass < 9) and (($DensityOnly <> 1) or (SECTOR.DENSITY[$sect] = 100) or (SECTOR.DENSITY[$sect] = $guardedPort)) and ((SECTOR.FIGS.QUANTITY[$sect] = "0") or (SECTOR.FIGS.OWNER[$sect] = "yours") or (SECTOR.FIGS.OWNER[$sect] = "belong to your Corp") or (($Danger = "1") and ($SECTOR.FIGS.QUANTITY[$sect] <= 20)) or ($Danger = "2")) and ((SECTOR.MINES.QUANTITY[$sect] = "0") or (SECTOR.MINES.OWNER[$sect] = "yours") or (SECTOR.MINES.OWNER[$sect] = "belong to your Corp") or (($Danger = "1") and ($SECTOR.MINES.QUANTITY[$sect] <= 5)) or ($Danger = "2")) and ((SECTOR.NAVHAZ[$sect] = 0) or ((SECTOR.NAVHAZ[$sect] <= 3) and ($Danger = "1")) or ($Danger = "2")) and ((SECTOR.PLANETCOUNT[$sect] = 0) or ($Danger = "2")) and ((SECTOR.TRADERCOUNT[$sect] = 0) or ($Danger = "2")))
         
 if ($PortType = 1)
 gosub :sub_PPTCheck

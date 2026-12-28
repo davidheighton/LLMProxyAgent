@@ -342,6 +342,20 @@ public sealed class PlaybookTests
     }
 
     [Fact]
+    public void ALifeWithUnlimitedTurnsHasNoTurnCounts()
+    {
+        var life = new AgentLifeRecord("e1", "veteran", null, 1, "m", EpisodeStatus.TimedOut, null, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch,
+            1, 5, 0, 9_000, [new LifeMilestone(EpisodeMilestone.ReachedStarDock, 0, 81)],
+            "Life 1 ended TimedOut after 9000 decisions and 0 turns. Milestones: ReachedStarDock at 0 turns.");
+        AgentLifeRecord read = life.WithoutUncountedTurns();
+        Assert.Null(read.TurnsUsed);
+        Assert.Equal("Life 1 ended TimedOut after 9000 decisions. Milestones: ReachedStarDock.", read.Summary);
+        Assert.Null(Assert.Single(ProgressionBenchmark.Compute([read])).BestTurns);
+        AgentLifeRecord counted = life with { TurnsUsed = 300 };
+        Assert.Same(counted, counted.WithoutUncountedTurns());
+    }
+
+    [Fact]
     public void ProgressionBenchmarksCompareLives()
     {
         AgentLifeRecord Life(int number, params (EpisodeMilestone Milestone, int Turns)[] milestones) =>

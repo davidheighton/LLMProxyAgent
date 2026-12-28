@@ -102,7 +102,9 @@ public sealed record LlamaCppServerOptions(
             "--parallel", Parallel.ToString(CultureInfo.InvariantCulture),
             "--n-gpu-layers", GpuLayers.ToString(CultureInfo.InvariantCulture),
             // Chat templates (and their enable_thinking switch) need the Jinja template engine.
-            "--jinja"
+            "--jinja",
+            // Prometheus counters on /metrics, for tools/llamacpp/monitoring.
+            "--metrics"
         };
         if (KvCacheType is { } kvCacheType)
         {

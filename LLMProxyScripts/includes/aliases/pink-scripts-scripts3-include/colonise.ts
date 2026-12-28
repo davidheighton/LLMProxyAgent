@@ -181,11 +181,7 @@ end
     
 setVar $send $send & "t*"
     
-if (SECTORS > 5000) or ($sector < 600)
-send $send & $sector & "*yy "
-else
-send $send & $sector & "yy "
-end
+send $send
     
 if ($FuelSource = "P")
 waitOn "<Port>"
@@ -207,6 +203,11 @@ return
     
 :notDry
 killTrigger terraDry
+setVar $jumpSend $sector
+if (SECTORS > 5000) or ($sector < 600)
+setVar $jumpSend $jumpSend & "*"
+end
+gosub :beamedJump
     
 else
 send "q"
@@ -253,6 +254,37 @@ end
 goto :colo
   
 return
+
+# MTC 2026-12-26: the jump is confirmed only on a locating beam. "yy" typed ahead says yes to a blind jump, which destroys the ship.
+:beamedJump
+setTextTrigger jumpEngage :jumpEngage "Do you want to engage the TransWarp drive?"
+setTextLineTrigger jumpWalked :jumpDone "Warping to Sector"
+setTextLineTrigger jumpBlind :jumpBlind "No locating beam found"
+setTextLineTrigger jumpNoFuel :jumpNoFuel "You do not have enough Fuel Ore"
+setTextLineTrigger jumpLocked :jumpLocked "TransWarp Locked"
+send $jumpSend
+pause
+
+:jumpEngage
+send "y"
+pause
+
+:jumpLocked
+send "y "
+:jumpDone
+killTrigger jumpEngage
+killTrigger jumpWalked
+killTrigger jumpBlind
+killTrigger jumpNoFuel
+killTrigger jumpLocked
+return
+
+:jumpBlind
+send "n"
+:jumpNoFuel
+echo "*No locating beam or Fuel Ore for the jump; the script stops here.*"
+halt
+
 include "..\includes\aliases\pink-scripts-scripts2-include\planetInfo.ts"
 include "..\includes\aliases\pink-scripts-scripts2-include\playerInfo.ts"
 include "..\includes\aliases\pink-scripts-scripts2-include\warp.ts"

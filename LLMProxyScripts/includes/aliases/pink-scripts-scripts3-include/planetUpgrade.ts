@@ -77,6 +77,18 @@ end
 return
 end
   
+# Opt-in (agent copy of Mass Upgrade): more than half the colonists are missing, and they come from Terra, so the products can
+# wait. The CEO hauled Fuel Ore 15 hops to a new farm with none of its 2,800,000 colonists (corp-a, 2026-12-26 18:43).
+if ($LeaveColonists = 1) and ($colosNeeded > $totalColos)
+return
+end
+  
+# Opt-in (agent copy of Mass Upgrade): only colonists are short, and they are left where they stand. Return while still on
+# the planet: PlanetLoop lifts off with Q next.
+if ($LeaveColonists = 1) and ($fuelNeeded <= 0) and ($orgNeeded <= 0) and ($equipNeeded <= 0)
+return
+end
+  
 send "q"
  
 if ($fuelNeeded > 0)
@@ -127,7 +139,7 @@ return
 end
 end
   
-if ($colosNeeded > 0)
+if ($colosNeeded > 0) and ($LeaveColonists <> 1)
 setVar $Gather~Sector $Sector
 setVar $Gather~Product C
 setVar $Gather~StayOnPlanet 0

@@ -15,6 +15,7 @@ public sealed class DefenderTradeTests
     [InlineData("strike", "m5|10|11|Tan|Scout|500|m4|100", 1, null)]
     [InlineData("distress", "stuck", 1, "a corp mate's distress call")]
     [InlineData("distress", "stuck", -1, null)]
+    [InlineData("prize", "5654|Kro'dirak|Klingon Vor'Cha Attack Cruiser", 1, "an emptied alien ship held for us")]
     [InlineData("status", "trading", 1, null)]
     public void OnlyAFreshCallForTheDefenderStopsItsTrading(string kind, string body, int minutes, string? expected) =>
         Assert.Equal(expected, AutonomousTestWorker.DefenderCall([Post("m5", kind, body, minutes)], "m3", Started));

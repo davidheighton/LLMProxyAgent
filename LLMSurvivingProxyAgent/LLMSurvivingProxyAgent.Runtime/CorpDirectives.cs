@@ -33,12 +33,22 @@ public static class CorpDirectives
     public static readonly IReadOnlySet<string> AssignableRoles =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase) { CorpFleetPlanner.RoleEarner, CorpFleetPlanner.RoleColonizer };
 
-    public static IReadOnlyDictionary<string, string[]> RoleOptions(string ceo, string? capturePilot, IEnumerable<string> members) =>
+    /// <summary>
+    /// The roles the strategist may name for each member. The only earner and the only colonizer have "keep" alone, as <see cref="Validate"/>
+    /// refuses the rest: offered "colonizer" for its only earner, corp-d's strategist asked for it at 00:28 and again at 00:46 (2026-12-28).
+    /// </summary>
+    public static IReadOnlyDictionary<string, string[]> RoleOptions(string ceo, string? capturePilot, IEnumerable<string> members,
+        IReadOnlyDictionary<string, string>? roles = null, bool colonizing = true) =>
         members.Where(id => !string.Equals(id, ceo, StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToDictionary(id => id, id => string.Equals(id, capturePilot, StringComparison.OrdinalIgnoreCase)
                 ? new[] { CorpFleetPlanner.RoleEarner, CorpFleetPlanner.RoleCapturer }
+                : OnlyOneOf(id, CorpFleetPlanner.RoleEarner, roles) || colonizing && OnlyOneOf(id, CorpFleetPlanner.RoleColonizer, roles) ? ["keep"]
                 : AssignableRoles.Order(StringComparer.Ordinal).Prepend("keep").ToArray(), StringComparer.OrdinalIgnoreCase);
+
+    private static bool OnlyOneOf(string member, string role, IReadOnlyDictionary<string, string>? roles) =>
+        roles?.Where(pair => string.Equals(pair.Value, role, StringComparison.OrdinalIgnoreCase)).Select(pair => pair.Key).ToArray() is [var only] &&
+        string.Equals(only, member, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Duties a directive may add or remove: each has routines behind it today.</summary>
     public static readonly IReadOnlySet<CorpDuty> ChangeableDuties = new HashSet<CorpDuty>
@@ -52,7 +62,9 @@ public static class CorpDirectives
         string ceo,
         string? capturePilot,
         IEnumerable<string> members,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        bool colonizing = true,
+        IReadOnlyDictionary<string, string>? roles = null)
     {
         if (!members.Contains(recommendation.Member, StringComparer.OrdinalIgnoreCase))
         {
@@ -75,17 +87,51 @@ public static class CorpDirectives
                 return (null, $"the role '{asked}' is chosen by the fleet plan, not assigned by directive");
             }
             role = asked.ToLowerInvariant();
+            // One answer held colonizing and made corp-a's defender the colonizer, "to focus on TransWarp readiness" (2026-12-26 09:38):
+            // the corp lost its defender for work it had just stopped.
+            if (!colonizing && role == CorpFleetPlanner.RoleColonizer)
+            {
+                return (null, "colonizing is held, so there is no work for a colonizer");
+            }
         }
         HashSet<CorpDuty> add = Parse(recommendation.AddDuties);
         HashSet<CorpDuty> remove = Parse(recommendation.RemoveDuties);
         add.IntersectWith(ChangeableDuties);
         remove.IntersectWith(ChangeableDuties);
         remove.ExceptWith(add);
+        // Corp-d's first advice made its only earner the second colonizer, with no planets and 1M credits in all (2026-12-27 08:52).
+        if ((role == CorpFleetPlanner.RoleColonizer || remove.Contains(CorpDuty.Trader)) &&
+            roles is not null && IsEarner(recommendation.Member) &&
+            !roles.Keys.Any(id => !string.Equals(id, recommendation.Member, StringComparison.OrdinalIgnoreCase) && IsEarner(id)))
+        {
+            return (null, "it is the corp's only earner");
+        }
+        // Nor its only colonizer: corp-c's became a second earner, "to handle treasury deposits", with two home planets still without the
+        // colonists for their citadels, and the CEO took over the runs (2026-12-27 15:22). When the planets are full, the fleet plan moves it.
+        if (colonizing && role is not null && role != CorpFleetPlanner.RoleColonizer && roles is not null &&
+            Holds(recommendation.Member, CorpFleetPlanner.RoleColonizer) &&
+            !roles.Keys.Any(id => !string.Equals(id, recommendation.Member, StringComparison.OrdinalIgnoreCase) && Holds(id, CorpFleetPlanner.RoleColonizer)))
+        {
+            return (null, "it is the corp's only colonizer");
+        }
+        // The duty that is the role itself stays while the role does. Corp-c's only colonizer, "overworked" with 96% of its cycles on colonists,
+        // lost its Colonizer duty with 1,641,000 of the 2,000,000 the first citadel needs, and stood still (2026-12-27 13:24).
+        string? holds = role ?? roles?.GetValueOrDefault(recommendation.Member);
+        bool ownDutyKept = colonizing && string.Equals(holds, CorpFleetPlanner.RoleColonizer, StringComparison.OrdinalIgnoreCase) &&
+                           remove.Remove(CorpDuty.Colonizer);
+        ownDutyKept |= string.Equals(holds, CorpFleetPlanner.RoleEarner, StringComparison.OrdinalIgnoreCase) && remove.Remove(CorpDuty.Trader);
+        if (ownDutyKept && add.Count == 0 && remove.Count == 0)
+        {
+            return (null, $"that duty is what the role {holds} is for");
+        }
         if (role is null && add.Count == 0 && remove.Count == 0)
         {
             return (null, "it changes nothing the directives allow");
         }
         return (new MemberDirective(recommendation.Member, role, add, remove, recommendation.Why, now + Lasts), null);
+
+        bool IsEarner(string id) => Holds(id, CorpFleetPlanner.RoleEarner);
+        bool Holds(string id, string wanted) => roles.TryGetValue(id, out string? held) && string.Equals(held, wanted, StringComparison.OrdinalIgnoreCase);
     }
 
     private static HashSet<CorpDuty> Parse(IEnumerable<string> names) =>
@@ -93,9 +139,13 @@ public static class CorpDirectives
             .OfType<CorpDuty>()
             .ToHashSet();
 
-    /// <summary>The role to hold: the directive's while it lasts, else the plan's.</summary>
+    /// <summary>
+    /// The role to hold: the directive's while it lasts, else the plan's. The CEO and the capture pilot keep the plan's: advice given
+    /// to a member before it became the pilot does not take it off the hunt.
+    /// </summary>
     public static string ApplyRole(string planned, MemberDirective? directive, DateTimeOffset now) =>
-        directive is { Role: { } role } && directive.Expires > now && !planned.Equals(CorpFleetPlanner.RoleOps, StringComparison.OrdinalIgnoreCase)
+        directive is { Role: { } role } && directive.Expires > now && !planned.Equals(CorpFleetPlanner.RoleOps, StringComparison.OrdinalIgnoreCase) &&
+        !planned.Equals(CorpFleetPlanner.RoleCapturer, StringComparison.OrdinalIgnoreCase)
             ? role
             : planned;
 

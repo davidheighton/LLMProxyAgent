@@ -5,6 +5,14 @@ namespace LLMSurvivingProxyAgent.TradeWars.Tests;
 
 public sealed class CorpFarmSitesTests
 {
+    [Fact]
+    public void AFarmKeepsWhatItsOwnCitadelNeeds()
+    {
+        Assert.True(AutonomousTestWorker.SourceNeedsItFirst(2_500, 15_000)); // corp-b's site 16026, 2026-12-27 00:49
+        Assert.False(AutonomousTestWorker.SourceNeedsItFirst(40_000, 2_500)); // the smaller need is met first
+        Assert.False(AutonomousTestWorker.SourceNeedsItFirst(null, 15_000)); // it lacks none, or its colonists are far off
+    }
+
     // The home bubble behind gate 14743: home 20784 is its deepest sector.
     private static readonly AutonomousHomeCandidate HomeBubble =
         new(20784, 14743, 8, 6, 30, 17, 2, 80.0) { SectorsDeepestFirst = [20784, 5001, 5002, 5003, 5004, 5005] };
@@ -53,6 +61,20 @@ public sealed class CorpFarmSitesTests
     }
 
     [Fact]
+    public void AFarmerStaysAtItsSiteOnceOurOwnPlanetsStandThere()
+    {
+        // corp-a's CEO, 2026-12-27 03:27: 3488 left the candidate list because our planets stood in it, and 2788 was next.
+        var current = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["ceo"] = 3488 };
+        IReadOnlyList<int> open = CorpFarmSites.WithHeldSites([2788, 7000], current.Values, new HashSet<int>());
+        Assert.Equal([2788, 7000, 3488], open);
+        Assert.Equal(3488, CorpFarmSites.Assign(["ceo"], open, current, [])["ceo"]);
+
+        // A site a rival took is given up.
+        IReadOnlyList<int> lost = CorpFarmSites.WithHeldSites([2788, 7000], current.Values, new HashSet<int> { 3488 });
+        Assert.Equal(2788, CorpFarmSites.Assign(["ceo"], lost, current, [])["ceo"]);
+    }
+
+    [Fact]
     public void ASiteNoLongerOnTheMapIsReassigned()
     {
         var current = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["a"] = 9999 };
@@ -80,6 +102,53 @@ public sealed class CorpFarmSitesTests
 
         Assert.True(AutonomousTestWorker.CitadelShortOfProducts(refused));
         Assert.False(AutonomousTestWorker.CitadelShortOfProducts(busy));
+    }
+
+    [Fact]
+    public void ProductsWaitWhileMostOfACitadelsColonistsAreMissing()
+    {
+        // Farm 16246-5, 2026-12-26 18:42; the second is corp-b's home planet, 1,405,000 of 2,000,000 on 2026-12-22.
+        string[] newFarm = ["You need 2,800,000 Colonists to build a citadel.", "You need 10,000 units of Fuel Ore to build a citadel."];
+        string[] nearly = ["You need 2,000,000 Colonists to build a citadel.", "You need 3,000 units of Fuel Ore to build a citadel."];
+        string[] enough = ["You need 3,000 units of Fuel Ore to build a citadel."];
+
+        Assert.True(AutonomousTestWorker.CitadelColonistsFar(0, newFarm));
+        Assert.False(AutonomousTestWorker.CitadelColonistsFar(1_405_000, nearly));
+        // An upgrade says it shorter (corp-b, 2026-12-26 18:53).
+        Assert.True(AutonomousTestWorker.CitadelColonistsFar(5_000_000, ["You need 14,000,000 Colonists."]));
+        Assert.False(AutonomousTestWorker.CitadelColonistsFar(0, enough));
+    }
+
+    [Fact]
+    public void AnUpgradeShortOnlyOfColonistsTakesTheCeosLoads()
+    {
+        // Corp-b's home planet, 2026-12-27 00:21: every product for the TransWarp drive, 9,420,000 of 14,000,000 colonists.
+        string[] colonistsOnly = ["You need 14,000,000 Colonists.", "Try again later when you have enough of everything on this planet."];
+        string[] fuelToo = ["You need 14,000,000 Colonists.", "You need 7,000 units of Fuel Ore."];
+
+        Assert.Equal(14_000_000, AutonomousTestWorker.ColonistsNeeded(colonistsOnly));
+        Assert.True(AutonomousTestWorker.UpgradeWaitsForColonists(9_420_000, colonistsOnly, underWay: false));
+        Assert.True(AutonomousTestWorker.UpgradeWaitsForColonists(9_420_000, fuelToo, underWay: false));
+        string[] equipmentToo = ["You need 14,000,000 Colonists.", "You need 8,000 units of Equipment."];
+        Assert.False(AutonomousTestWorker.UpgradeWaitsForColonists(9_420_000, equipmentToo, underWay: false));
+        Assert.True(AutonomousTestWorker.UpgradeWaitsForColonists(9_420_000, equipmentToo, underWay: true));
+        Assert.False(AutonomousTestWorker.UpgradeWaitsForColonists(5_000_000, colonistsOnly, underWay: true));
+        Assert.False(AutonomousTestWorker.UpgradeWaitsForColonists(14_100_000, ["You need 7,000 units of Fuel Ore."], underWay: true));
+        Assert.False(AutonomousTestWorker.UpgradeWaitsForColonists(1_500_000, ["You need 2,000,000 Colonists to build a citadel."], underWay: false));
+    }
+
+    [Fact]
+    public void WhatTheCitadelWaitsForSurvivesARestart()
+    {
+        DateTimeOffset at = new(2026, 12, 27, 0, 21, 16, TimeSpan.Zero);
+        (string, DateTimeOffset, long?, bool)? upgrade = ("Halcyon 03-1318-1", at, 14_000_000, true);
+        (string, DateTimeOffset, long?, bool)? first = ("Farm 2", at, null, false);
+
+        Assert.Equal(upgrade, AutonomousTestWorker.ReadCitadelWants(AutonomousTestWorker.SaveCitadelWants(upgrade)));
+        Assert.Equal(first, AutonomousTestWorker.ReadCitadelWants(AutonomousTestWorker.SaveCitadelWants(first)));
+        Assert.Equal(first, AutonomousTestWorker.ReadCitadelWants($"Farm 2|{at:O}")); // as older builds saved it
+        Assert.Null(AutonomousTestWorker.ReadCitadelWants(string.Empty));
+        Assert.Equal(string.Empty, AutonomousTestWorker.SaveCitadelWants(null));
     }
 
     [Fact]

@@ -13,6 +13,13 @@ public static class CorpChat
     /// <summary>The game takes one line of plain text; keep well under the 200-character input limit.</summary>
     public const int MaximumLength = 160;
 
+    /// <summary>
+    /// Whether a queued line announces the hunt of this alien, so it is dropped once the alien is beaten: "Hunting: Captain Lous" went out 95
+    /// seconds after corp-a's pilot had captured it (2026-12-27 04:25).
+    /// </summary>
+    public static bool AnnouncesHuntOf(string line, string alien) =>
+        line.StartsWith("Hunting: ", StringComparison.Ordinal) && AutonomousTestWorker.SightingIsOf("0|" + line["Hunting: ".Length..], alien);
+
     /// <summary>The chat line for a bus post, or null when it is not worth saying.</summary>
     public static string? Line(string kind, string body, Func<string, string> nameOf)
     {
@@ -57,6 +64,9 @@ public static class CorpChat
             "strike-ready" => "In position. Say when.",
             "strike-go" => "Go go go!",
             "strike-softened" when parts is [_, var left] => $"Salvos done, {Thousands(left)} fighters left on it. It's yours.",
+            "prize" when parts is [var at, var alien, var ship] =>
+                $"Holding {alien}'s {ship} in sector {at}, no fighters left. I can't read its shields: come and take it.",
+            "prize-answer" when parts is [var whom, _] => $"With you, {nameOf(whom)}. Reading its shields now.",
             "strike-cancel" when parts is [_, var why] => $"Strike called off: {why}.",
             "escort-cancel" when parts is [var whom, var why] => $"Escort for {nameOf(whom)} called off: {why}.",
             "colonize-claim" => null,

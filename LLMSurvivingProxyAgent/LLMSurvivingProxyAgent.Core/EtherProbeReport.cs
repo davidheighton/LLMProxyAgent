@@ -39,7 +39,6 @@ public static class EtherProbeParser
     private static readonly Regex PortLine = new(@"^\s*Ports\s*:\s*(?<name>.+?),\s*Class\s*(?<class>\d+)\s*(?:\((?<type>[^)]*)\))?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex FighterLine = new(@"^\s*Fighters\s*:\s*(?<count>[\d,]+)\s*(?:\((?<owner>[^)]*)\))?\s*(?:\[(?<mode>[^\]]+)\])?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex MineLine = new(@"^\s*(?:Armid\s+)?Mines\s*:\s*(?<count>[\d,]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex PlanetLine = new(@"^\s*(?:Planets\s*:\s*)?\((?<class>[A-Z])\)\s*(?<name>.+?)\s*$", RegexOptions.Compiled);
     private static readonly Regex ShipFighters = new(@"w/\s*(?<count>[\d,]+)\s*ftrs", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex Destroyed = new(@"probe.*(destroyed|blown up|lost)|(destroyed|blown up).*probe", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
@@ -117,9 +116,9 @@ public static class EtherProbeParser
             {
                 _mines = Number(mines.Groups["count"].Value);
             }
-            else if (PlanetLine.Match(line) is { Success: true } planet)
+            else if (SectorPlanetLine.Parse(line) is { } planet)
             {
-                _planets.Add($"({planet.Groups["class"].Value}) {planet.Groups["name"].Value}");
+                _planets.Add($"({planet.ClassLetter}) {planet.Name}");
             }
             else if (ShipFighters.IsMatch(line))
             {

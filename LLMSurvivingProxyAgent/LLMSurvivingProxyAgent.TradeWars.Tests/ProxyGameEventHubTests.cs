@@ -52,6 +52,21 @@ public sealed class ProxyGameEventHubTests
         Assert.Equal(1, hub.GetDroppedEventCount("pilot"));
     }
 
+    [Theory]
+    [InlineData("Connected", 1)]
+    [InlineData("Disconnected", 1)]
+    [InlineData("ServerPrompt", 0)]
+    [InlineData("PresenceHeartbeat", 0)]
+    public void OnlyLostConnectionEventsCountAsSessionChanges(string oldest, long expected)
+    {
+        var hub = new ProxyGameEventHub();
+        hub.TryPublish(new("pilot", new ProxyGameEvent(DateTimeOffset.UtcNow, oldest)));
+        for (int i = 0; i < ProxyGameEventHub.Capacity; i++)
+            hub.TryPublish(new("pilot", new ProxyGameEvent(DateTimeOffset.UtcNow, "PresenceHeartbeat")));
+        Assert.Equal(1, hub.GetDroppedEventCount("pilot"));
+        Assert.Equal(expected, hub.GetDroppedSessionChangeCount("pilot"));
+    }
+
     [Fact]
     public void AgentQueueEvictionsAreTrackedIndependently()
     {

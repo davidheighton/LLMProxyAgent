@@ -262,7 +262,7 @@ public sealed class SqliteTrajectoryStore(string connectionString) : ITrajectory
         }
 
         return QueryEpisodesAsync(
-            "WHERE $agentId IS NULL OR agent_id = $agentId ORDER BY started_at DESC, episode_id LIMIT $limit",
+            (agentId is null ? string.Empty : "WHERE agent_id = $agentId ") + "ORDER BY started_at DESC, episode_id LIMIT $limit",
             command =>
             {
                 command.Parameters.AddWithValue("$agentId", DbValue(agentId));

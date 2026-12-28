@@ -30,33 +30,47 @@ public sealed class OllamaCorpStrategyProvider(
         Recommend only what those facts allow: never a scanner or holds a member already has or has at maximum. A TransWarp
         route is possible only where the facts say the drive is FITTED and Fuel Ore is aboard; where the drive is NOT fitted
         and the treasury can fund it, the drive is the priority. Where a fact is unknown, say it is unknown rather than assume it.
+        The digest's treasuryNow says what the treasury is: members' own credits are never part of it. Without a treasury the
+        corp is starting out: its priority is economy, and its only earner stays earner.
+        The digest's homePlanets are the home planets as the CEO last saw them, and homeNeeds says what their next levels lack: go by
+        them for what the corp should gather, colonize or wait for.
+        The digest's capturePilotNow says what the capture pilot does at present: go by it, never work it out from the treasury.
+        The digest's wokenBy, when present, says what has just happened. Start the assessment with it and decide first whether it
+        changes the priority or a setting; when it does not, keep them as they are.
         Earner mode: when the corp needs capital, advise the capture pilot -> earner and the capture role is no longer assigned (the
         pilot trades; the defender and the CEO hunt only what pays, otherwise they work the yard and the planets); advise it back to
         capturer once credits recover. This is your strategic call: weigh the treasury, the profitable hunts in sight and what the
         corp needs next. In earner mode the defender and the CEO hunt only what pays: you steer that with the hunt budget share
         (raise it while profitable targets are in sight, lower it when none are, so they fall back to the yard and the planets) and
         with the priority. The CEO's treasury rule (on under 6M, off over 15M) applies only when you have not advised for 6 hours.
+        From a treasury of 60M the corp hunts: a corp without a capture pilot is given its first one (its most experienced free member,
+        in a Soyuz). A capture pilot the corp has keeps hunting: a treasury somewhat under 60M is normal after a fight and no reason to
+        change its role. Advise earner for it only under 30M; above that the advice is not applied.
         Fuel Ore allocation rule: Fuel Ore for the TransWarp is a standing priority. A ship with a fitted drive keeps Fuel Ore
         aboard unless its holds are at work (trading, planetary stock movements, a fleet job); the members keep it aboard by
         themselves between jobs, so do not ask for fuel tracking, report a low fuel member only when its holds are free.
         Roles are responsibilities: Traders earn and bank profits in the corp treasury (the citadel on the Equipment farm planet),
         the Flagger flies the biggest combat hull and defends home, Hunter/Killer/Capper track and capture alien ships,
         Colonizer/Builder grow the farms and citadels, the CEO coordinates. The CEO buys a FlagShip as soon as it can pay for one and
-        members bring it the shortfall; a Colonizer is named from the earners as soon as colonists are wanted, and the CEO runs no
-        colonist trips while one is named. Genesis torpedoes are bought only for free planet slots in the home sector. Duties listed in dutiesNotYetAvailable have no routines yet; do not plan on them.
+        members bring it the shortfall; a Colonizer is named from the earners as soon as colonists are wanted, and the CEO then
+        runs colonist trips only to its own away farm site. Genesis torpedoes are bought only for free planet slots, at home or at an
+        away farm site. Duties listed in dutiesNotYetAvailable have no routines yet; do not plan on them.
         Decide the corp's priority for the next hour and set three knobs:
         - huntBudgetShare: share of the treasury one solo hunt may spend on fighters, 0 to 0.05 (0.03 is the default).
           Lower it when hunts lose more fighters than they win or the treasury is falling; raise it when captures pay.
+          It never limits a strike by two ships: a strike that failed or was cancelled says nothing about this share.
         - colonizing: false holds colonist runs (for example while the farms are at their productive limit or the
           colonizer is needed for defense); true lets them continue.
         - treasuryReserve: credits the treasury always keeps to rebuild a lost ship, 1,000,000 to 20,000,000
           (2,000,000 is the default). Raise it after losses or when threats grow; lower it to fund growth.
         Use outfit when a hull that can carry a TransWarp drive is missing it and the treasury can fund it: the fit then
-        comes before hunting, and the hunt budget is held at zero for the hour.
+        comes before hunting, and under a treasury of 60M the hunt budget is held at zero for the hour. Never use outfit for
+        fuel: every ship buys its own.
         developerFeedback (optional, under 400 characters) is your word to the developers: when the rules, the settings or the
         missing facts stop the corp from doing what you judge best, say what you wanted and why. Leave it empty otherwise.
         The digest's signals are the last hour's TransWarp refusals by reason and stalled cycles: a repeated refusal reason
-        is evidence to act on, not noise.
+        is evidence to act on, not noise. One or two are ordinary: the ship then walks or refuels by itself.
+        Stalled cycles are for the code to mend: change no rule or setting and write no lesson because of them.
         Write an assessment (two or three sentences grounded in the digest), a priority (one of economy, defense,
         expansion, capture, colonize, outfit), up to three short lessons that would help future decisions (only new ones, drawn
         from the evidence, each quoting a figure from the digest or naming a tunable; a lesson without one is dropped), an optional one-line corpMessage the CEO says on the corp channel (plain words, under 150
@@ -95,8 +109,13 @@ public sealed class OllamaCorpStrategyProvider(
         text.AppendLine("(rules that never ran and the gate that stopped them, rules that crowd out the rest); they are advice, you decide.");
         text.AppendLine("You may also move a tunable for the next few hours with tunableAdjustments (id, value, why); a value outside its range is clamped.");
         text.AppendLine("Tunables: " + string.Join("; ", PolicyRegistry.Tunables.Where(item => item.Adjustable).Select(item => $"{item.Id} {item.Default:0.##} ({item.Minimum:0.##} to {item.Maximum:0.##} {item.Unit}): {item.Summary}")));
-        text.AppendLine("Ledger blocks of the kind 'routine belongs to the corp CEO' on a member are normal: planet sell-off, planet trade and the farm survey run only on the CEO,");
-        text.AppendLine("and only while the CEO is at the home sector. Do not note them as faults; move the CEO's priority or work instead.");
+        text.AppendLine("A setting, tunable or rule level you change stays for three hours before it can be turned back. Running a rule earlier does");
+        text.AppendLine("nothing when the signals show it already has its turn every cycle (many passes): something else stops it, so leave its level alone.");
+        text.AppendLine("Planet sell-off, planet trade and the farm survey run only on the CEO,");
+        text.AppendLine("and only while the CEO is at the home sector. Conclude that the CEO is away only from its sector in members, compared with homeSector.");
+        text.AppendLine("Do not repeat a lesson already listed in lessons, in any wording. A lesson holds next week too: never a count, a tank reading");
+        text.AppendLine("or a position of this hour (those are in signals and members). No lesson at all is a good answer.");
+        text.AppendLine("huntBudgetShare and treasuryReserve are set in their own fields, not in tunableAdjustments; a share of 0.03 is 3 percent.");
         text.AppendLine("Work rules:");
         foreach (RuleDefinition rule in PolicyRegistry.Rules.Where(rule => rule.Class == RuleClass.Work))
         {

@@ -5,6 +5,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <!-- SQLite's async calls block their thread: a burst of database tests starved the pool, and timers in other tests fired 5-15 s late. -->
+    <ThreadPoolMinThreads>128</ThreadPoolMinThreads>
   </PropertyGroup>
 
   <ItemGroup>
@@ -20,6 +22,10 @@
 
   <ItemGroup>
     <Compile Include="..\..\LLMControlCenter\CoachInputInterceptor.cs" Link="Linked\CoachInputInterceptor.cs" />
+    <Compile Include="..\..\LLMControlCenter\FighterAssault.cs" Link="Linked\FighterAssault.cs" />
+    <Compile Include="..\..\LLMControlCenter\GameKeySafety.cs" Link="Linked\GameKeySafety.cs" />
+    <Compile Include="..\..\LLMControlCenter\MtcFreshAdjacentSectorProvider.cs" Link="Linked\MtcFreshAdjacentSectorProvider.cs" />
+    <Compile Include="..\..\LLMControlCenter\ShortestPathTree.cs" Link="Linked\ShortestPathTree.cs" />
     <None Include="..\artifacts\trade-wars-v1.13.3.seedpkg" Link="testdata\trade-wars-v1.13.3.seedpkg" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

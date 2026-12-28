@@ -28,9 +28,23 @@ end
   
 if (PORT.CLASS[$Sector] > 0) and (PORT.CLASS[$Sector] < 8)
 if ((PORT.BUYFUEL[$Sector] = 0) and ($Product = 1)) or ((PORT.BUYORG[$Sector] = 0) and ($Product = 2)) or ((PORT.BUYEQUIP[$Sector] = 0) and ($Product = 3))
+# The Q typed ahead can cancel the report before it prints; the script then waited for good and the CEO lost the run (corp-c, 2026-12-27
+# 15:43 and 19:20). "Computer deactivated" without a report: ask again.
+setVar $reportAsked 0
+:askReport
+add $reportAsked 1
 send "cr*q"
-      
-waitOn "Commerce report for "
+setTextLineTrigger reportHere :reportHere "Commerce report for "
+setTextLineTrigger reportMissed :reportMissed "<Computer deactivated>"
+pause
+:reportMissed
+killTrigger reportHere
+killTrigger getProduct
+if ($reportAsked < 5)
+goto :askReport
+end
+pause
+:reportHere
       
 if ($Product = 1)
 setTextLineTrigger getProduct :getProduct "Fuel Ore   "
@@ -42,6 +56,7 @@ end
 pause
       
 :getProduct
+killTrigger reportMissed
 if ($Product = 1)
 getWord CURRENTLINE $ProdAmount 4
 else

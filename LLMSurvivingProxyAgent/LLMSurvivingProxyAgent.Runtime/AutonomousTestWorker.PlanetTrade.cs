@@ -485,12 +485,13 @@ public sealed partial class AutonomousTestWorker
         if (DateTimeOffset.UtcNow < _nextPlanetTradeAt || sector != home)
         {
             NotePlanetTradeGate(currentAgentId, sector, home, sector != home ? "CEO not in the home sector" : $"waiting for the next trade interval (due {_nextPlanetTradeAt:HH:mm:ss}Z)");
-            GateBlocked("RunPlanetTrade", sector != home ? "CEO not in the home sector" : "waiting for the next trade interval");
+            GateBlocked("RunPlanetTrade", sector != home ? "CEO not in the home sector" : _planetTradeFoundNothing ? RuleLedger.FoundNothing : "waiting for the next trade interval");
             return null;
         }
         // The CEO's hourly survey of the citadel planets plans the run; without a fresh one, no run.
         var citadels = new List<(string Planet, int PlanetNumber, PlanetReport Report)>();
         var missingSurveys = new List<string>();
+        var withoutDrive = new List<string>();
         foreach (string planetName in CitadelPlanetNames)
         {
             if (!_planetSurvey.TryGetValue(planetName, out var seen) ||
@@ -501,11 +502,21 @@ public sealed partial class AutonomousTestWorker
                 missingSurveys.Add(planetName);
                 continue;
             }
+            if (!CorpPlanetTrade.HasTransWarp(seen.Report))
+            {
+                withoutDrive.Add(planetName);
+                continue;
+            }
             citadels.Add((planetName, seen.Report.PlanetNumber, seen.Report));
         }
         if (citadels.Count == 0)
         {
-            string missing = $"no fresh survey of {string.Join(", ", missingSurveys)}";
+            // Both reasons: "no fresh survey" alone hid that no surveyed planet had a drive (corp-b, 2026-12-26: 370 times in an hour).
+            string missing = string.Join("; ", new[]
+            {
+                withoutDrive.Count > 0 ? $"no TransWarp drive on {string.Join(", ", withoutDrive)}" : null,
+                missingSurveys.Count > 0 ? $"no fresh survey of {string.Join(", ", missingSurveys)}" : null
+            }.OfType<string>());
             NotePlanetTradeGate(currentAgentId, sector, home, missing);
             GateBlocked("RunPlanetTrade", missing);
             return null;
@@ -538,6 +549,7 @@ public sealed partial class AutonomousTestWorker
             ? _deployedGridSectors
             : new HashSet<int>();
         _nextPlanetTradeAt = DateTimeOffset.UtcNow + Minutes(Tunable("planet_trade.interval_minutes"));
+        _planetTradeFoundNothing = false;
         foreach (int expired in _planetTradePortSkippedUntil.Where(pair => pair.Value <= DateTimeOffset.UtcNow).Select(pair => pair.Key).ToArray())
         {
             _planetTradePortSkippedUntil.Remove(expired);
@@ -560,8 +572,8 @@ public sealed partial class AutonomousTestWorker
         }
         PlanetTradePlan? plan = CorpPlanetTrade.Plan(citadels, ports,
             _planetTradeNoDriveUntil.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
-            _planetTradePortSkippedUntil.Keys.Concat(PortsRestingFromPlanetTrade()).ToHashSet(),
-            laidBeams);
+            _planetTradePortSkippedUntil.Keys.Concat(PortsRestingFromPlanetTrade()).Concat(_rivalSites.Keys.Where(RivalHoldsSite)).ToHashSet(),
+            laidBeams, HomeAsksFor);
         // A port the ship has no safe route to is dropped at planning time, not after the CEO has set out for it (port 14175 was planned
         // and dropped at 21:20, 21:36 and 00:28: "no safe route"; the hold is lost at each restart).
         for (int tries = 0; plan is not null && tries < 8; tries++)
@@ -574,8 +586,8 @@ public sealed partial class AutonomousTestWorker
             HoldPlanetTradePortAcrossRestarts(plan.Port.Sector);
             plan = CorpPlanetTrade.Plan(citadels, ports,
                 _planetTradeNoDriveUntil.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
-                _planetTradePortSkippedUntil.Keys.Concat(PortsRestingFromPlanetTrade()).ToHashSet(),
-                laidBeams);
+                _planetTradePortSkippedUntil.Keys.Concat(PortsRestingFromPlanetTrade()).Concat(_rivalSites.Keys.Where(RivalHoldsSite)).ToHashSet(),
+                laidBeams, HomeAsksFor);
         }
         if (plan is null && DateTimeOffset.UtcNow >= _nextPlanetRefuelAt && DateTimeOffset.UtcNow >= _fuelDepotBlockedUntil &&
             citadels.Any(item => item.Planet == FuelDepotPlanetName && item.Report.Row(PlanetProduct.FuelOre) is { } depotFuel && depotFuel.PlanetAmount < 8_000))
@@ -597,7 +609,8 @@ public sealed partial class AutonomousTestWorker
                 $"No planet trade planned: {citadels.Count} surveyed planet(s), {ports.Count} port(s) within {CorpPlanetTrade.MaximumHops} hops of home, " +
                 $"{PortsRestingFromPlanetTrade().Count()} resting from the last 24 hours, {_planetTradePortSkippedUntil.Count} held after a failure. " +
                 string.Join("; ", citadels.Select(item => $"{item.Planet}: power {item.Report.PowerHops?.ToString() ?? "?"} hops, fuel {item.Report.Row(PlanetProduct.FuelOre)?.PlanetAmount:N0}, sellable Equipment {(item.Report.Row(PlanetProduct.Equipment) is { } eq ? CorpPlanetTrade.Sellable(eq) : 0):N0} / Organics {(item.Report.Row(PlanetProduct.Organics) is { } og ? CorpPlanetTrade.Sellable(og) : 0):N0}")), "planet trade"));
-            GateBlocked("RunPlanetTrade", "no planet or port worth a trade");
+            _planetTradeFoundNothing = true;
+            GateBlocked("RunPlanetTrade", RuleLedger.FoundNothing);
             return null;
         }
         if (sessionState.WorldTradeModeStarted && gameScriptRunner is not null)
@@ -621,6 +634,7 @@ public sealed partial class AutonomousTestWorker
                 landedForTradeFunds = true;
                 IReadOnlyList<string> drawn = await planets.WithdrawCitadelTreasuryAsync(currentAgentId, PlanetTradeWorkingFunds,
                     PlanetTradeTreasuryReserve, cancellationToken).ConfigureAwait(false);
+                await ShareTreasuryBalanceAsync(currentAgentId, drawn, cancellationToken).ConfigureAwait(false);
                 fundsNote = $"Drew working funds (up to {PlanetTradeWorkingFunds:N0}) from the {TreasuryPlanetName} treasury for the planet trade, " +
                             $"{situation.Snapshot.SynchronizedCredits:N0} aboard: " +
                             string.Join(" | ", drawn.Where(line => line.Contains("Treasury has", StringComparison.OrdinalIgnoreCase)).TakeLast(1));
@@ -720,6 +734,17 @@ public sealed partial class AutonomousTestWorker
         if (snapshot.Ship?.Fighters is not > 0)
         {
             throw new InvalidOperationException("the ship has no fighter to lay as the locating beam");
+        }
+        if (RivalHoldsSite(port))
+        {
+            // Two corps' fighters cannot share a sector, so no beam can be laid beside a rival's toll fighter. The refusal went
+            // unread and corp-a's CEO flew home for a warp that then found no beam, three trips of five on 2026-12-26.
+            _planetTradePortSkippedUntil[port] = DateTimeOffset.UtcNow + PlanetTradePortHold;
+            HoldPlanetTradePortAcrossRestarts(port);
+            _planetTradeNotes.Add($"a rival's fighters hold port {port}, so no locating beam can be laid; dropped it");
+            AutonomousTestActionResult ended = await EndPlanetTradeAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
+            _nextPlanetTradeAt = DateTimeOffset.UtcNow.AddMinutes(5);
+            return ended;
         }
         await planets.DeployFightersAsync(currentAgentId, 1, cancellationToken).ConfigureAwait(false);
         _planetTradeNotes.Add($"laid a locating beam at port {port}");
@@ -863,7 +888,9 @@ public sealed partial class AutonomousTestWorker
             bool portUsesProduct = product == PlanetProduct.FuelOre ? (plan.Port.FuelOreAmount ?? 0) > 0 : plan.Sell.ContainsKey(product);
             if (portUsesProduct)
             {
-                shortfall = Math.Max(shortfall, product == PlanetProduct.FuelOre ? PortFuelFullUpgradeUnits : PortSlowGrowthUnits);
+                shortfall = Math.Max(shortfall, product == PlanetProduct.FuelOre
+                    ? CorpPlanetTrade.FuelUpgradeUnits(plan, PortFuelFullUpgradeUnits, PortSlowGrowthUnits)
+                    : PortSlowGrowthUnits);
             }
             if (shortfall <= 0)
             {
@@ -1384,6 +1411,16 @@ public sealed partial class AutonomousTestWorker
         return AutonomousTestActionResult.StatusRefreshPending;
     }
 
+    /// <summary>
+    /// Whether holds full of other cargo leave no room for jump fuel. A hull with fewer holds than the 200 wanted is full of fuel at its
+    /// hold count: corp-a's CEO (175 holds) bought 175 Fuel Ore, threw it all overboard six seconds later as "too little" and flew home
+    /// sector by sector (2026-12-26 12:17). Nor within two minutes of a purchase, which the status can lag.
+    /// </summary>
+    internal static bool HoldsBlockJumpFuel(int? holdsEmpty, int? holdsTotal, int? fuelOre, TimeSpan sinceFuelBought) =>
+        holdsEmpty == 0 &&
+        (fuelOre ?? 0) < Math.Min(MinimumTransWarpFuelAboard, holdsTotal ?? MinimumTransWarpFuelAboard) &&
+        sinceFuelBought >= TimeSpan.FromMinutes(2);
+
     private async Task<AutonomousTestActionResult?> TravelForPlanetTradeAsync(
         string currentAgentId,
         AutonomousTestSessionState sessionState,
@@ -1401,7 +1438,8 @@ public sealed partial class AutonomousTestWorker
         sessionState.Travel = null;
         // Holds full of colonists leave no room for jump fuel, and the route on foot may be avoided: 01 held at 22199 for Farm 2 in 7691
         // with 0 Fuel Ore and 200 colonists (2026-12-12 08:00). Colonists are free at Terra: drop them.
-        if (situation.Snapshot is { HoldsEmpty: 0, FuelOre: null or < MinimumTransWarpFuelAboard } &&
+        if (HoldsBlockJumpFuel(situation.Snapshot?.HoldsEmpty, situation.Snapshot?.HoldsTotal, situation.Snapshot?.FuelOre,
+                DateTimeOffset.UtcNow - _transWarpFuelBoughtAt) &&
             gameScriptRunner is IAutonomousPlanetOperations holds && IsCommandPromptEligible(situation) &&
             DateTimeOffset.UtcNow >= _nextFuelCargoClearAt)
         {
@@ -1497,8 +1535,8 @@ public sealed partial class AutonomousTestWorker
             [(current.Planet, current.PlanetNumber, report)],
             ports.Where(port => port.Sector != at).ToList(),
             _planetTradeNoDriveUntil.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
-            _planetTradePortSkippedUntil.Keys.Concat(PortsRestingFromPlanetTrade()).ToHashSet(),
-            new HashSet<int>());
+            _planetTradePortSkippedUntil.Keys.Concat(PortsRestingFromPlanetTrade()).Concat(_rivalSites.Keys.Where(RivalHoldsSite)).ToHashSet(),
+            new HashSet<int>(), HomeAsksFor);
         if (next is null)
         {
             _planetTradeNotes.Add($"the walk ends after {_planetTradeChain} port(s): no port nearby has anything left to trade with {current.Planet}");

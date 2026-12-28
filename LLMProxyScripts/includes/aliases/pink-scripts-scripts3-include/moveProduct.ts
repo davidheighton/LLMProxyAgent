@@ -39,9 +39,23 @@ setVar $waitText "Which product are you leaving?"
 end
   
 if ($Source = "P") and ($PortQuantity = 0)
+# The Q typed ahead can cancel the report before it prints; the script then waited for good and the CEO lost the run (corp-c, 2026-12-27
+# 15:43 and 19:20). "Computer deactivated" without a report: ask again.
+setVar $reportAsked 0
+:askReport
+add $reportAsked 1
 send "cr*q"
-    
-waitOn "Commerce report for "
+setTextLineTrigger reportHere :reportHere "Commerce report for "
+setTextLineTrigger reportMissed :reportMissed "<Computer deactivated>"
+pause
+:reportMissed
+killTrigger reportHere
+killTrigger getProduct
+if ($reportAsked < 5)
+goto :askReport
+end
+pause
+:reportHere
     
 if ($Product = 1)
 setTextLineTrigger getProduct :getProduct "Fuel Ore   "
@@ -53,6 +67,7 @@ end
 pause
     
 :getProduct
+killTrigger reportMissed
 if ($Product = 1)
 getWord CURRENTLINE $PortQuantity 4
 else
@@ -64,6 +79,9 @@ if ($Source = "P")
 if ($PortQuantity < $Quantity)
 setVar $Quantity $PortQuantity
 end
+# Read afresh for the next port. Kept, the first port's stock was used at every later one: corp-b's Mass Upgrade bought all 900
+# Organics of Bacta Outpost, docked five more times for nothing and hung (2026-12-26 20:24).
+setVar $PortQuantity 0
 else
 send "d"
 gosub :PlanetInfo~PlanetInfo
@@ -298,8 +316,18 @@ subtract $clock 1
 else
 if ($Source = "P")
 setTextLineTrigger getCredits :getCredits "Your offer ["
+setDelayTrigger noOffer :noOffer 20000
 pause
+:noOffer
+# The port ran dry (a mate traded there too): no offer will come. End the run on the destination planet.
+killTrigger getCredits
+setVar $GamePrefs~Bank MoveProduct
+gosub :GamePrefs~SetGamePrefs
+send "l" $Dest "*"
+waitOn "Planet command (?=help)"
+return
 :getCredits
+killTrigger noOffer
 getWord CURRENTLINE $offer 3
 stripText $offer ","
 stripText $offer "["

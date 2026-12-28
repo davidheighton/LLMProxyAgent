@@ -96,7 +96,7 @@ public sealed partial class AutonomousTestWorker
         {
             return null;
         }
-        SectorAlienScan scan = combat.ReadSectorAliens(currentAgentId);
+        SectorAlienScan scan = WithoutBeaten(combat.ReadSectorAliens(currentAgentId), _beatenAliens);
         if (scan.Sector == sector && DateTimeOffset.UtcNow - scan.SeenAt <= TimeSpan.FromSeconds(90))
         {
             await NoteRivalSiteAsync(currentAgentId, scan, cancellationToken).ConfigureAwait(false);
@@ -183,6 +183,7 @@ public sealed partial class AutonomousTestWorker
     public const long PlanetScannerBuyMinimumCredits = 150_000;
     public const long PlanetScannerWarMinimumCredits = 50_000;
     private string? _planetScannerShip;
+    private string? _planetScannerUnsupportedShip;
     private DateTimeOffset _planetScannerBlockedUntil;
 
     private static string ShipKey(GameSnapshot snapshot) => $"{snapshot.Ship?.ShipType}|{snapshot.Ship?.Name}";
@@ -199,6 +200,14 @@ public sealed partial class AutonomousTestWorker
                           line.Contains("can't carry", StringComparison.OrdinalIgnoreCase) ||
                           line.Contains("cannot carry", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Whether the Emporium said this hull cannot carry a Planet Scanner: settled, but there is none aboard.</summary>
+    public static bool PlanetScannerUnsupported(IEnumerable<string> lines) =>
+        lines.Any(line => line.Contains("can't carry", StringComparison.OrdinalIgnoreCase) ||
+                          line.Contains("cannot carry", StringComparison.OrdinalIgnoreCase));
+
+    private bool PlanetScannerCannotFit(GameSnapshot snapshot) =>
+        string.Equals(_planetScannerUnsupportedShip, ShipKey(snapshot), StringComparison.OrdinalIgnoreCase);
+
     /// <summary>At StarDock: buys the Planet Scanner for a ship that lacks it, once the ship can spare the credits.</summary>
     private async Task<AutonomousTestActionResult?> TryBuyPlanetScannerAsync(
         string currentAgentId,
@@ -211,7 +220,7 @@ public sealed partial class AutonomousTestWorker
         CancellationToken cancellationToken)
     {
         bool warShip = _team.RivalPosture != RivalPosture.Defensive && FightRole is not (RoleEarner or RoleColonizer or RoleOps);
-        if (string.IsNullOrWhiteSpace(teamId) || sector != dock || PlanetScannerAboard(snapshot) ||
+        if (string.IsNullOrWhiteSpace(teamId) || sector != dock || PlanetScannerAboard(snapshot) || PlanetScannerCannotFit(snapshot) ||
             GameplayRewardCalculator.IsEscapePod(snapshot) || DateTimeOffset.UtcNow < _planetScannerBlockedUntil ||
             snapshot.Ship?.Fighters is < OutfitMinimumFighters || snapshot.Shields is < OutfitMinimumShields ||
             // A hull order comes first: the scanner is bought from what is left.
@@ -222,7 +231,11 @@ public sealed partial class AutonomousTestWorker
         }
         _planetScannerBlockedUntil = DateTimeOffset.UtcNow.AddMinutes(30);
         IReadOnlyList<string> reply = await shipyard.BuyEmporiumEquipmentAsync(currentAgentId, 'F', cancellationToken).ConfigureAwait(false);
-        if (PlanetScannerSettled(reply))
+        if (PlanetScannerUnsupported(reply))
+        {
+            _planetScannerUnsupportedShip = ShipKey(snapshot);
+        }
+        else if (PlanetScannerSettled(reply))
         {
             _planetScannerShip = ShipKey(snapshot);
         }
@@ -250,6 +263,15 @@ public sealed partial class AutonomousTestWorker
         }
         return new RivalSite(sector, scan.RivalGuard?.Fighters ?? 0, scan.RivalGuard?.Owner, planets, scan.Warps, scan.SeenAt);
     }
+
+    /// <summary>
+    /// The scan without a guard that belongs to a corp mate. Before the corporation is founded a mate's fighter shows under its own name, and
+    /// corp-c's 01 and 03 both reported 02's as a rival's site (2026-12-27 08:29, sector 17956).
+    /// </summary>
+    public static SectorAlienScan WithoutMatesGuard(SectorAlienScan scan, IEnumerable<string> mates) =>
+        scan.RivalGuard?.Owner is { } owner && SectorOwners.IsFriendly(owner, mates.ToArray())
+            ? scan with { RivalGuard = null }
+            : scan;
 
     /// <summary>The bus form of a site: "sector|guard|owner|planet;planet|warp,warp".</summary>
     public static string EncodeSite(RivalSite site) => string.Join('|',
@@ -290,7 +312,7 @@ public sealed partial class AutonomousTestWorker
     /// <summary>Notes and shares what the current sector shows of a rival's planets and fighters (any posture: intel is free).</summary>
     private async Task NoteRivalSiteAsync(string currentAgentId, SectorAlienScan scan, CancellationToken cancellationToken)
     {
-        if (SiteFromScan(scan, IsOurPlanetName) is not { } site)
+        if (SiteFromScan(WithoutMatesGuard(scan, _team.TraderNames.Values), IsOurPlanetName) is not { } site)
         {
             return;
         }
@@ -332,7 +354,8 @@ public sealed partial class AutonomousTestWorker
         // A planet assault needs the Planet Scanner, which shows a planet's defenses before landing: fetch it from StarDock first.
         if (!PlanetScannerAboard(snapshot) && usable >= PlanetAssaultMinimumFighters && _rivalSites.Values.Any(site => site.Planets.Count > 0))
         {
-            if (_lastKnownStarDockSector is { } stardock && sector != stardock)
+            // A hull that cannot carry one assaults no planet, and makes no trips for it.
+            if (!PlanetScannerCannotFit(snapshot) && _lastKnownStarDockSector is { } stardock && sector != stardock)
             {
                 _nextWarStepAt = now.AddMinutes(2);
                 return await StartPlanetTravelAsync(currentAgentId, sessionState, situation, sector, stardock, "StarDock",
@@ -345,7 +368,8 @@ public sealed partial class AutonomousTestWorker
         if (scan.Sector == sector && scan.RivalGuard is null && usable >= PlanetAssaultMinimumFighters)
         {
             string? planet = scan.PlanetNames.FirstOrDefault(name =>
-                !IsOurPlanetName(name) && (!_planetAttempts.TryGetValue(name, out DateTimeOffset retry) || now >= retry));
+                // The assault's odds count fighters only, not shields.
+                !IsOurPlanetName(name) && !scan.ShieldedPlanetNames.Contains(name) && (!_planetAttempts.TryGetValue(name, out DateTimeOffset retry) || now >= retry));
             if (planet is not null)
             {
                 _planetAttempts[planet] = now + PlanetRetryAfter;

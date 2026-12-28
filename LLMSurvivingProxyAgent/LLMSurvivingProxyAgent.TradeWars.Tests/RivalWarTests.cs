@@ -28,6 +28,58 @@ public sealed class RivalWarTests
         Assert.Null(AutonomousTestWorker.SiteFromScan(new SectorAlienScan(7, true, Now, []) { PlanetNames = ["Halcyon Prime"] }, Ours));
     }
 
+    [Theory]
+    [InlineData("", true)] // dropped before joining a corporation, 2026-12-27
+    [InlineData("yours", true)]
+    [InlineData("belong to your Corp", true)]
+    [InlineData("belong to TanionDraion", true)] // the CEO's own, at the way out of corp-d's home
+    [InlineData("belong to XENONEX", false)] // the other corp's
+    [InlineData("belong to TanionDraion2", false)]
+    [InlineData("The Cardassians", false)]
+    [InlineData("Unknown", false)]
+    public void OnlyOurOwnAndOurMatesFightersAreFriendly(string owner, bool friendly) =>
+        Assert.Equal(friendly, SectorOwners.IsFriendly(owner, ["TanionDraion", "XenonKdx"]));
+
+    [Theory]
+    [InlineData(1, true, false, true)] // corp-d's 02 at sector 22727, 2026-12-27
+    [InlineData(25, true, false, true)]
+    [InlineData(26, true, false, false)]
+    [InlineData(1, false, false, false)] // defensive or offensive: no toll to pay
+    [InlineData(1, true, true, false)]
+    [InlineData(0, true, false, false)]
+    public void ATripPassesOnlyASmallTollGuard(int fighters, bool toll, bool mines, bool passes) =>
+        Assert.Equal(passes, SectorOwners.IsSmallToll(fighters, toll, mines));
+
+    [Theory]
+    [InlineData("There isn't a planet in this sector.", true)]
+    [InlineData("You can create one with a Genesis Torpedo.", false)]
+    [InlineData("There isn't room on the planet for that many!", false)]
+    public void ASectorWithoutPlanetsIsRecognised(string line, bool none) =>
+        Assert.Equal(none, PlanetLanding.SaysNoPlanets(line));
+
+    [Fact]
+    public void AHomeWithoutPlanetsIsTriedAgainSoon()
+    {
+        Assert.Equal(TimeSpan.FromMinutes(15), AutonomousTestWorker.DepotShunnedFor(
+            PlanetLanding.NoPlanetsFailure("Farm 2")));
+        // It is not taken for a planet that left: that would strike the farm from the corp's records.
+        Assert.Null(AutonomousTestWorker.PlanetMissingFromLandingList(PlanetLanding.NoPlanetsFailure("Farm 2")));
+        Assert.Equal(TimeSpan.FromHours(6), AutonomousTestWorker.DepotShunnedFor("Halcyon 1 is not in the landing list. Planets listed: <  12> Farm"));
+    }
+
+    [Theory]
+    [InlineData("XENONEX", true)] // corp-c, 2026-12-27 08:29: 02's own fighter, reported by 01 and 03
+    [InlineData("belong to XENONEX", true)]
+    [InlineData("Zed", false)]
+    public void ACorpMatesFighterIsNoRivalSite(string owner, bool mate)
+    {
+        var scan = new SectorAlienScan(17956, false, Now, []) { RivalGuard = new SectorRivalGuard(1, owner, "Toll") };
+
+        SectorAlienScan seen = AutonomousTestWorker.WithoutMatesGuard(scan, ["", "XenonVolkovIsnsiy", "XENONEX"]);
+
+        Assert.Equal(mate, AutonomousTestWorker.SiteFromScan(seen, Ours) is null);
+    }
+
     [Fact]
     public void ASiteSurvivesTheBusRoundTrip()
     {
@@ -75,6 +127,14 @@ public sealed class PlanetScannerTests
     [InlineData("You don't have enough credits.", false)]
     public void TheEmporiumsAnswerSettlesTheShipOnlyWhenItWentThrough(string line, bool settled) =>
         Assert.Equal(settled, AutonomousTestWorker.PlanetScannerSettled([line]));
+
+    [Theory]
+    [InlineData("Planet Scanner installed.", false)]
+    [InlineData("You already have a Planet Scanner.", false)]
+    [InlineData("Sorry, your ship can't carry a Planet Scanner.", true)]
+    [InlineData("Your ship cannot carry one of those.", true)]
+    public void AHullThatCannotCarryAScannerIsNotTakenToHaveOne(string line, bool unsupported) =>
+        Assert.Equal(unsupported, AutonomousTestWorker.PlanetScannerUnsupported([line]));
 
     [Fact]
     public void NothingSaidLeavesTheShipUnsettled() => Assert.False(AutonomousTestWorker.PlanetScannerSettled([]));

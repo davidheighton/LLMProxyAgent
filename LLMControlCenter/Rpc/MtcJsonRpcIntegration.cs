@@ -131,6 +131,11 @@ public partial class MainWindow
             string payload = command ?? string.Empty;
             if (appendEnter && !payload.EndsWith('\r') && !payload.EndsWith('\n'))
                 payload += "\r";
+            if (GameKeySafety.SelfDestructRefusal(_lastPromptText, payload) is { } refusal)
+            {
+                Core.GlobalModules.DebugLog($"[KeySafety] {refusal}\n");
+                return Task.FromResult(MtcRpcActionResult.Fail(refusal));
+            }
 
             byte[] bytes = Encoding.Latin1.GetBytes(payload);
             if (_terminalInputHandler == null)

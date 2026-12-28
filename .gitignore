@@ -19,6 +19,10 @@ LLMControlCenter/games/
 **/*.jsonl
 **/*.tmp
 
+# Prometheus and Grafana binaries and their data
+tools/llamacpp/monitoring/runtime/
+**/__pycache__/
+
 # Test/build-generated corpus bundles
 LLMSurvivingProxyAgent/**/artifacts/
 

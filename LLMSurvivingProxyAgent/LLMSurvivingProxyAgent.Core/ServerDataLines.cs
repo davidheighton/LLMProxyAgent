@@ -10,6 +10,9 @@ namespace LLMSurvivingProxyAgent.Core;
 public static class ServerDataLines
 {
     private static readonly Regex DataLine = new(
+        // The hull line under a ship or pilot: "(Breen Scout)", "in MC Negh'Var R1 (Klingon Negh'Var FlagShip)". Corp-a's 03 lost two
+        // holo scans to it (2026-12-26 21:17 and 21:37). "(Y/N)" and "(H)olo" are questions and stay so.
+        @"^\s*(?:in [^?]*)?\([A-Z0-9][^()?/]{2,}\)\s*$|" +
         // A ship row of a sector display, unterminated: "MC Colonial 02 [Owned by]".
         @"\[Owned by\]|" +
         @"^\s*Warps to Sector\(s\)\s*$|" + // half received, before its colon
@@ -18,9 +21,10 @@ public static class ServerDataLines
         @"^\s*(?:Borg|Breen|Cardassi(?:an)?|Dominion|Ferengi|Hirogen|Kazon|Klingon|Romulan|Romulen|Species 8472|Vidiians?)\s*:\s*$|" +
         @"^\s*Corporate command \[TL=[\d:]+\]\s*$|" +
         // A planet scan's owner line before the owner's name arrives (a Farm 4 landing, corp-b 2026-12-21, 12 times).
+        // "Created by:" on a farm landing (corp-b 02, 2026-12-26 18:42).
         // "Claimed by:" on a Farm 1 landing (corp-a 2026-12-23 04:54), and the whole line caught before the next one
         // ("Owned by: Meridian Collective [1]", corp-a's CEO landing on Farm 1, 2026-12-23 19:01).
-        @"^\s*(?:Owned|Claimed) by:(?:\s+[^?]*)?$|" +
+        @"^\s*(?:Owned|Claimed|Created) by:(?:\s+[^?]*)?$|" +
         // The port upgrade menu's heading ("<Construct Starbase>" then "(Upgrade StarPort)"): the port upgrade dialog stopped
         // on it and corp-a's CEO sat at the menu's "Choice ?" for 12+ minutes (2026-12-24 10:28).
         @"^\s*\(Upgrade StarPort\)\s*$|" +
@@ -41,6 +45,8 @@ public static class ServerDataLines
         // and the dock menu's question before its "?".
         @"^\s*Here's a list of some of our specials today:\s*$|" +
         @"^\s*Enter your choice \[[A-Z]\]\s*$|" +
+        // A Genesis torpedo purchase stopped on this heading (corp-a's CEO, 2026-12-26 19:17).
+        @"^[^A-Za-z]*The Emporium Daily Specials:\s*$|" +
         @"^\s*Commerce report for:?\s*$|" +
         // A port's docking heading and a report row caught before its percentages (corp-a's member 03, 2026-12-23 17:07).
         @"^\s*-=-=-\s+Docking Log\s+-=-=-\s*$|" +
@@ -51,6 +57,35 @@ public static class ServerDataLines
         @"|Deployed Fighters Report\b" +
         @"|-{3}\s+\(\d+[KMBT]?\))", // citadel-less planet rows: "---   (0)", "---   (9M)"
         RegexOptions.Compiled);
+
+    private static readonly Regex FighterReport = new(
+        @"^\s*(?:Received from|>|Deployed Fighters Report|Fighters? \w+ in sector)|" +
+        @"^(?!\s*You\b).*\b(?:destroyed [\d,]+ of|paid the toll of [\d,]+ credits? to) your fighters in sector \d+",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Whether the line is news from the corp's fighters elsewhere, never the game's answer to a key. "Vexalax destroyed 1 of your
+    /// fighters in sector 23447" was taken for the answer to J, so the dialog ended on an old Command prompt and corp-a 03 sat at
+    /// "jettison all cargo? (Y/N)" until the game dropped it 24 minutes later (2026-12-26 17:32).
+    /// </summary>
+    public static bool IsFighterReport(string text) => FighterReport.IsMatch(text);
+
+    /// <summary>
+    /// The last lines of the game's own reply, for a message about it. With a rival crossing the corp's fighters, their reports pushed
+    /// "potentially hazardous to place more than" out of a refused Genesis launch, so the full site was not seen as full and corp-b's 02
+    /// tried it again (2026-12-26 18:45).
+    /// </summary>
+    public static IEnumerable<string> LastOfReply(IEnumerable<string> lines, int count) =>
+        lines.Select(line => line.Trim()).Where(line => line.Length > 0 && !IsFighterReport(line)).TakeLast(count);
+
+    /// <summary>
+    /// Whether fighters may not be placed here: sectors 1-10, and any sector the game shows "in The Federation" (StarDock). Corp-a's new
+    /// defender took "home" fighters while at StarDock, and the Intrepid destroyed 10% of its fighters and of its holds, twice
+    /// (2026-12-26 20:04 and 20:20).
+    /// </summary>
+    public static bool FederationSpace(int? sector, IEnumerable<string> lines) =>
+        sector is >= 1 and <= 10 ||
+        sector is { } here && lines.Any(line => Regex.IsMatch(line, $@"^\s*Sector\s*:\s*{here} in The Federation\b"));
 
     /// <summary>Whether a dialog should wait past this "prompt" rather than give up on it.</summary>
     public static bool MistakenForPrompt(string text) => DataLine.IsMatch(text);

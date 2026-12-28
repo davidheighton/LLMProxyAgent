@@ -53,6 +53,26 @@ public sealed class CorpFleetPlannerTests
     ];
 
     [Fact]
+    public void OnlyTheCeoIsGivenAFlagShip()
+    {
+        // Corp-a, 2026-12-26 18:14: the defender was refused the captured Negh'Var FlagShip and flew on in its Enterprise.
+        ShipSpec negh = WithPageTwo()[0] with
+        {
+            Name = "Negh'Var FlagShip", Cost = 0, MaxHolds = 200, MaxFighters = 170_000, MaxShields = 12_000, TransWarp = true, OffensiveOdds = 2.0,
+            ExperienceRequired = 0, Source = ShipSpec.CapturedSource
+        };
+        ShipSpec[] specs = [.. WithPageTwo(), negh];
+        string[] parked = ["Negh'Var FlagShip", "Negh'Var FlagShip", "Negh'Var FlagShip", "Negh'Var FlagShip", "Negh'Var FlagShip"];
+
+        IReadOnlyDictionary<string, FleetAssignment> plan = CorpFleetPlanner.PlanCorpFleet("learner-01", Corp, specs, false, null, 60_000_000, parked);
+
+        Assert.Equal("Negh'Var FlagShip", plan["learner-01"].Ship);
+        Assert.All(plan.Where(item => item.Key != "learner-01"), item => Assert.DoesNotContain("FlagShip", item.Value.Ship ?? string.Empty));
+        Assert.Null(CorpFleetPlanner.BestHangarHull(CorpFleetPlanner.RoleDefender, specs, parked));
+        Assert.Equal("Negh'Var FlagShip", CorpFleetPlanner.BestHangarHull(CorpFleetPlanner.RoleOps, specs, parked)?.Name);
+    }
+
+    [Fact]
     public void ReadsEachHullsSpecSheetFromTheCatalog()
     {
         IReadOnlyList<ShipSpec> specs = CorpFleetPlanner.ParseShipSpecs([.. EnterpriseSheet, .. HoloShipSheet]);
@@ -169,6 +189,34 @@ public sealed class CorpFleetPlannerTests
             "learner-01", done, specs, colonizingNeeded: true, capturePilot: "learner-05", corpFunds: 15_000_000);
         Assert.Equal(CorpFleetPlanner.RoleColonizer, after["learner-02"].Role);
         Assert.Equal(CorpFleetPlanner.RoleCapturer, after["learner-05"].Role);
+    }
+
+    [Theory]
+    [InlineData("learner-02")] // the defender keeps its post
+    [InlineData("learner-03")] // and gets it back once the roles were swapped
+    public void ADefenderInACapturedWarshipKeepsItOnceItIsNoLongerParked(string currentDefender)
+    {
+        // Corp-a, 2026-12-27 00:33: XenonVark (02) had boarded the captured Vor'Cha, so the yard no longer listed it.
+        List<ShipSpec> specs =
+        [
+            .. GameXWarships(),
+            new("Nebula StarShip", 1_770_000, 200, 100_000, 8_000, 5, true, 2.9, 65_536),
+            new("Vor'Cha Attack Cruiser", 0, 175, 150_000, 10_000, 5, true, 3.3, 0) { Source = ShipSpec.CapturedSource }
+        ];
+        FleetMember[] corp =
+        [
+            new("learner-01", "Klingon Negh'Var FlagShip Ported=972 Kills=4", 57_768),
+            new("learner-02", "Klingon Vor'Cha Attack Cruiser Ported=2871 Kills=2", 154_814),
+            new("learner-03", "Murene Soyuz Destroyer Ported=212 Kills=1", 121_088)
+        ];
+
+        IReadOnlyDictionary<string, FleetAssignment> plan = CorpFleetPlanner.PlanCorpFleet(
+            "learner-01", corp, specs, colonizingNeeded: false, capturePilot: "learner-03", corpFunds: 100_000_000,
+            parkedHulls: ["Nebula StarShip", "Galaxy StarShip"], currentDefender: currentDefender, treasury: 100_000_000);
+
+        Assert.Equal((CorpFleetPlanner.RoleDefender, "Vor'Cha Attack Cruiser"), (plan["learner-02"].Role, plan["learner-02"].Ship));
+        Assert.Equal(CorpFleetPlanner.RoleCapturer, plan["learner-03"].Role);
+        Assert.Contains("Soyuz", plan["learner-03"].Ship);
     }
 
     [Fact]
@@ -360,6 +408,8 @@ public sealed class CorpFleetPlannerTests
     {
         Assert.Equal("MC Colonial 04", AutonomousTestWorker.FleetShipName("Colonial HoloShip", "learner-e109e0-04"));
         Assert.Equal("MC Defiant 01", AutonomousTestWorker.FleetShipName("Defiant FlagShip", "learner-e109e0-01"));
+        Assert.Equal("MC NovaB 01", AutonomousTestWorker.FleetShipName("Nova StarShip", "learner-e109e0-01", "MC Nova 01"));
+        Assert.Equal(15, AutonomousTestWorker.FleetShipName("Constellation", "x-01", AutonomousTestWorker.FleetShipName("Constellation", "x-01")).Length);
         // Each member's Nova gets its own name, within the 15 characters a ship list shows.
         Assert.NotEqual(AutonomousTestWorker.FleetShipName("Nova StarShip", "learner-e109e0-03"),
             AutonomousTestWorker.FleetShipName("Nova StarShip", "learner-e109e0-05"));
@@ -412,6 +462,8 @@ public sealed class CorpFleetPlannerTests
     {
         // Game Y, 2026-12-18: 03 was refused the Nebula StarShip after the CEO had ordered it and a treasury draw paid for it.
         Assert.False(CorpFleetPlanner.RequiresCommission("Learned Test Hull"));
+        Assert.True(CorpFleetPlanner.RequiresCommission("Nebula StarShip")); // known from the start, in every new game
+        Assert.False(CorpFleetPlanner.RequiresCommission("Saber BattleShip"));
         CorpFleetPlanner.LearnCommissionHull("Learned Test Hull");
         Assert.True(CorpFleetPlanner.RequiresCommission("learned test hull"));
     }

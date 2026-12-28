@@ -16,7 +16,7 @@ public sealed record CorpStrategyMember(
     string? Facts = null);
 
 /// <summary>A threat the corp knows about.</summary>
-public sealed record CorpStrategyThreat(int Sector, string Description, int Fighters, DateTimeOffset SeenAt);
+public sealed record CorpStrategyThreat(int Sector, string Description, int? Fighters, DateTimeOffset SeenAt);
 
 /// <summary>The knobs the strategist sets; the worker's routines read them.</summary>
 public sealed record CorpStrategySettings(
@@ -50,6 +50,16 @@ public sealed record CorpStrategyDigest(
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public string? RequestingAgentId { get; init; }
+    /// <summary>What the treasury is at present, in words.</summary>
+    public string? TreasuryNow { get; init; }
+    /// <summary>What just happened that the strategist is asked about; null for a regular review.</summary>
+    public string? WokenBy { get; init; }
+    /// <summary>The home planets as the CEO last saw them: citadel level, what is being built, daily output.</summary>
+    public IReadOnlyList<string> HomePlanets { get; init; } = [];
+    /// <summary>What the home citadels lack for their next levels, in words; null when the CEO has not looked yet.</summary>
+    public string? HomeNeeds { get; init; }
+    /// <summary>What the capture pilot does at present, in words.</summary>
+    public string? CapturePilotNow { get; init; }
     public IReadOnlyDictionary<string, string[]> RoleOptions { get; init; } = new Dictionary<string, string[]>();
 }
 

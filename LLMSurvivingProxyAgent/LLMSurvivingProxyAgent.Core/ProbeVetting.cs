@@ -46,16 +46,24 @@ public static class ProbeVetting
         return null;
     }
 
+    /// <summary>
+    /// The sector a probe was destroyed in, or null when it was not. Only a loss in the target sector says the target is guarded: a
+    /// strike TransWarps to our own fighter next door and never flies the probe's route. Ten strikes were dropped on 2026-12-26
+    /// for "the route is guarded", some of them after the probe's first hop out of StarDock.
+    /// </summary>
+    public static int? LostIn(EtherProbeReport report) =>
+        report.Destroyed && report.Sectors.Count > 0 ? report.Sectors[^1].Sector : null;
+
     /// <summary>Whether the fighters in a probed sector are the corp's own (a beacon or a guard of ours).</summary>
     public static bool OwnFighters(ProbedSector sector) =>
         sector.FighterOwner?.Contains("your", StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>
     /// <paramref name="probed"/> is null when no probe could look (none aboard, or it was lost on the way): the caller then
-    /// decides whether to go on its older figure. <paramref name="planFits"/> says whether a two-ship strike can take that
-    /// many fighters.
+    /// decides whether to go on its older figure. <paramref name="planFits"/> says whether the hunt or two-ship strike can take
+    /// that many fighters.
     /// </summary>
-    public static ProbeVerdict Vet(ProbedSector? probed, string who, Func<int, bool> planFits)
+    public static ProbeVerdict Vet(ProbedSector? probed, string who, Func<int, bool> planFits, string tooMany = "too many for two ships")
     {
         if (probed is null)
         {
@@ -76,6 +84,6 @@ public static class ProbeVetting
         }
         return planFits(fighters)
             ? new ProbeVerdict(true, $"{who} has {fighters:N0} fighters in sector {probed.Sector}", fighters)
-            : new ProbeVerdict(false, $"{who} has {fighters:N0} fighters: too many for two ships", fighters);
+            : new ProbeVerdict(false, $"{who} has {fighters:N0} fighters: {tooMany}", fighters);
     }
 }

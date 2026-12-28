@@ -194,7 +194,7 @@ public sealed class SqlitePlaybookStore(string connectionString) : IPlaybookStor
         {
             if (JsonSerializer.Deserialize<AgentLifeRecord>(reader.GetString(0), JsonOptions) is { } life)
             {
-                lives.Add(life);
+                lives.Add(life.WithoutUncountedTurns());
             }
         }
         return lives;

@@ -27,6 +27,7 @@ public sealed partial class AutonomousTestWorker
                 "strike" when post.Body.Split('|') is [_, _, _, _, _, _, var named, _] &&
                               string.Equals(named, defender, StringComparison.OrdinalIgnoreCase) => "a strike call",
                 "distress" => "a corp mate's distress call",
+                "prize" => "an emptied alien ship held for us",
                 _ => null
             })
             .FirstOrDefault(call => call is not null);

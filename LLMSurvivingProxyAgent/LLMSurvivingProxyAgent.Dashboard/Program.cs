@@ -176,7 +176,7 @@ public static class DashboardApplication
             builder.Configuration["AutonomousTesting:Model"] ?? LlmBackends.FastPilotModel;
         var reactiveModel = builder.Configuration["Brains:Reactive:Model"] ?? "qwen3:1.7b";
         var strategicModel = builder.Configuration["Brains:Strategic:Model"] ?? LlmBackends.StrategicModel;
-        var ollamaEndpointValue = builder.Configuration["Reasoning:OllamaEndpoint"] ?? "http://localhost:11434/";
+        var ollamaEndpointValue = builder.Configuration["Reasoning:OllamaEndpoint"] ?? "http://127.0.0.1:11434/";
         if (!Uri.TryCreate(ollamaEndpointValue, UriKind.Absolute, out var ollamaEndpoint) ||
             (ollamaEndpoint.Scheme != Uri.UriSchemeHttp && ollamaEndpoint.Scheme != Uri.UriSchemeHttps))
         {
@@ -318,6 +318,9 @@ public static class DashboardApplication
         // Federation comm-link banter: each member's own model writes its lines in the background.
         builder.Services.AddHttpClient<IFedBanterProvider, OllamaFedBanterProvider>(
             client => client.Timeout = TimeSpan.FromMinutes(3));
+        // The pilot chooses its ship's next work from a menu.
+        builder.Services.AddHttpClient<IPilotChoiceProvider, OllamaPilotChoiceProvider>(
+            client => client.Timeout = TimeSpan.FromMinutes(1));
         if (autonomousTestingEnabled)
         {
         if (!pilotBrain.Endpoint.IsLoopback || !strategicBrain.Endpoint.IsLoopback || !reactiveBrain.Endpoint.IsLoopback)
@@ -355,7 +358,8 @@ public static class DashboardApplication
                 strategicBrain,
                 serviceProvider.GetRequiredService<ILogger<StrategicReviewAutonomousActionObjectiveProvider>>(),
                 timeProvider: null,
-                backgroundReviews: true);
+                backgroundReviews: true,
+                corpMember: !string.IsNullOrWhiteSpace(autonomousTestTeamId));
             return new AutonomousTestWorker(
                 autonomousTestAgentId,
                 modelName,
@@ -413,7 +417,8 @@ public static class DashboardApplication
                 identityModelTemplate: reactiveBrain,
                 fedBanterProvider: serviceProvider.GetService<IFedBanterProvider>(),
                 tacticalJournal: serviceProvider.GetService<ITacticalJournal>(),
-                interactionHistory: serviceProvider.GetRequiredService<ILlmInteractionHistoryStore>());
+                interactionHistory: serviceProvider.GetRequiredService<ILlmInteractionHistoryStore>(),
+                pilotChoiceProvider: serviceProvider.GetService<IPilotChoiceProvider>());
         }
 
         if (autonomousTestingAutoStart)

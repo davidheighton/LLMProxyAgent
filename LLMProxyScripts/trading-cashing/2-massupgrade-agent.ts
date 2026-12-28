@@ -68,6 +68,9 @@ end
 setVar $Move~ExtraSend "f1" & #42 & "ct"
 replaceText $Move~ExtraSend #42 "*"
 setVar $MassUpgrade~Seek 1
+# Seek also took colonists: the CEO's runs carried 410 and 453 groups off a farm planet to the home citadel while a mate
+# ferried them there for its own first citadel (corp-b, 2026-12-26 11:22 and 13:26). Colonists come from Terra.
+setVar $PlanetUpgrade~LeaveColonists 1
 
 setVar $Move~Menu "MassUpgrade"
 gosub :Move~Menu

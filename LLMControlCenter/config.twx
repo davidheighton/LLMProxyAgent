@@ -56,18 +56,18 @@
     <ScriptsDirectory>C:\Projects\TWBot\LLMProxyScripts</ScriptsDirectory>
   </SharedPaths>
   <MtcPrefs>
-    <DebugLoggingEnabled>true</DebugLoggingEnabled>
-    <VerboseDebugLogging>true</VerboseDebugLogging>
+    <DebugLoggingEnabled>false</DebugLoggingEnabled>
+    <VerboseDebugLogging>false</VerboseDebugLogging>
     <ScriptTraceDebugLogging>false</ScriptTraceDebugLogging>
     <AutoRecorderDebugLogging>true</AutoRecorderDebugLogging>
     <TriggerDebugLogging>false</TriggerDebugLogging>
-    <DebugPortHaggleEnabled>true</DebugPortHaggleEnabled>
+    <DebugPortHaggleEnabled>false</DebugPortHaggleEnabled>
     <DebugPlanetHaggleEnabled>false</DebugPlanetHaggleEnabled>
     <EnableRedAlertMode>true</EnableRedAlertMode>
     <ShowHaggleDetails>false</ShowHaggleDetails>
     <ShowBottomBar>true</ShowBottomBar>
     <ShowCommWindow>true</ShowCommWindow>
-    <ClassicCommWindowHeight>140</ClassicCommWindowHeight>
+    <ClassicCommWindowHeight>390</ClassicCommWindowHeight>
     <DeckCommWindowHeight>150</DeckCommWindowHeight>
     <ShowNotesPanel>false</ShowNotesPanel>
     <TerminalFontSize>14</TerminalFontSize>
@@ -81,7 +81,7 @@
     <CommandDeckSkinEnabled>false</CommandDeckSkinEnabled>
     <CommandDeckLayoutVersion>4</CommandDeckLayoutVersion>
     <LastNativeMombotBotName></LastNativeMombotBotName>
-    <MainWindowPosition X="8" Y="105" Width="2048" Height="1208.8" />
+    <MainWindowPosition X="295" Y="29" Width="2267" Height="1441" />
     <GameAgent>
       <Provider>ollama</Provider>
       <LmStudioEndpoint>http://127.0.0.1:1234/v1/chat/completions</LmStudioEndpoint>
@@ -90,23 +90,21 @@
       <OpenAiApiKey></OpenAiApiKey>
       <AnthropicApiKey></AnthropicApiKey>
       <ContextLimitCharacters>32768</ContextLimitCharacters>
-      <ProviderModels>
-        <Model Provider="lmstudio">local-model</Model>
-        <Model Provider="ollama">qwen3:1.7b</Model>
-      </ProviderModels>
+      <ProviderModels />
     </GameAgent>
     <JsonRpc>
       <Enabled>false</Enabled>
       <BindAddress>127.0.0.1</BindAddress>
       <Port>7623</Port>
-      <AuthToken>734d7bc130b79e43b516ca28d98f55e136f2754f460a724781b008dd189537d1</AuthToken>
+      <AuthToken />
       <ApprovalLevel>approve-actions</ApprovalLevel>
     </JsonRpc>
     <RecentFiles>
-      <File>C:\Projects\TWBot\LLMControlCenter\games\Meridian Game D.json</File>
-      <File>C:\Projects\TWBot\LLMControlCenter\games\_2002.json</File>
-      <File>C:\twxproxy\games\Meridian Game E.json</File>
-      <File>C:\twxproxy\games\Meridian Game D.json</File>
+      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-1cd627-03.json</File>
+      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-f8461c-02.json</File>
+      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-1cd627-02.json</File>
+      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-f8461c-03.json</File>
+      <File>C:\Projects\TWBot\LLMControlCenter\games\twgs.exiled.org - Game X - learner-1cd627-01.json</File>
     </RecentFiles>
     <Macros />
     <CommandDeckPanels />

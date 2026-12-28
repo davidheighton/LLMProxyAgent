@@ -107,6 +107,42 @@ function Get-Property($Object, [string] $Name, $Default) {
     return $Default
 }
 
+# The config text with one corp's batch set, and everything else as written; $null when that corp's entry cannot be changed safely.
+# Only the text of the entry itself is edited: an entry without a batch once took the next corp's.
+function Set-CorpBatchText([string] $Text, [string] $Name, [string] $Batch) {
+    $starts = New-Object System.Collections.Stack
+    $inString = $false
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $c = $Text[$i]
+        if ($inString) {
+            if ($c -eq '\') { $i++ } elseif ($c -eq '"') { $inString = $false }
+            continue
+        }
+        if ($c -eq '"') { $inString = $true }
+        elseif ($c -eq '{') { $starts.Push($i) }
+        elseif ($c -eq '}' -and $starts.Count -gt 0) {
+            $start = $starts.Pop()
+            $entry = $Text.Substring($start, $i - $start + 1)
+            try { $parsed = $entry | ConvertFrom-Json } catch { continue }
+            if ((Get-Property $parsed "name" "") -ne $Name) { continue }
+            $value = '"' + $Batch + '"'
+            $batchField = [regex] '("batch"\s*:\s*)(?:"[^"]*"|null)'
+            $nameField = [regex] '(?<line>(?<indent>[ \t]*)"name"\s*:\s*"(?:[^"\\]|\\.)*")'
+            if ($batchField.IsMatch($entry)) { $changed = $batchField.Replace($entry, ('${1}' + $value), 1) }
+            else {
+                $newline = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
+                $changed = $nameField.Replace($entry, ('${line},' + $newline + '${indent}"batch": ' + $value), 1)
+            }
+            $result = $Text.Substring(0, $start) + $changed + $Text.Substring($i + 1)
+            # Checked before it is written: the right corp has the batch.
+            try { $check = @(($result | ConvertFrom-Json).corps | Where-Object { $_.name -eq $Name }) } catch { return $null }
+            if ($check.Count -eq 1 -and (Get-Property $check[0] "batch" "") -eq $Batch) { return $result }
+            return $null
+        }
+    }
+    return $null
+}
+
 function Read-CorpConfig {
     if (-not (Test-Path $Config)) { throw "Corp config not found: $Config (see docs\CORP_LAUNCHER.md)." }
     $file = Get-Content $Config -Raw | ConvertFrom-Json
@@ -133,6 +169,9 @@ function Read-CorpConfig {
         HoldMinutes      = [int](Get-Property $entry[0] "holdMinutes" 3)
         HoldSeconds      = [int](Get-Property $entry[0] "holdSeconds" 90)
         KeepStaged       = [int](Get-Property $entry[0] "keepStagedBuilds" 3)
+        # A run used to end after 10 hours: on 2026-12-25 both corps stopped by themselves within 17 minutes, four ships in open space.
+        # The batch keeps the value, so every later start uses it. At most 20 days: the harness's timer holds no more than 24.
+        WallClockMinutes = [Math]::Min([int](Get-Property $entry[0] "wallClockMinutes" 10080), 28800)
     }
 }
 
@@ -512,11 +551,11 @@ function New-Corp($CorpConfig) {
     $mtc = Join-Path $stage "MTC.exe"
     $harness = Join-Path $stage "harness\$HarnessExeName"
     Confirm-SharedConfig $CorpConfig
-    Start-CorpConsole $mtc $CorpConfig.TeamId
+    Invoke-Change "open the corp console" { Start-CorpConsole $mtc $CorpConfig.TeamId }
 
     Write-Step "Harness"
     $arguments = @("run", "--base-profile", "`"$($CorpConfig.BaseProfile)`"", "--episodes", $CorpConfig.MemberCount,
-        "--parallel", [Math]::Min($CorpConfig.Parallel, $CorpConfig.MemberCount), "--wall-clock-minutes", 600,
+        "--parallel", [Math]::Min($CorpConfig.Parallel, $CorpConfig.MemberCount), "--wall-clock-minutes", $CorpConfig.WallClockMinutes,
         "--cleanup", "false", "--team-id", $CorpConfig.TeamId, "--console", "true", "--mtc", "`"$mtc`"")
     if ($CorpConfig.MemoryId) { $arguments += @("--memory-id", $CorpConfig.MemoryId) }
     $logBase = Join-Path $LauncherLogDir ("harness-{0}-{1:yyyyMMdd-HHmmss}" -f $CorpConfig.Name, (Get-Date))
@@ -540,10 +579,9 @@ function New-Corp($CorpConfig) {
     Write-Ok "Batch $batch."
 
     # Record it: a targeted edit keeps the rest of corps.json as written.
-    $text = Get-Content $Config -Raw
-    $pattern = '("name"\s*:\s*"' + [regex]::Escape($CorpConfig.Name) + '"[\s\S]*?"batch"\s*:\s*)"[^"]*"'
-    if ($text -notmatch $pattern) { throw "Could not find the batch line of '$($CorpConfig.Name)' in $Config; set it to $batch by hand." }
-    [System.IO.File]::WriteAllText($Config, [regex]::Replace($text, $pattern, ('${1}"' + $batch + '"'), 1))
+    $text = Set-CorpBatchText (Get-Content $Config -Raw) $CorpConfig.Name $batch
+    if (-not $text) { throw "Could not record the batch of '$($CorpConfig.Name)' in $Config; set it to $batch by hand." }
+    [System.IO.File]::WriteAllText((Resolve-Path $Config).ProviderPath, $text)
     Write-Ok "Recorded the batch in $Config."
     if ($NoWait) { return }
     $updated = Read-CorpConfig
@@ -599,7 +637,7 @@ function Start-Corp($CorpConfig) {
         if ($reset.ExitCode -ne 0) { throw "corp-reset failed." }
     } | Out-Null
 
-    Start-CorpConsole $mtc $CorpConfig.TeamId
+    Invoke-Change "open the corp console" { Start-CorpConsole $mtc $CorpConfig.TeamId }
 
     Write-Step "Harness"
     $arguments = @("resume", "--batch", $CorpConfig.Batch, "--team-id", $CorpConfig.TeamId, "--agents", $agentList,
@@ -750,6 +788,19 @@ function Send-Resume($CorpConfig) {
     } | Out-Null
 }
 
+# Whether the game server takes connections. On 2026-12-26 it was down for half an hour, and only "Disconnected" on every member showed it.
+function Show-GameServer($CorpConfig) {
+    if (-not $CorpConfig.BaseProfile -or -not (Test-Path $CorpConfig.BaseProfile)) { Write-Note "No baseProfile set; not checked."; return }
+    $gameProfile = Get-Content $CorpConfig.BaseProfile -Raw | ConvertFrom-Json
+    $client = [System.Net.Sockets.TcpClient]::new()
+    try {
+        if ($client.ConnectAsync($gameProfile.Host, [int]$gameProfile.Port).Wait(5000)) { Write-Ok "$($gameProfile.Host):$($gameProfile.Port) answers." }
+        else { Write-Warn "$($gameProfile.Host):$($gameProfile.Port) does not answer: the game server is down or cannot be reached." }
+    }
+    catch { Write-Warn "$($gameProfile.Host):$($gameProfile.Port) refuses connections: the game server is down or cannot be reached." }
+    finally { $client.Dispose() }
+}
+
 function Show-Status($CorpConfig) {
     Write-Host "Corp $($CorpConfig.Name): $($CorpConfig.Description)" -ForegroundColor White
     Write-Note "Batch $($CorpConfig.Batch), team $($CorpConfig.TeamId)"
@@ -762,6 +813,9 @@ function Show-Status($CorpConfig) {
         $agents = if ($h.CommandLine -match '--agents\s+(\S+)') { $Matches[1] } else { "all due members" }
         Write-Ok "pid $($h.ProcessId): $agents  ($($h.Path))"
     }
+
+    Write-Step "Game server"
+    Show-GameServer $CorpConfig
 
     Write-Step "Members"
     $result = Invoke-Harness @("corp-status", "--batch", $CorpConfig.Batch, "--team-id", $CorpConfig.TeamId) -Quiet

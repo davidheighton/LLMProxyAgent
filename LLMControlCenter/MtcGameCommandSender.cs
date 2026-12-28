@@ -34,7 +34,8 @@ internal sealed partial class MtcGameCommandSender(
     Action<bool>? setNativeHaggleEnabled = null,
     Func<GameScriptInputPrompt, string, Task<MtcRpcActionResult>>? submitScriptInput = null,
     Func<Task<bool>>? isMassUpgradeRunning = null,
-    Func<string, Task<bool>>? isScriptRunning = null) :
+    Func<string, Task<bool>>? isScriptRunning = null,
+    Func<Task<IReadOnlyList<string>>>? getRunningScripts = null) :
     IGameCommandSender,
     IAutonomousGameLoginInputSender,
     IAutonomousGameScriptRunner,
@@ -140,6 +141,11 @@ internal sealed partial class MtcGameCommandSender(
         bool isOfferPrompt = currentPrompt?.Text.StartsWith(
             "Your offer",
             StringComparison.OrdinalIgnoreCase) == true;
+        if (currentPrompt is not null && currentPrompt.Timestamp > promptObservedAt && !isQuantityPrompt && !isOfferPrompt)
+        {
+            throw new PortTradeAnsweredException("The port-trade prompt was already answered; the game is at a later prompt.");
+        }
+
         PortTradeQuoteSelection? recoveredQuoteSelection = null;
         if (isOfferPrompt && currentPrompt is not null)
         {
@@ -325,14 +331,7 @@ internal sealed partial class MtcGameCommandSender(
                 throw new ArgumentOutOfRangeException(nameof(request));
             }
 
-            // An empty answer leaves the sector's fighters as they are; a number would replace the deployed count.
-            await AnswerLatestPromptAsync(
-                    "FighterDeployQuantity",
-                    string.Empty,
-                    "leave fighter deployment unchanged",
-                    cancellationToken,
-                    appendEnter: true)
-                .ConfigureAwait(false);
+            await LeaveFightersAsTheyAreAsync(cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -368,6 +367,16 @@ internal sealed partial class MtcGameCommandSender(
                 if (!resume.Success)
                 {
                     throw new InvalidOperationException($"MTC rejected the pause continue: {resume.Message}");
+                }
+                return;
+            }
+            if (stalled is not null && KeyTiming.TowQuestionExit(stalled.Text) is { } towExit)
+            {
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Leaving stalled tow question '{stalled.Text.Trim()}' with {towExit}.\n");
+                MtcRpcActionResult leaveTow = await submitCommand(towExit, towExit == "Q").WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!leaveTow.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the tow-question exit: {leaveTow.Message}");
                 }
                 return;
             }
@@ -626,16 +635,16 @@ internal sealed partial class MtcGameCommandSender(
                 }
                 return;
             }
-            if (stalled is null || !QuitOptionOffered.IsMatch(stalled.Text) || IsCommandPromptText(stalled))
+            if (stalled is null || IsCommandPromptText(stalled) || StalledPrompts.WayOut(stalled.Text) is not { } wayOut)
             {
                 // Nothing to back out of (often the Command prompt itself); the caller reprocesses the prompt.
                 TWXProxy.Core.GlobalModules.DebugLog(
-                    $"[Watchdog] No quit key on stalled prompt '{(stalled?.Text ?? string.Empty).Trim()}'; nothing sent.\n");
+                    $"[Watchdog] No way out known for stalled prompt '{(stalled?.Text ?? string.Empty).Trim()}'; nothing sent.\n");
                 return;
             }
 
-            TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Backing out of stalled menu '{stalled.Text.Trim()}' with Q.\n");
-            MtcRpcActionResult quit = await submitCommand("Q", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+            TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Backing out of stalled menu '{stalled.Text.Trim()}' with {wayOut.Key}.\n");
+            MtcRpcActionResult quit = await submitCommand(wayOut.Key, wayOut.Enter).WaitAsync(cancellationToken).ConfigureAwait(false);
             if (!quit.Success)
             {
                 throw new InvalidOperationException($"MTC rejected the menu back-out: {quit.Message}");
@@ -750,6 +759,10 @@ internal sealed partial class MtcGameCommandSender(
             not GameCommand.FindStarDockSector and
             not GameCommand.StopAtCurrentSector and
             not GameCommand.DeclineAutopilotEngagement;
+        if (request.Command is GameCommand.DisplayCurrentSector or GameCommand.FindStarDockSector)
+        {
+            _displaySentAt = DateTimeOffset.UtcNow;
+        }
         MtcRpcActionResult result = await submitCommand(command, appendEnter)
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -786,6 +799,23 @@ internal sealed partial class MtcGameCommandSender(
 
         await RefreshShipInformationAsync(cancellationToken).ConfigureAwait(false);
         return true;
+    }
+
+    private DateTimeOffset? _displaySentAt;
+
+    /// <summary>Lets the answer to a display just asked for arrive before the next command starts (nobody waits for it when it is sent).</summary>
+    private async Task WaitForDisplayAnswerAsync(CancellationToken cancellationToken)
+    {
+        if (_displaySentAt is not { } sentAt)
+        {
+            return;
+        }
+        while (DateTimeOffset.UtcNow - sentAt < TimeSpan.FromSeconds(1.5) &&
+               !KeyTiming.CommandAnswered(GetRecentPromptObservations().Select(prompt => (prompt.Timestamp, prompt.Text)), sentAt))
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken).ConfigureAwait(false);
+        }
+        _displaySentAt = null;
     }
 
     private async Task RefreshShipInformationAsync(CancellationToken cancellationToken)
@@ -1094,12 +1124,13 @@ internal sealed partial class MtcGameCommandSender(
         CancellationToken cancellationToken,
         Action<MovementPhase>? observe = null)
     {
-        if (!isAtCommandPrompt())
+        if (!await KeyTiming.WithinAsync(isAtCommandPrompt, KeyTiming.PromptGrace, cancellationToken).ConfigureAwait(false))
         {
             throw new InvalidOperationException(
                 "A sector move requires the TradeWars Command prompt.");
         }
 
+        await WaitForDisplayAnswerAsync(cancellationToken).ConfigureAwait(false);
         DateTimeOffset moveCommandSubmittedAt = DateTimeOffset.UtcNow;
         observe?.Invoke(MovementPhase.MoveKeyAttempted);
         MtcRpcActionResult moveResult = await submitCommand("M", false)
@@ -1147,6 +1178,11 @@ internal sealed partial class MtcGameCommandSender(
         while (DateTimeOffset.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (getRecentServerLines?.Invoke().Any(line =>
+                    line.Timestamp >= submittedAt && LLMSurvivingProxyAgent.Core.InterdictorText.HoldsShip(line.Text)) == true)
+            {
+                throw new InvalidOperationException(LLMSurvivingProxyAgent.Core.InterdictorText.HeldMessage);
+            }
             MtcServerPrompt? prompt = GetRecentPromptObservations()
                 .Where(candidate =>
                     candidate.Timestamp >= submittedAt &&
@@ -1464,13 +1500,6 @@ internal sealed partial class MtcGameCommandSender(
         return match.Success && Enum.IsDefined(product) && maximumQuantity >= 0;
     }
 
-    /// <summary>
-    /// Answers the "Option? (A,D,I,R,P,S,?)" prompt shown on entering a sector guarded by another player's fighters:
-    /// pays a toll when one is offered (cheap, no combat), otherwise retreats to the previous sector. Never attacks.
-    /// A Y/N confirmation after the choice is accepted; the method returns at the next Command prompt.
-    /// </summary>
-    private sealed record SectorAssaultOrder(int Sector, int MaxWave, double MinRatio, DateTimeOffset Until);
-
     private SectorAssaultOrder? _sectorAssault;
 
     /// <summary>Orders the next rival-fighter encounter fought rather than paid or fled (see IAutonomousCombatOperations).</summary>
@@ -1478,17 +1507,6 @@ internal sealed partial class MtcGameCommandSender(
     {
         ValidateAgentId(agentId);
         _sectorAssault = new SectorAssaultOrder(sector, Math.Max(1, maxWave), Math.Max(1.0, minRatio), DateTimeOffset.UtcNow + validFor);
-    }
-
-    /// <summary>The next wave of an assault, or null when our fighters no longer stand at the order's ratio over theirs.</summary>
-    private static int? AssaultWave(SectorAssaultOrder order, long ours, long theirs)
-    {
-        if (theirs <= 0 || ours < theirs * order.MinRatio || ours - 1000 < 1)
-        {
-            return null;
-        }
-        long wave = Math.Min(Math.Min(order.MaxWave, ours - 1000), theirs + theirs / 2 + 100);
-        return (int)Math.Max(1, Math.Min(wave, int.MaxValue));
     }
 
     private (long Ours, long Theirs)? LatestFighterOdds(DateTimeOffset since)
@@ -1504,17 +1522,30 @@ internal sealed partial class MtcGameCommandSender(
         return null;
     }
 
+    /// <summary>
+    /// Answers the "Option? (A,D,I,R,P,S,?)" prompt shown on entering a sector guarded by another player's fighters:
+    /// pays a toll when one is offered (cheap, no combat), otherwise retreats to the previous sector. Attacks only alien
+    /// guards at overwhelming odds, or the guards of the one sector an assault order names.
+    /// A Y/N confirmation after the choice is accepted; the method returns at the next Command prompt.
+    /// </summary>
     private async Task ResolveFighterEncounterAsync(CancellationToken cancellationToken)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        MtcServerPrompt? latestPrompt = GetRecentPromptObservations()
+        MtcServerPrompt[] prompts = GetRecentPromptObservations()
             .Where(prompt => prompt.Timestamp <= now)
-            .OrderByDescending(prompt => prompt.Timestamp)
-            .FirstOrDefault();
-        if (latestPrompt is null ||
-            now - latestPrompt.Timestamp > MaximumPromptAge ||
-            !TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(latestPrompt.Text, out string surface) ||
-            !string.Equals(surface, "FighterEncounter", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(prompt => prompt.Timestamp)
+            .ToArray();
+        MtcServerPrompt? latestPrompt = prompts.LastOrDefault();
+        if (KeyTiming.PromptAfterEncounter(prompts
+                .Select(prompt => (prompt.Text, TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(prompt.Text, out string kind) ? kind : null))
+                .ToArray()) is { } reached)
+        {
+            throw new FighterEncounterAnsweredException($"The fighter encounter was already answered; the game is at '{reached}'.");
+        }
+        bool atEncounter = latestPrompt is not null &&
+            TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(latestPrompt.Text, out string surface) &&
+            string.Equals(surface, "FighterEncounter", StringComparison.OrdinalIgnoreCase);
+        if (latestPrompt is null || !atEncounter || now - latestPrompt.Timestamp > MaximumPromptAge)
         {
             throw new InvalidOperationException(
                 "The fighter encounter was not answered because the latest live prompt is not a fresh fighter encounter.");
@@ -1562,12 +1593,18 @@ internal sealed partial class MtcGameCommandSender(
                       ours >= guards * 3L + 2000 &&
                       (latestPrompt.Text.Contains("A,", StringComparison.OrdinalIgnoreCase) ||
                        !latestPrompt.Text.Contains('(', StringComparison.Ordinal));
-        // An armed assault on a rival's guard fighters: fight while our fighters stay ahead by the order's ratio.
-        SectorAssaultOrder? assault = _sectorAssault is { } armed && DateTimeOffset.UtcNow < armed.Until ? armed : null;
+        // An armed assault on a rival's guard fighters: fight while our fighters stay ahead by the order's ratio, and only in the
+        // sector the order names. It is used up here, whatever comes of it: another assault needs another order.
+        SectorAssaultOrder? assault = FighterAssault.OrderFor(_sectorAssault,
+            (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= tollWindowStart).Select(line => line.Text), DateTimeOffset.UtcNow);
+        if (assault is not null)
+        {
+            _sectorAssault = null;
+        }
         int assaultRoundsLeft = 0;
         int assaultWave = 0;
         if (!attack && assault is not null && LatestFighterOdds(tollWindowStart) is { } firstOdds &&
-            AssaultWave(assault, firstOdds.Ours, firstOdds.Theirs) is { } firstWave)
+            FighterAssault.Wave(assault, firstOdds.Ours, firstOdds.Theirs) is { } firstWave)
         {
             attack = true;
             assaultWave = firstWave;
@@ -1591,6 +1628,8 @@ internal sealed partial class MtcGameCommandSender(
         DateTimeOffset deadline = DateTimeOffset.UtcNow + MovementPromptCompletionTimeout;
         DateTimeOffset lastPromptAt = submittedAt.AddTicks(-1);
         int confirmations = 0;
+        DateTimeOffset? confirmedAt = null;
+        DateTimeOffset? stoppedAt = null;
         while (DateTimeOffset.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1630,7 +1669,7 @@ internal sealed partial class MtcGameCommandSender(
                 string.Equals(assaultSurface, "FighterEncounter", StringComparison.OrdinalIgnoreCase))
             {
                 assaultRoundsLeft--;
-                if (LatestFighterOdds(submittedAt) is { } nowOdds && AssaultWave(assault, nowOdds.Ours, nowOdds.Theirs) is { } nextWave)
+                if (LatestFighterOdds(submittedAt) is { } nowOdds && FighterAssault.Wave(assault, nowOdds.Ours, nowOdds.Theirs) is { } nextWave)
                 {
                     attackWave = nextWave;
                     MtcRpcActionResult again = await submitCommand("A", false).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -1657,12 +1696,24 @@ internal sealed partial class MtcGameCommandSender(
                 }
                 continue;
             }
+            // An autopilot leg goes on after the toll and asks whether to stop here: yes, as plain movement does.
+            if (KeyTiming.AsksToStopHere(prompt.Text) && KeyTiming.MayAnswer(prompt.Timestamp, stoppedAt))
+            {
+                stoppedAt = DateTimeOffset.UtcNow;
+                MtcRpcActionResult stop = await submitCommand("Y", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!stop.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the stop-in-sector answer: {stop.Message}");
+                }
+                continue;
+            }
             // The toll is confirmed with "Do you want to pay it?" (no "(Y/N)" suffix on this server).
             if ((prompt.Text.Contains("(Y/N)", StringComparison.OrdinalIgnoreCase) ||
                  prompt.Text.Contains("Do you want to pay it", StringComparison.OrdinalIgnoreCase)) &&
-                confirmations < 2)
+                confirmations < 2 && KeyTiming.MayAnswer(prompt.Timestamp, confirmedAt))
             {
                 confirmations++;
+                confirmedAt = DateTimeOffset.UtcNow;
                 MtcRpcActionResult confirm = await submitCommand("Y", false)
                     .WaitAsync(cancellationToken)
                     .ConfigureAwait(false);
@@ -2973,6 +3024,8 @@ internal sealed partial class MtcGameCommandSender(
         {
             throw new UnauthorizedAccessException("Mass Colonise is disabled until MTC action approval is enabled.");
         }
+        await SilenceForScriptAsync(currentAgentId, "Mass Colonise", cancellationToken).ConfigureAwait(false);
+        EnsureAtCommandPromptFor("Mass Colonise");
         MtcRpcActionResult result = await runWorldTradeScript("planet-citadel/2-masscolonise--twx30-scripts-pack2.ts")
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -2990,6 +3043,8 @@ internal sealed partial class MtcGameCommandSender(
         {
             throw new UnauthorizedAccessException("Mass Upgrade is disabled until MTC action approval is enabled.");
         }
+        await SilenceForScriptAsync(currentAgentId, "Mass Upgrade", cancellationToken).ConfigureAwait(false);
+        EnsureAtCommandPromptFor("Mass Upgrade");
         // The script halts unless the cursor line is the Command prompt, and it was refused as "did not remain active" at
         // 09:50 and 12:32 on 2026-12-18 (once in five hours it ran): a bare Enter redraws that line first.
         await submitCommand(string.Empty, false).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -3026,6 +3081,8 @@ internal sealed partial class MtcGameCommandSender(
         {
             return false;
         }
+        EnsureAtCommandPromptFor("Gather Fuel Ore");
+        await SilenceForScriptAsync(currentAgentId, "the port fuel gather", cancellationToken).ConfigureAwait(false);
         EnsureAtCommandPromptFor("Gather Fuel Ore");
         string directory = System.IO.Path.Combine(TWXProxy.Core.SharedPathSettingsStore.Load().ScriptsDirectory, "trading-cashing");
         System.IO.Directory.CreateDirectory(directory);
@@ -3083,6 +3140,8 @@ internal sealed partial class MtcGameCommandSender(
         finally
         {
             RestoreNativeHaggleAfterScript();
+            // This call outlasts the lines the worker can still read, so it ends its own silence.
+            await EndScriptSilenceAsync(currentAgentId, "the port fuel gather").ConfigureAwait(false);
         }
     }
 

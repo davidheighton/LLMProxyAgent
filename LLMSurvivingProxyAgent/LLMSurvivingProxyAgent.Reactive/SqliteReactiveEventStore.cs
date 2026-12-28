@@ -64,6 +64,16 @@ public sealed class SqliteReactiveEventStore(string connectionString) : IReactiv
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// The newest records, for one agent or all. The agent filter is written only when there is one: as "$agentId IS NULL OR
+    /// agent_id = $agentId" SQLite cannot use the agent index, and every decision of every ship read and sorted the whole table
+    /// (473,000 rows, 4.2 s of each 8 s hop, 2026-12-26).
+    /// </summary>
+    public static string RecentQuery(bool oneAgent) =>
+        "SELECT event_json, decision_json, processed_at FROM reactive_event_records " +
+        (oneAgent ? "WHERE agent_id = $agentId " : string.Empty) +
+        "ORDER BY received_at DESC, event_id LIMIT $limit;";
+
     public async Task<IReadOnlyList<ReactiveEventRecord>> GetRecentAsync(
         string? agentId = null,
         int limit = 100,
@@ -76,13 +86,7 @@ public sealed class SqliteReactiveEventStore(string connectionString) : IReactiv
         await using var connection = new SqliteConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
         var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT event_json, decision_json, processed_at
-            FROM reactive_event_records
-            WHERE $agentId IS NULL OR agent_id = $agentId
-            ORDER BY received_at DESC, event_id
-            LIMIT $limit;
-            """;
+        command.CommandText = RecentQuery(agentId is not null);
         command.Parameters.AddWithValue("$agentId", (object?)agentId ?? DBNull.Value);
         command.Parameters.AddWithValue("$limit", limit);
 

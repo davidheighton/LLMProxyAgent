@@ -186,6 +186,9 @@ namespace TWXProxy.Core
         private static readonly TimeSpan ServerStaleWatchdogInterval = TimeSpan.FromSeconds(1);
         private static readonly TimeSpan DeferredLocalOutputQuietDelay = TimeSpan.FromMilliseconds(100);
         public bool AutoReconnect { get => _autoReconnect; set => _autoReconnect = value; }
+        /// <summary>How long input may stay without any answer from the server before the link counts as dead.</summary>
+        public TimeSpan ServerSilenceLimit { get; set; } = LocalInputResponseTimeout;
+
         public int ReconnectDelayMs
         {
             get => _reconnectDelayMs;
@@ -1334,7 +1337,7 @@ namespace TWXProxy.Core
 
                     DateTime probeUtc = new(probeTicks, DateTimeKind.Utc);
                     TimeSpan elapsed = DateTime.UtcNow - probeUtc;
-                    if (elapsed < LocalInputResponseTimeout)
+                    if (elapsed < ServerSilenceLimit)
                         continue;
 
                     await DisconnectStaleServerAsync(probeUtc, lastReceiveTicks, elapsed, token);
@@ -1840,6 +1843,11 @@ namespace TWXProxy.Core
                                 NetworkStream? stream = _serverStream;
                                 if (stream != null && _serverClient?.Connected == true)
                                 {
+                                    // Scripts and agents type here, not at the terminal. Unwatched, a dead link lasted until Windows gave
+                                    // up on the socket: over six minutes for corp-d's 02 (2026-12-27 09:03). Only the first unanswered
+                                    // input counts, so that retries do not put the deadline off.
+                                    if (Interlocked.Read(ref _pendingLocalInputProbeUtcTicks) == 0)
+                                        MarkLocalInputProbe(data);
                                     await stream.WriteAsync(data, 0, data.Length, token);
                                     await stream.FlushAsync(token);
                                 }

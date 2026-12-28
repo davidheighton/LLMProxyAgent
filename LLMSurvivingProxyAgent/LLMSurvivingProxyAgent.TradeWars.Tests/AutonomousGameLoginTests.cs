@@ -22,6 +22,19 @@ public sealed class AutonomousGameLoginTests
     }
 
     [Fact]
+    public async Task ALoginPromptWithoutANameIsIgnored()
+    {
+        var session = new AutonomousExistingAccountLoginSession(new AutonomousGameLoginCredentials("Meridian8", "D", "Secret42"));
+        int sent = 0;
+
+        AutonomousExistingAccountLoginResult result = await session.HandlePromptAsync(
+            string.Empty, (_, _) => { sent++; return Task.CompletedTask; });
+
+        Assert.Equal(AutonomousExistingAccountLoginResult.Ignored, result);
+        Assert.Equal(0, sent);
+    }
+
+    [Fact]
     public async Task ExistingAccountLoginSubmitsOnlyExpectedLoginStages()
     {
         var session = new AutonomousExistingAccountLoginSession(

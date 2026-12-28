@@ -61,6 +61,9 @@ public sealed record SectorAlienScan(int? Sector, bool FederationSpace, DateTime
     /// <summary>The planets listed in the display ("Planets : (M) Name"), whoever owns them.</summary>
     public IReadOnlyList<string> PlanetNames { get; init; } = [];
 
+    /// <summary>Those of <see cref="PlanetNames"/> shown as shielded.</summary>
+    public IReadOnlyList<string> ShieldedPlanetNames { get; init; } = [];
+
     /// <summary>When an alien last announced "powering up weapons systems" in the recent text, if it did.</summary>
     public DateTimeOffset? WeaponsWarningAt { get; init; }
 }
@@ -197,14 +200,24 @@ public interface IAutonomousCombatOperations
 public static class CombatWaveSizing
 {
     /// <summary>
+    /// An alien down to its last few thousand fighters is finished with less than half as many of ours. At that size the odds no longer hold:
+    /// 1,966 sent at Vannak's 1,881 lost 9 and left debris (2026-12-27 01:05), as did 3,822 at Liok's 3,909 (2026-12-26 23:55), while 1,626 at
+    /// 3,611, 1,350 at 2,998 and 31 at 52 each took the ship. Its fire is weak by then, so another round costs little. A TWX script
+    /// (combat-defense/capture.ts) goes further and never sends more than a third.
+    /// </summary>
+    public const int FinishingFleet = 5_000;
+    public const double FinishingShare = 0.45;
+
+    /// <summary>
     /// A capture wave sized for <paramref name="expected"/> enemy fighters, scaled to the <paramref name="shown"/> count
     /// in "Attack X's ship (ours-theirs)" when that is fewer: the enemy loses fighters firing back between waves (observed
     /// 2026-12-02 10:10: a Ferengi Marauder went from 17,156 to 11,400 before the second wave, the 15,000 sent for 17,156
-    /// destroyed it instead of capturing it).
+    /// destroyed it instead of capturing it). A fleet found down to its last fighters gets the finishing share only: Vannak's shot was sized
+    /// for 13,467, and in proportion still outnumbered the 1,881 left.
     /// </summary>
     public static int ScaleToShownFighters(int sent, int? expected, int? shown) =>
         expected is > 0 and { } wanted && shown is >= 0 and { } seen && seen < wanted
-            ? Math.Max(1, (int)Math.Ceiling(sent * (double)seen / wanted))
+            ? Math.Max(1, (int)Math.Ceiling(Math.Min(sent * (double)seen / wanted, seen <= FinishingFleet ? seen * FinishingShare : double.MaxValue)))
             : sent;
 }
 

@@ -145,6 +145,11 @@ otherwise. Ollama handles thinking and the schema together in one call.
 The Pilot's long system prompt is the same every turn, so llama-server's prompt cache reuses it and only processes
 the new game state. Keep `--parallel` at least the number of agents, so each agent keeps its own cached slot.
 
+## Monitoring
+
+[monitoring/](monitoring/README.md) is a Prometheus and Grafana dashboard for every request the agents make, by agent,
+role and model. It covers Ollama brains as well as these servers, which now start with `--metrics`.
+
 ## Verifying on your GPU
 
 With both servers running, the opt-in live tests exercise the real Pilot, the strategist's two-pass deliberation,

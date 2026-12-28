@@ -51,6 +51,12 @@ public static class CorpFleetManagement
         {
             return new FleetCallDecision(ship, FleetCall.Inventory, $"{ship.Type} is not in the ship database yet: inventory it first");
         }
+        if (CorpFleetPlanner.IsInterdictorHull(ship.Type, specs))
+        {
+            // Holds and combat say nothing about it: corp-a sold its only one while its treasury could pay for the hunt
+            // (2026-12-26 15:02).
+            return new FleetCallDecision(ship, FleetCall.Keep, $"{ship.Type} carries an Interdictor: the corp's capture ship");
+        }
         if (CorpHuntValue.PowerEdge(spec, flownHulls, specs) is { } edge)
         {
             return new FleetCallDecision(ship, FleetCall.Keep, $"high value or useful: {edge}");

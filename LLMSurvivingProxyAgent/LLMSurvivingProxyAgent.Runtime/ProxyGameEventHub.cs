@@ -89,6 +89,14 @@ public sealed class ProxyGameEventHub
         return _agentEvents.TryGetValue(agentId, out var queue) ? queue.DroppedEventCount : 0;
     }
 
+    // Connects and disconnects lost to a full queue: the reader missed a session change. Old prompts and
+    // heartbeats pile up behind every long routine, and losing those hides nothing.
+    public long GetDroppedSessionChangeCount(string agentId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
+        return _agentEvents.TryGetValue(agentId, out var queue) ? queue.DroppedSessionChangeCount : 0;
+    }
+
     private async IAsyncEnumerable<ProxySessionEvent> ReadAllCoreAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -104,6 +112,7 @@ public sealed class ProxyGameEventHub
         private readonly Channel<ProxySessionEvent> _events;
         private int _queuedEventCount;
         private long _droppedEventCount;
+        private long _droppedSessionChangeCount;
 
         public AgentEventQueue()
         {
@@ -114,15 +123,20 @@ public sealed class ProxyGameEventHub
                     SingleReader = true,
                     SingleWriter = false
                 },
-                _ =>
+                dropped =>
                 {
                     Interlocked.Decrement(ref _queuedEventCount);
                     Interlocked.Increment(ref _droppedEventCount);
+                    if (dropped.Event.Kind is "Connected" or "Disconnected")
+                    {
+                        Interlocked.Increment(ref _droppedSessionChangeCount);
+                    }
                 });
         }
 
         public int QueueDepth => Volatile.Read(ref _queuedEventCount);
         public long DroppedEventCount => Interlocked.Read(ref _droppedEventCount);
+        public long DroppedSessionChangeCount => Interlocked.Read(ref _droppedSessionChangeCount);
 
         public bool TryPublish(ProxySessionEvent sessionEvent)
         {

@@ -55,6 +55,12 @@ public sealed class SqliteStrategicReviewStore(string connectionString) : IStrat
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>The newest reviews; the agent filter is written only when there is one, so the agent index is used.</summary>
+    public static string RecentQuery(bool oneAgent) =>
+        "SELECT review_id, agent_id, reviewed_at, model_json, context_json, assessment_json, decision_outcome FROM strategic_reviews " +
+        (oneAgent ? "WHERE agent_id = $agentId " : string.Empty) +
+        "ORDER BY reviewed_at DESC, review_id LIMIT $limit;";
+
     public async Task<IReadOnlyList<StrategicReviewRecord>> GetRecentAsync(
         string? agentId = null,
         int limit = 100,
@@ -67,14 +73,7 @@ public sealed class SqliteStrategicReviewStore(string connectionString) : IStrat
         await using var connection = new SqliteConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
         var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT review_id, agent_id, reviewed_at, model_json, context_json,
-                   assessment_json, decision_outcome
-            FROM strategic_reviews
-            WHERE $agentId IS NULL OR agent_id = $agentId
-            ORDER BY reviewed_at DESC, review_id
-            LIMIT $limit;
-            """;
+        command.CommandText = RecentQuery(agentId is not null);
         command.Parameters.AddWithValue("$agentId", (object?)agentId ?? DBNull.Value);
         command.Parameters.AddWithValue("$limit", limit);
 

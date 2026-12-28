@@ -1,4 +1,5 @@
 using LLMSurvivingProxyAgent.Core;
+using LLMSurvivingProxyAgent.Runtime;
 
 namespace LLMSurvivingProxyAgent.TradeWars.Tests;
 
@@ -52,5 +53,26 @@ public sealed class ProbeVettingTests
         Assert.False(ProbeVetting.Vet(Sector(5_000, "belong to Rylos", occupants: Keldon), "Gul Dukat", _ => true).Go);
         Assert.False(ProbeVetting.Vet(Sector(mines: 200, occupants: Keldon), "Gul Dukat", _ => true).Go);
         Assert.True(ProbeVetting.Vet(Sector(5_000, "belong to your Corp", occupants: Keldon), "Gul Dukat", _ => true).Go);
+    }
+
+    [Fact]
+    public void OnlyALossInTheTargetSectorSaysTheTargetIsGuarded()
+    {
+        // Corp-a, 2026-12-26 12:40: lost in 19446, beside StarDock, on its way to 13087.
+        EtherProbeReport onTheWay = EtherProbeParser.Parse(13087,
+            ["Probe entering sector : 6423", "Probe entering sector : 19446", "Probe Destroyed!", "Probe Self Destructs"]);
+        Assert.Equal(19446, ProbeVetting.LostIn(onTheWay));
+        Assert.DoesNotContain(onTheWay.Sectors, sector => sector.Sector == onTheWay.Target);
+        Assert.Null(ProbeVetting.LostIn(EtherProbeParser.Parse(500, ["Probe entering sector : 500", "Probe Self Destructs"])));
+    }
+
+    [Fact]
+    public void ScoutingStaysOutOfASectorThatDestroyedAProbeForADay()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var lost = new Dictionary<int, DateTimeOffset> { [6493] = now.AddHours(-2), [12314] = now.AddHours(-25) };
+        Assert.True(AutonomousTestWorker.ProbeRecentlyLost(lost, 6493, now));
+        Assert.False(AutonomousTestWorker.ProbeRecentlyLost(lost, 12314, now));
+        Assert.False(AutonomousTestWorker.ProbeRecentlyLost(lost, 500, now));
     }
 }

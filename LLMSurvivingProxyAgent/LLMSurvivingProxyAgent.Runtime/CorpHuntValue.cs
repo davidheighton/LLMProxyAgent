@@ -33,6 +33,9 @@ public static class CorpHuntValue
     /// </summary>
     public const double SaleFractionOfCost = 0.5;
 
+    /// <summary>The most a solo hunt may spend on learning a new hull, about 15,000 alien fighters. A strike has its own rules.</summary>
+    public const long UnknownHullLimit = 6_000_000;
+
     public static HuntAssessment Assess(
         string? hull,
         int alienFighters,
@@ -50,7 +53,11 @@ public static class CorpHuntValue
         ShipSpec? spec = CorpFleetPlanner.SpecFor(hull, specs);
         if (spec is null)
         {
-            // Never seen: capture it to learn its stats, then inventory it.
+            // Never seen: capture it to learn its stats, then inventory it, but not at any price.
+            if (captureCost > UnknownHullLimit)
+            {
+                return new HuntAssessment(HuntClass.Skip, $"unknown hull, but {captureCost:N0} of fighters is too much to learn it", captureCost, 0);
+            }
             return new HuntAssessment(HuntClass.Worthwhile, "unknown hull: capture to learn and inventory it", captureCost, 0);
         }
         if (CorpFleetPlanner.OwnedCaptured(spec, parkedHulls))

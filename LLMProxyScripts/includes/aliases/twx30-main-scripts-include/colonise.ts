@@ -249,11 +249,7 @@
     
     setVar $send $send & "t*"
     
-    if (SECTORS > 5000) or ($sector < 600)
-      send $send & $sector & "*yy "
-    else
-      send $send & $sector & "yy "
-    end
+    send $send
     
     if ($FuelSource = "P")
       waitOn "<Port>"
@@ -276,6 +272,39 @@
     
     :notDry
     killTrigger terraDry
+    
+    # MTC 2026-12-26: the jump home is confirmed only on a locating beam. "yy" typed ahead said yes to "make this jump blind?"
+    # eleven seconds after a corp mate had picked up the home sector's fighters, and the ship was destroyed.
+    if (SECTORS > 5000) or ($sector < 600)
+      send $sector "*"
+    else
+      send $sector
+    end
+    if ($distance2 > 1)
+      send "y"
+      setTextLineTrigger jumpLocked :jumpLocked "Locating beam pinpointed, TransWarp Locked."
+      setTextLineTrigger jumpBlind :jumpBlind "No locating beam found"
+      setTextLineTrigger jumpNoFuel :jumpNoFuel "You do not have enough Fuel Ore"
+      pause
+      
+      :jumpBlind
+      killTrigger jumpLocked
+      killTrigger jumpNoFuel
+      send "n"
+      setVar $Result 11
+      return
+      
+      :jumpNoFuel
+      killTrigger jumpLocked
+      killTrigger jumpBlind
+      setVar $Result 11
+      return
+      
+      :jumpLocked
+      killTrigger jumpBlind
+      killTrigger jumpNoFuel
+      send "y "
+    end
     
   else
     # EWarp colonising
