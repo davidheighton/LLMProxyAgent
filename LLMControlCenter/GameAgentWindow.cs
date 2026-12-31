@@ -717,16 +717,16 @@ internal sealed class GameAgentWindow : Window
         }
 
         AppendConversation("You", prompt);
-        if (TryHandleTeachCommand(prompt, context))
-            return;
-        if (TryParseActionRequest(prompt, out GameAgentActionRequest? actionRequest))
-        {
-            await RunActionRequestAsync(actionRequest!);
-            return;
-        }
-
         try
         {
+            if (TryHandleTeachCommand(prompt, context))
+                return;
+            if (TryParseActionRequest(prompt, out GameAgentActionRequest? actionRequest))
+            {
+                await RunActionRequestAsync(actionRequest!);
+                return;
+            }
+
             IGameAgentModel model = BuildActiveModel();
             DateTimeOffset requestStartedAt = DateTimeOffset.UtcNow;
             _modelRequestStartedAt = requestStartedAt;
@@ -798,6 +798,7 @@ internal sealed class GameAgentWindow : Window
         }
         catch (Exception ex)
         {
+            // async void: an unhandled exception here would crash the process.
             _modelRequestFailures++;
             _lastModelRequestAt = DateTimeOffset.UtcNow;
             _lastModelStatus = $"Request failed: {ex.Message}";

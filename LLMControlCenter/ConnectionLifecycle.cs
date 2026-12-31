@@ -323,7 +323,11 @@ public partial class MainWindow
                 }
             }
             catch (OperationCanceledException) { }
-            catch { }
+            catch (Exception ex)
+            {
+                Core.GlobalModules.DebugLog($"[PipeReader] terminal output pipeline failed: {ex}\n");
+                Core.GlobalModules.FlushDebugLog();
+            }
         }, cts.Token);
 
         // Wire ServerDataReceived → trigger engine + ShipInfoParser + AutoRecorder.
