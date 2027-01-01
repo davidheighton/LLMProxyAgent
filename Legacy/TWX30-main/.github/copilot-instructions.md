@@ -263,28 +263,6 @@ C# implementation:
 
 ---
 
-## MTC Terminal Application (`Source/MTC/`)
-
-Avalonia-based cross-platform terminal UI.
-
-Key classes:
-- `MainWindow` — top-level; owns `TelnetClient`, `TerminalBuffer`, `AnsiParser`, `TerminalControl`, `GameState`
-- `TelnetClient` — RFC 854 telnet + basic option negotiation
-- `TerminalBuffer` — 80×24 character grid with ANSI attributes
-- `AnsiParser` — parses SGR escape codes
-- `TerminalControl` — Avalonia Canvas renderer for the terminal grid
-- `GameState` — parsed ship status (sector, turns, credits, holds, equipment)
-- `ConnectionProfile` — saved connection credentials (host, port, login)
-
-Layout: left sidebar (165 px) with ship status + 80×24 ANSI terminal + status bar.
-
-Connection modes:
-1. **Remote** — TCP to a running proxy server
-2. **Embedded** — launches `GameInstance` inline (pipe mode, no TCP listener)
-3. **Listener** — MTC accepts incoming game-server connections
-
----
-
 ## TWXD Decompiler (`Source/TWXD/`)
 
 `ScriptDecompiler.cs` reverses `.cts` → `.ts`:
