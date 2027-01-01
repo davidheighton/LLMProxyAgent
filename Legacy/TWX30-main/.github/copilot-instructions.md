@@ -148,7 +148,7 @@ Event fired: `CurrentSectorChanged` — raised when sector changes via prompt.
 Traffic flow:
 ```
 LocalClient → [command-mode check] → GameServer
-GameServer  → [AutoRecorder] → [trigger firing] → LocalClient
+GameServer  → [local forwarding unless suppressed] → [ServerDataReceived: AutoRecorder → trigger firing]
 ```
 
 
