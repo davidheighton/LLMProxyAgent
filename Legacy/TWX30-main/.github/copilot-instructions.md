@@ -110,7 +110,7 @@ Key classes:
 
 - **ScriptCmdImpl.cs** — arithmetic, comparison, logic, string ops, control flow, I/O
 - **ScriptCmdImpl_Arrays.cs** — `SETARRAY`, `SORT` and array indexing
-- **ScriptCmdImpl_Database.cs** — `GETSECTOR`, `GETSECTORPARAMETER`, `GETPORT`, `LOADGLOBAL`, `SAVEGLOBAL`, `CLEARGLOBALS`
+- **ScriptCmdImpl_Database.cs** — `GETSECTOR`, `GETSECTORPARAMETER`
 - **ScriptCmdImpl_Network.cs** — `CONNECT`, `DISCONNECT`, `READ`, `WRITE`, `SEND`, `PROCESSIN`, `PROCESSOUT`
 - **ScriptCmdImpl_ScriptMgmt.cs** — `HALT`, `STOP`, `PAUSE`, `ECHO`, `WINDOW`, `LOGGING`, `SYSTEMSCRIPT`
 - **ScriptCmdImpl_Triggers.cs** — `SETTEXTTRIGGER`, `SETTEXTLINETRIGGER`, `SETTEXTOUTTRIGGER`, `SETDELAYTRIGGER`, `SETEVENTTRIGGER`, `KILLTRIGGER`, `KILLALLTRIGGERS`
