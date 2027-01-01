@@ -14,6 +14,28 @@ setVar $avoidMark[$bestWarp] 1
 send "n"
 waitOn "Command [TL="
 goto :Assess
+:Retreated
+killTrigger TollOwner
+killTrigger TollFigs
+killTrigger Figs
+killTrigger Mines
+killTrigger Arrived
+killTrigger WayBack
+setVar $avoidMark[$bestWarp] 1
+# The way back can have a post of its own, to be paid again: corp-f's gathering sat at one, unanswered, until the server dropped the ship
+# (2026-12-30 10:32).
+setVar $Tolls~corp 0
+setTextLineTrigger TollOwner :TollOwner "(belong to Corp#"
+setTextLineTrigger TollFigs :TollFigs "You have to destroy the fighters or pay"
+setTextLineTrigger Figs :Figs "You have to destroy the fighters to remain"
+setTextTrigger WayBack :WayBack "Command [TL="
+pause
+:WayBack
+killTrigger TollOwner
+killTrigger TollFigs
+killTrigger Figs
+setVar $curSector $cameFrom
+goto :Assess
 :AutoPilot
 killTrigger 1
 killTrigger AvoidWarn
@@ -35,22 +57,32 @@ setVar $history[3] $history[2]
 setVar $history[2] $history[1]
 setVar $history[1] $curSector
 if ($confirmSector = 1)
+setVar $Tolls~corp 0
+setVar $Tolls~paid 0
+setTextLineTrigger TollOwner :TollOwner "(belong to Corp#"
 setTextLineTrigger TollFigs :TollFigs "You have to destroy the fighters or pay"
 setTextLineTrigger Figs :Figs "You have to destroy the fighters to remain"
 setTextTrigger Mines :MinePrompt "Mined Sector:"
 setTextTrigger Arrived :Arrived "Command [TL="
 pause
     
+:TollOwner
+gosub :Tolls~Owner
+pause
+
 :TollFigs
 if ($attack = 3)
-send "py"
+gosub :Tolls~Answer
 else
 send "a9999*"
 end
 pause
     
 :Figs
-send "a9999*"
+gosub :Tolls~Guard
+if ($Tolls~peace > 0)
+goto :Retreated
+end
 pause
     
 :MinePrompt
@@ -58,6 +90,7 @@ send "n"
 pause
     
 :Arrived
+killTrigger TollOwner
 killTrigger TollFigs
 killTrigger Figs
 killTrigger Mines
@@ -260,6 +293,11 @@ setVar $gridDrop 1
 elseif (CURRENTCORP > 0) and (SECTOR.FIGS.QUANTITY[$CurSector] = 1) and (SECTOR.FIGS.OWNER[$CurSector] = "yours")
 setVar $gridDrop 1
 end
+# A post we paid still stands, though the sector record may say 0 after the density scan: the drop was refused ("These fighters are not under
+# your control."), its "1" flew the ship toward sector 1, and corp-e's Mass Upgrade hung at the autopilot's question (2026-12-28 21:00-21:13).
+if ($Tolls~paid = 1)
+setVar $gridDrop 0
+end
 if ($ExtraSend <> "") and ($CurSector > 10) and (PORT.CLASS[$CurSector] < 9) and ($gridDrop = 1)
 send $ExtraSend
 end
@@ -269,6 +307,7 @@ else
 setVar $warpSuffix "."
 end
   
+setVar $cameFrom $curSector
 if (($bestSafe = 2) and ($attack = 1)) or ($attack = 2)
 send $bestWarp $warpSuffix "*na9999**"
 else
@@ -359,3 +398,4 @@ end
 setMenuValue "ExtraSend" $ExtraSend
   
 return
+include "..\includes\aliases\pink-scripts-scripts3-include\tolls.ts"

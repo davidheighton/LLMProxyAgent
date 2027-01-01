@@ -16,6 +16,9 @@ public interface IAgentSessionLauncher
 {
     bool IsAvailable { get; }
 
+    /// <summary>Whether a process plays this agent now. Cheap: a page may ask it for every agent, again and again.</summary>
+    bool IsRunning(string agentId);
+
     Task<IReadOnlyList<AgentGameProfile>> GetGameProfilesAsync(
         CancellationToken cancellationToken = default);
 

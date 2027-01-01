@@ -1032,6 +1032,28 @@ public sealed class AutonomousTestActionProviderTests
     }
 
     [Fact]
+    public async Task LmStudioPilotOfAnySizeGetsTheShortPromptWithItsTargets()
+    {
+        var handler = new RecordingHttpHandler(
+            """{"model":"qwen3.5-9b","choices":[{"finish_reason":"stop","message":{"content":"{\"action\":\"moveToAdjacentSector\",\"targetSector\":552,\"rationale\":\"Explore.\",\"citedKnowledgeNodeId\":\"\"}"}}]}""");
+        using var client = new HttpClient(handler);
+        var context = new AutonomousTestActionContext(CreateTradeSituation(551), [172, 552])
+        {
+            GameActionsEnabled = true,
+            ActiveObjective = new("Explore an adjacent sector.", "No route is known."),
+            TravelDestinations = [new(901, "StarDock", 4)]
+        };
+        var decision = await new OllamaAutonomousTestActionProvider(client).DecideAsync(
+            new ModelConfiguration("LmStudio", "qwen3.5-9b", new Uri("http://127.0.0.1:1234/")), context);
+
+        Assert.Equal(552, decision.TargetSector);
+        using var request = JsonDocument.Parse(Assert.Single(handler.RequestBodies));
+        string prompt = Assert.IsType<string>(request.RootElement.GetProperty("messages")[0].GetProperty("content").GetString());
+        Assert.Contains("[\"travelToSector\"] targetSector: [901]", prompt);
+        Assert.True(prompt.Length < 4_000, $"{prompt.Length} characters");
+    }
+
+    [Fact]
     public async Task OllamaProviderRejectsNonMovementActionWithTargetSector()
     {
         var handler = new RecordingHttpHandler(JsonSerializer.Serialize(

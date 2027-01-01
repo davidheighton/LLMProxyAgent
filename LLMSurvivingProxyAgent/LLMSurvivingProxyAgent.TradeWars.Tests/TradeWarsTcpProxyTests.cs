@@ -302,6 +302,11 @@ public sealed class TradeWarsTcpProxyTests
             using var gameEUpstream = await gameEUpstreamListener.AcceptTcpClientAsync()
                 .WaitAsync(TimeSpan.FromSeconds(5));
 
+            // The upstream accepts a moment before the proxy registers the session.
+            for (int wait = 0; wait < 250 && !(commandBroker.HasActiveSession("game-d") && commandBroker.HasActiveSession("game-e")); wait++)
+            {
+                await Task.Delay(20);
+            }
             await commandBroker.SendAsync("game-d", GameCommand.RequestShipInformation);
             await commandBroker.SendAsync("game-e", GameCommand.DisplayCurrentSector);
 

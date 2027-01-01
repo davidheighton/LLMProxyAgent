@@ -88,5 +88,16 @@ public static class ServerDataLines
         sector is { } here && lines.Any(line => Regex.IsMatch(line, $@"^\s*Sector\s*:\s*{here} in The Federation\b"));
 
     /// <summary>Whether a dialog should wait past this "prompt" rather than give up on it.</summary>
+    /// <summary>
+    /// Whether prompts that arrived together are only the command prompt shown again (perhaps after a port's "nothing to trade" notice).
+    /// The server is then back at Command: nothing competes for an answer (corp-f's steal ship failed five finished trades this way in
+    /// half an hour, 2026-12-30 16:14-16:44).
+    /// </summary>
+    public static bool OnlyCommandAgain(IReadOnlyList<string> prompts) =>
+        prompts.Count > 1 && IsCommand(prompts[^1]) &&
+        prompts.All(prompt => IsCommand(prompt) || prompt.TrimStart().StartsWith("You don't have anything they want", StringComparison.Ordinal));
+
+    private static bool IsCommand(string prompt) => prompt.TrimStart().StartsWith("Command [", StringComparison.Ordinal);
+
     public static bool MistakenForPrompt(string text) => DataLine.IsMatch(text);
 }

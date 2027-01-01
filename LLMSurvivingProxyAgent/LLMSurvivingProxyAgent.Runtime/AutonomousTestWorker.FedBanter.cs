@@ -57,7 +57,7 @@ public sealed partial class AutonomousTestWorker
     private ModelConfiguration? ConversationModel() =>
         SmallBrain() is { } small ? small
         : !string.IsNullOrWhiteSpace(strategicModelName)
-            ? new ModelConfiguration("Ollama", strategicModelName, modelEndpoint)
+            ? StrategistModel(strategicModelName)
             : pilotModelTemplate ?? identityModelTemplate;
 
     private async Task<AutonomousTestActionResult?> TrySayFedBanterAsync(
@@ -108,6 +108,10 @@ public sealed partial class AutonomousTestWorker
                     // Leaving worn lines out of what the model reads was not enough: "Meridians? We check. No guts, no glory" and its
                     // like went round for five hours (2026-12-26). Saying nothing is better.
                     logger.LogInformation("Comm line withheld for agent {AgentId} (made of worn words): {Line}", currentAgentId, said);
+                }
+                else if (channel != CommsChannels.Corp && TruceTalk.Mentions(said))
+                {
+                    logger.LogInformation("Comm line withheld for agent {AgentId} (a truce is the CEO's to talk about, apart from the banter): {Line}", currentAgentId, said);
                 }
                 else if ((channel == CommsChannels.Corp ? FedBanter.SafeForCorp(said) : FedBanter.Safe(said, FedPrivateTerms())) is { } safe)
                 {
@@ -265,6 +269,7 @@ public sealed partial class AutonomousTestWorker
             await ReadCommsMemoryAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
         }
         _fedHeard = _commsMemory.Recent(currentAgentId, _team.OwnTraderName, CorpMateTraders(), DateTimeOffset.UtcNow - FedHeardLasts, FedHeardKept);
+        await HearTruceTalkAsync(currentAgentId, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The words this member's conversations of the last twelve hours keep coming back to, on either channel.</summary>
@@ -364,6 +369,7 @@ public sealed partial class AutonomousTestWorker
             }
         }
         string[] mates = CorpMateTraders();
+        await NoteOtherCorpsAsync(currentAgentId, fresh, mates, cancellationToken).ConfigureAwait(false);
         foreach (FedCommLine heard in FedBanter.Read(fresh, _team.OwnTraderName, mates))
         {
             // Members remember what they say themselves, once sent. The rest of their corp radio is routine news from the bus,

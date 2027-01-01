@@ -113,7 +113,9 @@ public sealed partial class AutonomousTestWorker
         int usable = Math.Max(0, shipFighters - CombatFighterReserve);
         SectorRival? target = ChooseRival(
             _team.RivalPosture,
-            rivals.Where(rival => !_rivalAttempts.TryGetValue(rival.Name, out DateTimeOffset retryAt) || DateTimeOffset.UtcNow >= retryAt),
+            // A truce covers their ships too, but not one that fires on us.
+            rivals.Where(rival => (!AtTruce(rival.CorpNumber) || RivalProvoked(rival)) &&
+                                   (!_rivalAttempts.TryGetValue(rival.Name, out DateTimeOffset retryAt) || DateTimeOffset.UtcNow >= retryAt)),
             usable,
             RivalProvoked,
             rival => HuntOddsAcceptable(shipFighters, rival.Fighters, LossPerKillAgainst(currentAgentId, rival.ShipType)));
@@ -365,7 +367,7 @@ public sealed partial class AutonomousTestWorker
         }
 
         // In a site with rival planets and no rival guard left standing: land and fight.
-        if (scan.Sector == sector && scan.RivalGuard is null && usable >= PlanetAssaultMinimumFighters)
+        if (scan.Sector == sector && !_team.Truces.Values.Any(truce => truce.Status == TruceStatus.Agreed) && scan.RivalGuard is null && usable >= PlanetAssaultMinimumFighters)
         {
             string? planet = scan.PlanetNames.FirstOrDefault(name =>
                 // The assault's odds count fighters only, not shields.
@@ -405,7 +407,7 @@ public sealed partial class AutonomousTestWorker
 
         // Otherwise go where the planets are.
         HashSet<int> avoid = [.. _team.AvoidSectors];
-        RivalSite? target = ChooseWarTarget(_rivalSites.Values, usable, now, avoid);
+        RivalSite? target = ChooseWarTarget(_rivalSites.Values.Where(site => !AtTruce(site)), usable, now, avoid);
         if (target is null || target.Sector == sector)
         {
             return null;

@@ -39,7 +39,19 @@ public static class DeveloperFeedbackLog
         lock (WriteLock)
         {
             Directory.CreateDirectory(directory);
-            File.AppendAllText(Path.Combine(directory, FileName), line + Environment.NewLine);
+            // Each pilot is its own process: two notes at once found the file in use and failed a pilot's action (2026-12-29).
+            for (int attempt = 0; attempt < 20; attempt++)
+            {
+                try
+                {
+                    File.AppendAllText(Path.Combine(directory, FileName), line + Environment.NewLine);
+                    return;
+                }
+                catch (IOException)
+                {
+                    Thread.Sleep(50); // a note is never worth failing for: after a second it is dropped
+                }
+            }
         }
     }
 

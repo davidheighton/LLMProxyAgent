@@ -178,7 +178,7 @@ public static class TacticalBaseline
             string backend = reader.GetString(3);
             result.Add(new(Id(reader.GetString(0))!, Id(reader.GetString(1))!,
                 role is "Pilot" or "Strategic Review" or "Corp Strategist" or "Reactive" ? role : "Other",
-                backend is "Ollama" or "LlamaCpp" or "llama.cpp" ? backend : Id(backend),
+                backend is "Ollama" or "LlamaCpp" or "llama.cpp" or LlmBackends.LmStudio ? backend : Id(backend),
                 Model(reader.GetString(4)), reader.GetInt32(5), start, closed ? end : null,
                 closed ? reader.GetBoolean(8) : null, !closed || reader.IsDBNull(10) ? null : Hash(reader.GetString(10))));
         }

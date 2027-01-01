@@ -98,7 +98,7 @@ public sealed class AgentRuntimeTests
             Assert.Equal(ReactiveMode.Fast, reactiveRecord.Decision.Mode);
             Assert.False(strategicTask.IsCompleted);
             Assert.Contains(
-                (await agentStore.GetAgentsAsync()).Single().Journal,
+                (await agentStore.GetAgentAsync((await agentStore.GetAgentsAsync()).Single().AgentId))!.Journal,
                 entry => entry.Kind == "ReactiveAssessment" &&
                          entry.Message.Contains("HostileDetected", StringComparison.Ordinal));
 

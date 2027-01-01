@@ -137,12 +137,19 @@ public static class CorpFleetPlanner
             Regex.IsMatch(sheet, @"TransWarp Drive:\s*Yes", RegexOptions.IgnoreCase),
             odds,
             // "Ensign Class StarShip: 4,096 Exp. Required."
-            Number(@"([\d,]+)\s*Exp\.?\s*Required") ?? 0,
+            Requirement(name, Number(@"([\d,]+)\s*Exp\.?\s*Required") ?? 0),
             Odds("Defensive Odds"),
             ShipSpec.CatalogSource,
             // "Interdictor ON : Yes|No" is printed only by a ship that carries an Interdictor Generator.
             Regex.IsMatch(sheet, @"Interdictor ON\s*:\s*(Yes|No)\b", RegexOptions.IgnoreCase));
     }
+
+    /// <summary>
+    /// The Nova's sheet prints no requirement, but the yard says "You need at least 32768 experience to fly the Nova StarShip!" (2026-11-27). Read as
+    /// 0, it was named to corp-f's CEO as the strongest hull its 4,868 experience allows (2026-12-29).
+    /// </summary>
+    private static long Requirement(string hull, long printed) =>
+        printed == 0 && hull.Contains("Nova StarShip", StringComparison.OrdinalIgnoreCase) ? 32_768 : printed;
 
     /// <summary>
     /// Compact form for the corp bus: "Name;cost;holds;fighters;shields;tpw;tw;offense;exp;defense;source" joined by
@@ -188,7 +195,7 @@ public static class CorpFleetPlanner
                                  double.TryParse(f[9], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedDefense)
                     ? parsedDefense
                     : 1.0;
-                specs.Add(new ShipSpec(f[0], cost, holds, fighters, shields, tpw, f[6] == "1", odds, experience, defense,
+                specs.Add(new ShipSpec(f[0], cost, holds, fighters, shields, tpw, f[6] == "1", odds, Requirement(f[0], experience), defense,
                     f.Length >= 11 && f[10].Length > 0 ? f[10] : ShipSpec.CatalogSource,
                     f.Length == 12 && f[11] == "1"));
             }

@@ -525,7 +525,14 @@ else
         try
         {
             using var document = System.Text.Json.JsonDocument.Parse(rawResponse);
-            if (document.RootElement.TryGetProperty("message", out var message) &&
+            // Ollama answers with one message, llama.cpp and LM Studio with a list of choices.
+            var root = document.RootElement;
+            if (root.TryGetProperty("choices", out var choices) &&
+                choices.ValueKind == System.Text.Json.JsonValueKind.Array && choices.GetArrayLength() > 0)
+            {
+                root = choices[0];
+            }
+            if (root.TryGetProperty("message", out var message) &&
                 message.TryGetProperty("content", out var assistantContent) &&
                 assistantContent.ValueKind == System.Text.Json.JsonValueKind.String)
             {

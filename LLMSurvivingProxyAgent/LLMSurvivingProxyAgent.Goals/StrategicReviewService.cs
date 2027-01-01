@@ -117,8 +117,7 @@ public sealed class StrategicReviewService(
         ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
         ValidateSnapshot(snapshot);
 
-        var agent = (await agentStore.GetAgentsAsync(cancellationToken))
-            .SingleOrDefault(item => item.AgentId == agentId)
+        var agent = await agentStore.GetAgentAsync(agentId, cancellationToken)
             ?? throw new KeyNotFoundException($"Agent '{agentId}' was not found.");
         if (modelOverride is null &&
             strategicModel is null &&

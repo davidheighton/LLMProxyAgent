@@ -66,6 +66,7 @@ public static class PolicyRegistry
         W("RunHomeDefense", "defense", "Keep the home sector, planets and gates armed."),
         W("RefillShieldsFromPlanet", "defense", "Home with low ship shields: take the planet's stored shields (Shield Generator, 10 ship shields per planetary shield)."),
         W("RunTeamCorporation", "corp", "Create or join the team corporation.", holdable: false),
+        W("PlayEvil", "goal", "An evil corp only: lose alignment (colonists dumped in space, one-fighter port attacks), then sell and steal Equipment."),
         S("AnswerDistress", "distress", "Answer a corp mate's distress call."),
         W("SayCorpChat", "corp", "Corp chat."),
         W("SayFedComm", "corp", "Banter on the Federation comm-link in the member's own words."),

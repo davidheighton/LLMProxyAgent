@@ -606,7 +606,7 @@ current game (the MTC session name).
   `buyholds`, `buyfighters`, `buyshields`, and `refurb`, or a full action name.
 - *API (loopback only)*: `POST /api/agents/<id>/coach` with `{"command":"..."}`, and `GET /api/agents/<id>/playbook`.
 
-## Model backends (Ollama or llama.cpp)
+## Model backends (Ollama, llama.cpp or LM Studio)
 
 Each brain (Pilot, Reactive, Strategic) chooses its own local model server, so a very small, fast Pilot can run
 alongside a larger Strategic model that deliberates. All model calls go through `LlmChatClient`, which speaks
@@ -617,6 +617,26 @@ passes: free reasoning first, then a schema-constrained answer. The host checks 
 launches its `llama-server` when `Brains:{brain}:LlamaCpp:ModelPath` is set. Setup, model candidates, launch scripts,
 and the harness `bench` command that compares models on your recorded game prompts are in
 [`tools/llamacpp/README.md`](../tools/llamacpp/README.md).
+
+LM Studio (or its Bionic app) is the backend `LmStudio`: one server for all brains, `Reasoning:LmStudioEndpoint`, default
+`http://127.0.0.1:1234/`, with the model keys that `lms ls` shows. It differs from llama.cpp in two ways that the client handles:
+
+- Thinking is switched off with `reasoning_effort: "none"`; it ignores `chat_template_kwargs`. The brains do not think unless
+  `Brains:{brain}:Thinking` is `true`, and then they think and answer in one call.
+- Asked for a model it does not have, it answers with whichever one is loaded. The client refuses such an answer.
+
+A trial on 2026-12-28 replayed prompts of the fourth Game X. `qwen3-1.7b` made the same pilot choices as Ollama's `qwen3:1.7b` in 14 of 14
+menus (0.4 s each), and `qwen3.5-0.8b-moe-a0.6b` the same status decisions as `qwen3:0.6b` in 14 of 14, but only 5 of 14 on those menus:
+it keeps to carry-on, so do not make it the reactive brain. `qwen3.5-4b` answered all strategist prompts in 6 to 8 seconds.
+
+One 9B model (`qwen3.5-9b-the-defiant-fable-...`) can serve every brain: 9.3 GB of GPU memory with 24,576 tokens of context and six requests at
+once. It made the same choice in 14 of 14 menus (1.2 s, at most 3.9 s with two strategists running; a hunt choice may take 5 s) and wrote a strategy
+in 14 s alone, 24 s when busy. In 12 strategist prompts it misread no treasury threshold, where `qwen3.5-4b` misread three. It must fit on
+the GPU whole: with a quarter of it on the CPU, 12 prompts did not finish in 112 seconds.
+
+The corps use `qwen3-1.7b` for the pilot and reactive brains and the 9B for strategy (user, 2026-12-28): 13.1 GB together. The small one chose
+the same in 14 of 14 menus (0.4 s; at most 1.8 s with two strategists running) and moved as required in 14 of 14 exploration prompts. Every
+LM Studio pilot gets the short routine prompt: with the full one the 9B held where a move was required.
 
 ## Run
 

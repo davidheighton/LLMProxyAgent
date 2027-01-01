@@ -8,6 +8,9 @@ Problems that need more than a check-in to fix. Each check-in adds what it finds
 
 The code for these is new and has had little or no play:
 
+- LM Studio as the model server (2026-12-28): replayed prompts only, no live game yet. Watch the time of a hunt choice (5 s limit), the radio
+  lines, and any "LM Studio answered ... with" error, which means that another model is loaded.
+- The CEO at colonist runs in the first hours: it is offered only on the pilot's menu, so it still depends on the pilot choosing it.
 - Prize calls: the named mate comes at once, the others after 45 seconds. Does the ship stay, and is it taken?
 - Capturing an empty ship with small shots, and the smaller finishing waves (0.45 times what the prompt shows).
 - Capture pilots leave big aliens within a second or two, and still capture.
@@ -347,14 +350,57 @@ The code for these is new and has had little or no play:
 
 - Should two corps on one map compete, leave each other alone or cooperate?
 - What should a corp do with a billion credits? There is no setting for more ships, top hulls for every member or a war chest.
-- An evil member has no evil money-making role.
+- Evil play (the fifth Game X, both corps). Open points:
+  - Built 2026-12-28 and not yet seen live: the steal circuit (sell at an Equipment buyer, steal it back, move to the nearest other buyer, never
+    twice running at one port). It runs for 20 minutes an hour in place of World Trade once a member has alignment -100 and experience for ten
+    holds (231). The `EvilPlay` journal gives its credits: compare them with World Trade's, then change the share of the hour.
+  - The circuit does not upgrade a port that has too little Equipment, as the script does; it moves on instead.
+  - Then SST (the same with a second ship and the transporter, no move), robbing port cash (`rob.ts`) and furbing (`ls-furby.ts`: a red jumps
+    to a fighter next to FedSpace, walks to sector 1 for holds lost in busts and jumps back).
+  - Assumed, not confirmed here: Rob and Steal open at alignment -100; the safe steal is experience / 21 - 1 holds.
+  - Built 2026-12-28, not yet seen live: the CEO makes one planet in an empty dead end near Terra, members land colonists on it and kill them
+    (Planet command Z, A), and the first member after the CEO blows it up when all have turned. The questions the game asks after A were never captured.
+  - (In the fifth game making one cost an evil pilot 10 points.) Making a planet was +10 alignment in earlier games and blowing one up -1, so planets alone do not turn anybody. The CEO's +10 also puts it
+    briefly on the other side from its members, and a member opposite the CEO is put out of the corporation. Watch `EvilPlay` for it.
+  - A pilot whose one colonist drop is spent short of -100 needs another way: the Underground contract, whose questions were never captured; watch the first ones.
+  - One Breen fighter in 8363, the only known way from 3981 to StarDock, held corp-f's 03 for over half an hour and with it the corp's restart. A
+    ship with 620 or more fighters now breaks through up to 25 race fighters where there is no other way; not seen live yet.
+  - The launcher cannot restart some members of a corp while others fly: it force-closes the shared console they are docked in.
+  - The stall watchdog says "Backed out" and sends nothing at a question it does not know; the pilot then waits until the server drops it after 24 minutes, and no call home reaches
+    it. The known evil questions are answered now. A last resort for unknown ones (reconnect after some minutes) is missing.
+  - A CEO asks for credits at home and then flies off for another job; the donor stands there for up to three minutes. The asker should either wait
+    or withdraw its ask when it leaves (corp-f, 2026-12-28 10:45).
+  - Corp-f's strategist keeps colonizing off while its first citadel waits for 2,000,000 colonists (704,000 there, 2026-12-28 11:19). In a mixed corp
+    the CEO should fill the planet; check what "colonizing" switches on for a CEO below 1,000 alignment before telling the strategist so.
+  - Both strategists repeat old lessons the facts have overtaken ("fund a TransWarp drive first" with the drive fitted).
+  - Corp-e has no planet at home; its farm "Farm 9868-1" is in 9868. `HomeCitadelNames` then falls back to the first game's "Farm 2", "Farm 3" and
+    "Farm 5": the CEO tries to land on them, and planet trade was held 220 times for their surveys (2026-12-28). With no home farm known the list
+    should be empty; check every caller that expects a treasury planet first. The cause for corp-e is fixed (loop248: no away site before home has a
+    planet); until its first home planet stands, the strategist still reads the false names in "signals" and keeps changing the sell-off's settings.
+  - The game's clock (UTC-7, from the settings screen) puts the day change at 07:00 UTC, as the code assumes; the first tax of 2026-12-29 will confirm it.
+  - The strategist is not told that home has no planet and that the CEO is short of the 250,000 credits for it: corp-e's advised banking 500,000 a member
+    while the CEO held at home with 147,000 (2026-12-28 13:13).
+  - Home is no shelter for the CEO's ship: Tan'gapar's Vor'Cha (63,323 fighters) shot 3,651 fighters there and the Merced FlagShip (16,553) within three
+    seconds of entering; the escape went out too late (corp-e, 2026-12-28 13:25:50). A CEO with no planet to hide on should not wait in open space.
+  - The CEO's Merced was destroyed at 13:25:53, yet its own log counts the reflex as "WarpEscape: 2 (2 succeeded)" and the strategist reads that.
+  - One Klingon hung about corp-e's home from 13:25 to 14:19 and took two ships. The home was picked for its ports; nothing moves it, or keeps ships away
+    while a stronger ship is near.
+  - Both corps steal on the same ports (3852, 7147): each other's stock and guards count, and a pod without money meets the other corp's toll fighters.
+  - `TryReadGameSettingsAtMenuAsync` looks for a "Steal Factor", which Game X does not show: the default is used.
+  - A connection that drops around the game's midnight (07:00 UTC) is taxed at the reconnect with whatever is aboard: only the call home banks first.
+  - `Corp.ps1 shutdown` followed by `restart` goes on to the restart when somebody is not home; check the ships before chaining them.
+  - Next candidates if killing colonists costs nothing: cursing at the Grimy Trader in the StarDock tavern (-1 alignment and -1 experience each, by
+    the SWATH page), then fighters of a good player or of a corporation just left.
 
 ## Infrastructure
 
+- Pilot actions outside the routine ones (Dock Shopper, script questions, refurb menus, starting World Trade) still use the full 23,000-character
+  prompt, which made the 9B hold or give target 0 in exploration (trial of 2026-12-28). No recorded prompt of those actions was tried on an LM
+  Studio model. They need a short prompt of their own.
 - Now and then the game server stops answering one ship (corp-c 01 at 08:30 and corp-d 02 at 09:03 on 2026-12-27). The client now
   reconnects after 90 seconds without an answer; why the server goes silent is not known.
 - The game echoes corporation passwords as they are typed, and the local terminal logs (`agent/events-*.jsonl`) keep the line.
-- The game server has lost its data in each of three games. Back up the TWGS data regularly. `Corp.ps1 status` now
+- The game server lost its data in each of the last three games, the fourth to a power outage on 2026-12-28. Back up the TWGS data regularly. `Corp.ps1 status` now
   says whether the server answers; nothing alerts the user by itself.
 - A run ends by itself after 7 days (10 hours before 2026-12-26), and ships stop wherever they are. It should call them home first. Restart
   a corp within that time.
@@ -365,3 +411,665 @@ The code for these is new and has had little or no play:
 - Harness report files sometimes fail to write with an IOException, and SQLite has reported "disk I/O error".
 - The call-home blocks have no tests of their own.
 - `design-improvements` has no pull request to `main` yet.
+
+### Evil game, twelfth check-in (2026-12-28)
+
+- Re-arming at StarDock and Class 0 ports runs before the evil steps and spends their money: corp-e's CEO lost the 250,000 it was given for a contract.
+- The step-by-step circuit's credits line counts purchases and bank deposits as losses. Only the script's line can be compared with World Trade.
+- The Underground's word is kept in the corp's bus posts only. "Password today" suggests that it changes daily; not seen yet.
+- SST (sell, steal, transport) is untried. It needs two ships per pilot and a transporter reaching between two ports.
+- The strategist held colonist runs at a corp without a citadel. They now stay on until one stands, whatever it asks.
+
+### Evil game, thirteenth check-in (2026-12-28)
+
+- Corp-e's CEO hauled Fuel Ore for an hour to a home planet without colonists, and that run kept it from checking for a home move. Any routine that "keeps the turn"
+  (called in `AutonomousTestWorker.cs` before the ordered rules) can starve the others in the same way; there is no general guard against it.
+- The steal circuit rests 20 minutes after 20 minutes or a bust (40 before the fourteenth check-in). Set it anew once a rate of busts is known.
+- With experience above about 4,000 a circuit of full loads may lose more experience to busts than it earns. Watch it.
+- The 9B strategist wrote "three evil-aligned members" although the facts said that the CEO is still turning.
+
+### Evil game, fourteenth check-in (2026-12-28)
+
+- All three of corp-e are evil since 16:25: its CEO's contract took it from -84 to -110 and cost no experience. Its own Mass Upgrade had spent the first money for it.
+  Contract money is now held back from Mass Upgrade, re-arming and the ship ladder; other routines that buy (planet goods, probes, Genesis torpedoes) do not look at it.
+- Not yet in the running corps: the script's full path, the held contract money, the kept meeting, the 20-minute rest, and for corp-f the load rule. Restarts wait
+  because the server has refused logins after about six in three hours.
+
+### Evil game, fifteenth check-in (2026-12-28)
+
+- Corp-f's treasury has stood at 0 since its citadel was built: a ship had to keep 45,000 fighters before it guarded the treasury planet, which no battleship holds.
+  Half of 20,000 or more will now do. The 10,000 fighters on the planet are still asked for. Watch that a ship buys its own back.
+- Corp-e's first citadel was ordered on Farm 9868-1 at 16:51 and took 0 days. Its ships meet the same 45,000 rule until the restart.
+- Requests for 250,000 credits stopped earners in both corps every ten minutes. Evil members with 100,000 no longer ask, nor does a CEO on colonist runs. The
+  request itself still does not weigh what the donor loses: World Trade makes about 130,000 a minute.
+- Still waiting for a restart of both corps: everything since the fourteenth check-in's list, and these three.
+
+### Evil game, sixteenth check-in (2026-12-28)
+
+- An earner had no rule that made it buy fighters: corp-e's traded with 4,153,752 credits behind 4,280 fighters. From 3,000,000 credits it now arms to 20,000 or
+  more first, which also lets it guard the treasury. That spends most of its first 4,000,000; see whether World Trade slows down on the 150,000 that is left.
+- The 9B strategist believes its own old lessons over the facts: "drive FITTED" stood in the prompt, and it still set priority outfit and raised FitTransWarpFirst.
+  Lessons need an expiry or a check against the facts in general; so far each wrong kind is filtered by its words.
+- While a script trades, the corp sees the member's credits as they were at its last stop, up to 17 minutes old, so a rich earner is passed over as a donor.
+
+### Evil game, seventeenth check-in (2026-12-28)
+
+- Both corps restarted (corp-f 17:55, corp-e 18:06) with all fixes since the thirteenth check-in. Seen working: the script starts again and again, both routes into
+  corp-f's treasury (5,400,367 and 2,066,505), rich ships arming at Class 0 ports.
+- Not live yet: the script pays small tolls, and the rest after a circuit follows the experience it lost. Each corp's single toll fighters end the other's runs after
+  one steal ("guarded") or hang them for two minutes ("late").
+- After a restart a CEO makes a new planet for killing colonists although the whole corp is evil. It stays useful until an explosion has been measured; then stop it.
+- The script's pairs run out for a day after a bust. Count how many pairs lie within 12 hops once a few dozen busts are on the map.
+
+### Evil game, eighteenth check-in (2026-12-28)
+
+- Corp-e's 02 was made colonizer after the restart and holds at home while stealing rests, twenty minutes at a time. No pirate is made colonizer from the next restart
+  on, in either kind of evil corp. Watch that the evil CEO's own colonist runs suffice: it also steals and shops for the citadel.
+- A CEO's Mass Upgrade for citadel goods ran more than 14 minutes through unexplored sectors (corp-f, 18:07 to past 18:23); before, three minutes were usual.
+- Nobody has blown up the corp-e planet at 3668 yet, so the cost of an explosion is still unmeasured.
+
+### Evil game, nineteenth check-in (2026-12-28)
+
+- Three of the day's repeat busts came from trading, not stealing: World Trade, the port-trade plan and Mass Upgrade knew nothing of the bust list. They do from the next
+  restart on (sector parameter `BUSTED`). All other docking (fuel, planet goods) is refused in one place, `RunPlanetDialogAsync`, from the same restart on.
+- The bust list lives with each pilot for 24 hours, while the game clears busts "Every 1 Days"; whether that is a rolling day or a fixed hour is unknown. A port that lets
+  its thief trade before the 24 hours are up would show it.
+- Corp-f's Farm 1 has a level 2 citadel and Halcyon 01-0935-2 a level 1. Corp-e's planet at 3668 still stands.
+- A pirate defender still fetches colonists between circuits (corp-f's 03: six runs, which helped level 2). Whether that beats World Trade is not measured.
+
+### Evil game, twentieth check-in (2026-12-28)
+
+- Corp-e's CEO spent 2.9M, most of a 4.8M treasury, on a Defiant FlagShip and had 9 fighters aboard. The old ship's 30,000 are collected from the next restart on, but
+  nothing yet weighs the price of a hull against the fighters it needs (65,000 at about 200 credits is 13M).
+- A home port is a poor place to steal: corp-e's 02 and 03 were busted at 9868 and 6561, one of them their own depot. The pair search does not spare it.
+- The two corps' toll fighters stop each other's scripts at 3932, 5654 and 9024; paying is live from the next restart on.
+
+## Twenty-first check-in (2026-12-28, 19:44 to 20:30 UTC)
+
+- Restarts with loops 275 to 284: corp-e 19:59, corp-f about 20:10. Loops 285 to 288 (tolls attacked, truce talks) are tested and wait for the next restart,
+  not before about 22:10 UTC. Until then the running steal script pays toll posts, as loop 275 made it do.
+- Watch after that restart: whether the CEOs talk at all (corp-f's is often inside a 20-minute Mass Upgrade), whether both sides record the same state, and what
+  attacking an evil corporation's fighters does to a good CEO's alignment.
+- Known gap: under a truce World Trade and Mass Upgrade still attack a corporation's fighter that is set to defend rather than to take tolls; the scripts' move
+  routine has no other answer to it. Our own grid only leaves toll fighters.
+- When more than one other corporation is known, a truce line must name the corporation it speaks for, or it is ignored. Losses are then not blamed on anyone.
+- Corp-f's CEO runs Mass Upgrade into its 20-minute limit again and again.
+- Being busted is plain chance, about 1 in 45 steals. After the restarts: six busts in the first 191 steals, then none in the next 160.
+
+## Twenty-second check-in (2026-12-28, 20:28 to 20:35 UTC)
+
+- Loop 289 (tested, waits for the restart after 22:10 UTC with loops 285 to 288): the CEO of a corp of pirates brings the colonists for the next home citadel
+  before it tends its own farm site; the strategist no longer reads rules that looked and found nothing, nor lessons that begin "Without a citadel".
+- Open: corp-e's CEO walks between home, StarDock and Terra because its hold is empty of Fuel Ore ("0 of 100") when a trip starts; the top-up after a delivery
+  waits for a fresh status and the next trip is already chosen. Its drive was used once in the first ten minutes after the restart.
+- Open: the same CEO broke off its colonist runs twice (20:06, 20:08) to fetch upkeep money at StarDock, although it earns 300,000 to 590,000 a minute when it steals.
+  A pirate CEO short of cash should steal first.
+- No new evil tactic yet: tolls and truces come first, and must run steadily after the restart.
+
+## Twenty-third check-in (2026-12-28, 20:44 to 20:55 UTC)
+
+- Loops 291 and 292 (tested, wait for the restart after 22:10 UTC with loops 285 to 289): earners steal on without World Trade in between; the journal tells
+  what the script earned apart from the purse; the strategist is told that stealing pays about three times World Trade; the ship's name goes into the
+  prompts, and into "is it the same ship" comparisons, without its Ported/Kills counters.
+- To watch after the restart: that deposits, refits, corp chat and truce talks still get their turn between circuits.
+- Open: corp-e's CEO rests from stealing to fetch colonists, but earns 690,000 a minute with its 165 holds. Whether an earner should fly the big hull instead
+  is a question for the fleet plan.
+
+## SST and furbing (2026-12-28, 21:20 UTC)
+
+- Loop 293 (tested, waits for the restart after 22:10 UTC): the steal script types its answers ahead, and has an SST mode that beams between two ships.
+- Not built: the pilot's side of SST (buy a second steal ship, load it, tow it to the port, tow it on after a bust). No pilot uses the SST mode yet.
+- Not built: furbing. It attacks the 10 to 45 minutes lost after each bust; loop 291 shortens those too, so measure again after the restart.
+- To check after the restart: seconds per steal (1.31 before), and that a bust with the next move typed ahead ends cleanly.
+
+## Twenty-fourth check-in (2026-12-28, 20:52 to 21:26 UTC)
+
+- 379 scripted steals, 6 busts (1 in 63), 5.0 million credits. Treasuries: corp-e 18.7 million, corp-f above 32 million. All five pirates are at -5,000 to -12,400.
+- Loop 294 (tested, waits for the restart after 22:10 UTC with loops 285 to 293): Mass Upgrade no longer drops a grid fighter at a toll post it has just
+  paid. The refused drop turned into a flight to sector 1 and hung three of corp-e's runs for two minutes each. Attacking toll posts (loop 285) avoids most of
+  these; under a truce, and against aliens, posts are still paid.
+- The strategist's homeNeeds now says that it adds up all home planets. Corp-f's called Equipment the bottleneck while its next citadel lacked only colonists
+  (2,081,000 of 2,800,000).
+- Not understood: why move.ts did not answer "Engage the Autopilot?" itself, although it has a trigger for that question.
+- Three tactics wait for their first live run (tolls and truces, unbroken stealing, typed-ahead steals). No further one starts before these run steadily.
+
+## Twenty-fifth check-in (2026-12-28, 21:24 to 21:50 UTC)
+
+- Restart with loops 285 to 295 set for 22:00 UTC: corp-e first, corp-f once corp-e is up. No code changes until both have started.
+- Corp-e's CEO: three more busts in 19 steals. Its experience fell from 5,219 to 3,410 in 32 minutes and its holds from 151 to 93 before a refit to 175.
+  If the risk does rise below -10,000 alignment, a pirate should buy alignment back or let another member steal. See the lessons file; decide on new data.
+- Corp-f's treasury is at 43 million with little to spend it on until the first capture pilot at 60 million.
+- Corp-f's strategist wrote that earner mode "should be active" at 43 million and in the same answer that it should stay off. Lessons that misstate
+  earner mode are dropped before they are saved.
+
+## Twenty-sixth check-in (2026-12-28, 21:44 to 22:30 UTC)
+
+- Both corps restarted with loops 285 to 295: corp-e playing from 22:13, corp-f from 22:22.
+- Loop 296 (tested, waits for the next restart, not before about 00:20 UTC): an unanswered truce offer may be repeated after 30 minutes; a CEO confirms a
+  truce the other side may not know of; messages shown again at login no longer count as fresh losses.
+- Until then, if the two CEOs' offers cross, one side may pay tolls while the other still attacks.
+- Furbing saves refit trips, and recovery after a bust now takes about a minute, so it has less to win than it had. Measure refits before building it.
+- To decide: whether pirates should stay above -10,000 alignment. Needs a few hundred more steals on each side of the line.
+- Corp-e's CEO logged "Planet routine step failed: A ship-status refresh requires the TradeWars Command prompt" once (22:22).
+
+## Twenty-seventh check-in (2026-12-28, 22:43 to 23:00 UTC)
+
+Loops 296 to 301 are tested and wait for the next restart (not before about 00:15 UTC):
+
+- The steal script goes on when the dock is one hold short. Until then each case costs two minutes: 13 cases, 26 minutes, about a fifth of the pirates' time.
+- Mass Upgrade and the fuel gathering script use our `move.ts`. Correction: loop 294 did not fix Mass Upgrade's hang, it changed a file that was not in use.
+  Watch the first runs, for they now follow all our movement rules (they may stop at "Only fighter-held sectors ahead!").
+- Attacks within ten minutes of a truce do not count against it.
+- An evil CEO leaves its Fuel Ore behind on colonist runs: corp-e's carried 140 in 175 holds and brought 27 groups a trip.
+
+Open:
+
+- The scripts2 copies of `findProduct.ts`, `moveProduct.ts`, `warp.ts` and `PortCheck.ts` differ from the scripts3 ones too. Which copy each agent script uses is
+  not checked yet.
+- The bust rate against alignment is still undecided.
+- Refits are few (12 in 42 minutes for both corps), so furbing would save little for now.
+
+## Twenty-eighth check-in (2026-12-28 23:14 to 2026-12-29 00:15 UTC)
+
+Loops 296 to 305 are tested; the restart began at 00:18 UTC, corp-e first:
+
+- 302: our `findProduct.ts` and `moveProduct.ts` are read first too, so they win over the scripts2 copies. This answers the open item of the twenty-seventh
+  check-in. Mass Upgrade and the fuel script still use the scripts2 `planetInfo`, `gamePrefs`, `playerInfo`, `warp` and `haggle`; no trouble seen from them.
+- 303: the radio model's notes on people no longer hold a bare "earlier today" or a copied line of talk.
+- 304: the trade search takes the nearest sellers first and stops when no farther one can win. Same plans in 2,700 cases, less than half the time.
+- 305: an agent is loaded with its newest 1,000 journal entries, and model calls are read per agent when first asked for. Every strategist review used to load
+  the whole journals of all 43 agents of all games, 740,000 entries.
+
+Open:
+
+- Memory: the eight MTC windows hold 11.6 GB and LM Studio 12 GB of 32. About 1 GB is free, Windows pages all the time, and the test suite at times took 4 to 6
+  minutes instead of 1.5. Each MTC also uses about one processor core. Loop 305 should bring both down; measure after the restart.
+- `agents.db` holds 740,000 journal rows, 1.3 GB, mostly from games that are over. A query without the agent's name takes minutes; with it, 2 seconds.
+- The new capture pilot finishes its steal circuit (up to 20 minutes) before it buys its Soyuz Destroyer.
+- The bust rate against alignment cannot be settled any more: all pirates are far below -10,000.
+
+## Twenty-ninth check-in (2026-12-29, 00:08 to 00:40 UTC)
+
+- Both corps restarted with loops 296 to 305: corp-e playing from 00:26, corp-f started 00:32.
+- Corp-e's windows held 250 to 315 MB five minutes after the start, against 1,400 to 1,600 before. No strategist review had run by then: measure again.
+- Open: each window still uses about one processor core, the corp's parent window too, which does not play. The parent reads 11 MB/s from disk (23 before
+  loop 305) in over 4,000 small reads a second and writes nothing. That looks like SQLite reading the same rows again and again; the caller is not found.
+- Open: the write-ahead log of `agents.db` is 540 MB. It should shrink once no reader is busy; see whether it does.
+
+## Thirtieth check-in (2026-12-29, 00:35 to 00:50 UTC)
+
+Written and tested, waiting for the next restart:
+
+- 306: the processor load. The tab bar in every window asks for all agents every 3 seconds. That loaded up to 1,000 journal entries for each of the 52 agents,
+  and then read all 49 game profiles once per agent to see whether it runs. Listing agents now loads no journals, and the tab bar asks only whether the
+  agent's process is there. Before: about 1.2 processor cores per window, eight windows. Measure after the restart.
+- 307: Mass Upgrade waited for good at a port the game gave no report on (corp-e's CEO, 00:37, 3.1 minutes lost). The search now goes on.
+
+Memory, 8 to 21 minutes after the start and after one strategist review: 260 to 380 MB per window, against 1,400 to 1,600 before loop 305.
+
+Open:
+
+- A window can stall while it starts: corp-f's CEO (started 00:32) had no dashboard, no game profile and no connection, and logged no error. Closing that window and
+  starting the member again helped. The cause is unknown. Log each startup step, and let the launcher notice a member that never connects.
+- The write-ahead log of `agents.db` is still to be checked once loop 306 runs; until then readers are busy all the time.
+
+## Thirty-first check-in (2026-12-29, 00:47 to 00:57 UTC)
+
+Written and tested, waiting for the next restart with loops 306 and 307:
+
+- 308: an earner goes on stealing after a bust while its experience covers at least half its hull (before: one and a half times the hull). Corp-e's 02 traded for
+  46 minutes at 2,979 experience, enough for 140 holds in a ship of 100. Also: the Nova's missing requirement (32,768 experience) is filled in; the corp-f plan
+  named the Nova as the best ship for a CEO with 4,868.
+
+Next, the user's SST, one step at a time:
+
+1. Buy two Colonial HoloShips with full holds, tow each to one port of a steal pair within 7 sectors, and park the pilot's warship nearby.
+2. The pilot beams between them; `SellStealMoveScript.Build` can already do this with two ship numbers, but no pilot has used it.
+3. Bank often, and leave the ships when an enemy comes near: a HoloShip carries only 500 fighters and two of them are lost cheaply, the pilot is not.
+4. Try it with one pilot and compare its credits per minute with the others.
+
+A Courier with 180 holds (Oberth, 117,000) as the pilot's own ship is simpler, but it has no TransWarp drive, and the CEO's code then starts stocking spares and
+escorting it. Look at that first if SST fails.
+
+Watch: 00:45 to 00:53 had 10 busts in 266 steals (1 in 27), five by corp-e's 03 at -38,000 alignment. If that lasts, experience settles near 24 per hold, still
+just above what a full hull needs.
+
+## Thirty-second check-in (2026-12-29, 01:14 to 01:25 UTC)
+
+Written and tested, waiting for the next restart with loops 306 to 308:
+
+- 309: with other cargo aboard the steal script asked for more holds than were free, and the game cut "100" to "10". Corp-e's 03 stole ten holds at a time for
+  four and a half minutes, corp-e's 02 for two; the script booked full loads. It now never asks for more than the free holds.
+- 310: the steal ship trial (see GAME_X_LESSONS.md).
+
+Watch after the restart: does corp-e's 02 buy the Courier, does it keep its Saber BattleShip parked at home, does it survive with 15,000 fighters, and what does it
+earn a minute against corp-f's 03. Does the CEO's fleet cleanup leave the Saber alone.
+
+Open:
+
+- 01:01: corp-e's treasury passed 60 million, and its 03 became capture pilot. Each corp now has one pirate left that steals all the time.
+- Corp-f's 03, a pirate, still gathers citadel goods and carries colonists between two circuits: 7 minutes of Mass Upgrade before 00:50, ending in a
+  two-minute hang (build before loop 307), and four colonist loads after it. In a mixed corp that is the good CEO's work.
+
+## Thirty-third check-in (2026-12-29, 01:44 to 01:52 UTC)
+
+- 311: corp-e's CEO destroyed a corp-f fighter at its own farm (10997) while the two had a truce, and corp-f's CEO ended the truce three seconds later. The
+  movement scripts attacked any guard without a toll (`send "a9999*"`). They now back off from a truce partner's guard: `move.ts` marks the exit and takes
+  another, the express warps stop with "A truce partner's fighters block the way."
+
+Open:
+
+- A truce partner's fighter standing in one of our own farm sectors keeps our ships out of it. An express warp that meets one stops the script, and the agent
+  may send the same route again. Watch for that message.
+- The Courier trial (310) starts with this restart: corp-e's 02 had 3,749 experience at 01:40.
+
+## Thirty-fourth check-in (2026-12-29, 02:14 UTC, before the restarts)
+
+- 02:07: corp-f's capture pilot, interdictor on, stood in 17956 with 102,372 fighters as corp-e's CEO (63,945) passed through. The CEO was held for a moment
+  and lost nothing. With no truce, either capture pilot can now meet the other corp's ships, and nothing decides yet whether to attack one or keep clear.
+
+## Thirty-fifth check-in (2026-12-29, 02:44 to 02:55 UTC)
+
+Waiting for the next restart:
+
+- 312: the steal ship buys its holds at the first visit to StarDock. Corp-e's 02 left in a new Courier with 50 of 180 holds (the arming rule skips holds for
+  a bare ship) and stole less than in its Saber until a later refit.
+- 313: a pirate in the steal ship gets no escort and no spare trade ships, whatever its role. The Courier has no TransWarp drive.
+
+Open:
+
+- While corp-e's 02 is in the Courier, corp-e's defender cannot answer a strike call (no TransWarp) and has about 3,000 fighters, not 60,000.
+- Judge the Courier trial once it has full holds: credits a minute against corp-f's 03, busts, and whether it survives.
+
+## Thirty-sixth check-in (2026-12-29, 03:14 to 03:25 UTC)
+
+- The Courier trial works: from 02:53 to 03:14 corp-e's 02 made 433 steals at 126 holds, 9 busts, +7,079,752 (corp-f's 03, with 57 holds: 70 steals,
+  5 busts, +520,901). 03's busts are luck: 80 in 3,337 steals over the day.
+- 314, waiting for the next restart: a pirate in the steal ship banks from 3,000,000. 02 kept the 20,000,000 line of its "defender" role.
+
+## Thirty-seventh check-in (2026-12-29, 03:44 to 03:50 UTC)
+
+- 315: the capture pilot's combat journal now says how many holds a kill gave back ("Salvaged N holds from the kill."), from every kill. First step of the
+  salvage measurement for two-ship SST.
+- The truce is back: corp-f offered at 03:28, corp-e accepted by 03:34.
+- Corp-e's 02 carried 11.3M in the Courier at 03:44; 314 (banks at 3M) goes live with the 04:18 restart.
+
+Open:
+
+- Before a furb is attacked by our own pilot: see the game's wording for an unmanned ship in the attack list. `AttackAlienAsync` chooses by the owner's name, so
+  "CalaxMiris's" could also be the CEO's flagship. Never attack our own ship by owner name alone.
+- Corp-e's 02 busted 13 times in 364 steals from 03:14 to 03:44 (1 in 28, against 1 in 48 the window before). Watch it.
+
+## Thirty-eighth check-in (2026-12-29, 04:14 to 04:28 UTC)
+
+- Corp-e restarted at 04:22 with 312 to 315. Its 02 banked 9,709,332 at 04:23 and kept 1,000,000, so 314 works.
+- 03:45 to 04:14: 559 steals, 12 busts (1 in 47). Corp-e's 02: 306 steals, +4,348,766, 5 busts, so the 1 in 28 of the window before was chance.
+- 07:00 UTC tax: check the pirates' cash before it, corp-f's too (no treasury deposit from its pirates since 01:36; one held 1,525,025 at 04:14).
+
+## Thirty-ninth and fortieth check-ins (2026-12-29, 04:44 to 05:19 UTC)
+
+- 04:45 to 05:14: 589 steals, 16 busts (1 in 37). Corp-e's 02: +4,359,810, 7 busts, in the Courier.
+- Corp-e's CEO logs "Decision cycle stuck 100s in routine WorkHomeCitadel" while it is only ferrying: 93 holds a trip against 10,000 Fuel Ore (2,418 delivered at
+  05:14). The ferry sets no activity between trips, and the CEO does nothing else for minutes. Both are worth fixing: a status per trip, and a hull with more
+  holds, or a port purchase, when the need is this large.
+- Added `AttackUnmannedAsync` (nothing calls it yet). Step 1 of SST still needs: the CEO's buy and tow of a personal ship, and 02's attack on it.
+
+## Forty-first check-in (2026-12-29, 05:44 to 05:47 UTC)
+
+- 05:15 to 05:44: 807 steals, 27 busts (1 in 30), worse than the 1 in 37 to 47 before. 9ecb07-03: 15 busts in 540. One window; watch.
+- The ferry now sets a status per trip and is not reported as stuck (not yet deployed).
+- 9ecb07-01's Mass Upgrade "still at work" for 20 minutes was its normal run limit, ending 05:46; it took the CEO's cash from 1,430,000 to about 56,000.
+
+## Forty-third check-in (2026-12-29, 06:14 to 06:59 UTC)
+
+- Corp-e's 02 stole by hand from 06:00 to 06:52: "0 by script", 19 to 29 steals in 20 minutes against hundreds. The skip was silent. It now logs its reason.
+- Restarted corp-e at 06:52 to 06:55. The reasons seen: "no pair of neighbouring ports within 12 hops" from 4512 and 11610, then a pair from 7034; and "0 to 51
+  Equipment aboard of the 180". Script run at 06:58: 40 steals in 0.6 minutes.
+- Open: `FindStealPairAsync` ignores how much Equipment the two ports hold. 11650/9529 gave 51 holds a steal to a 180-hold Courier, and 51 aboard is under the
+  half-load the script needs, so it drops back to stealing by hand. Prefer pairs with stock, or let the script run on the smaller load.
+- Open: why some sectors find no pair within 12 hops is not explained.
+- One Corp Strategist call for corp-e failed with an empty response (06:33).
+- The waiting furb and ferry changes are live for corp-e, not for corp-f.
+
+## Forty-fourth check-in (2026-12-29, 06:59 to 07:21 UTC)
+
+- Corp-e's 02 logged "no pair of neighbouring ports within 12 hops" 25 times; other pilots found pairs. It holds 101 ports as busted, 24 hours each. The message
+  now counts buying ports and blocked ones. Open: whether Game X clears busts at the 07:00 UTC extern or 24 hours after each bust.
+- Fixed: the CEO was offered, and took, "buy goods the home citadels lack" right after the ferries brought them, while the strategist was told they lack no goods.
+- Both changes are tested and not yet deployed.
+
+## Forty-fifth and forty-sixth check-ins (2026-12-29, 07:40 to 08:15 UTC)
+
+- 07:45 to 08:14: 1,115 steals, 30 busts (1 in 37). Corp-f's 03 on the new build: 897 steals, +8,547,163.
+- Corp-f's 03 failed three trades at 08:01 to 08:04 with "multiple new port-trade prompts before replying"; none after. Watch.
+- Corp-f's CEO was in a dead end behind an avoided sector (29974, only warp 110). The mover's own escape handled it at 08:13:33.
+- Corp-e restart queued for 08:55 (bust reset, shopping fix, blocked-port counts).
+
+## Forty-seventh check-in (2026-12-29, 08:15 to 09:03 UTC)
+
+- Corp-e restarted at 08:55 to 08:58; its 02 ran the steal script again at 09:01 (pair 21/29400).
+- OPEN, needs a decision: corp-f's CEO is trapped in dead end 29974 since at least 08:19. The only warp, 110, holds one corp-e toll fighter; the toll is 5 credits
+  and the CEO has 3; the truce means it retreats instead of attacking. No pilot can hand another credits yet.
+- Prevention still to build: never spend the purse below a toll reserve (Mass Upgrade spends nearly everything).
+- Corp-f's 03 had 9 busts in 10 minutes (08:31 to 08:40; experience 3,177 to 1,149). Its rate since 07:00 is 1 in 36, like the others: a bad streak.
+  Haul size made no difference in 17,000 steals (1 in 26 to 52 across experience-per-hold bands, no trend).
+
+## Forty-eighth check-in (2026-12-29, 09:03 to 09:18 UTC)
+
+- Corp-f's CEO is still in 29974 with 3 credits. Its Defiant has a TransWarp drive and 0 Fuel Ore.
+- Added the toll purse: at home with under 10,000 credits and a treasury of 1,000,000 or more, a pilot draws 10,000. Not yet deployed.
+- Possible rescue without sending credits: the escort tow. A corp mate with TransWarp jumps to the CEO's own fighter in 29974 and tows it home. It needs a new
+  request path (the current one wants a port in the sector), and the CEO must first leave all its fighters in the sector.
+
+## Forty-ninth check-in (2026-12-29, 09:18 to 09:50 UTC)
+
+- Corp-f's CEO was still in 29974 (no longer even trying to leave). Added the transporter escape and restarted corp-f to deploy it; watch that the CEO beams
+  to Peregrine 01 about 15 minutes after joining, draws the toll purse, and does not transport straight back into the trap.
+- The tow rescue is not needed.
+
+## Fiftieth check-in (2026-12-29, 09:55 to 10:27 UTC)
+
+- The planned corp-f restart was called off (CEO could not dock), so it was done at 10:19 with the CEO left in 29974.
+- Corp-f's 02 and corp-e's 03 had held each other in 11110 with their ship interdictors. The restart freed them. Fix (not yet deployed): a held hunter drops its
+  generator at the next prompt and leaves it off for 10 minutes.
+- Watch: CEO beams out about 15 minutes after 10:26; toll purse draws; no return into the trap.
+
+## Fifty-first check-in (2026-12-29, 10:27 to 10:50 UTC)
+
+- The trap rescue ran at 10:40 and failed: the transport picks only ships within 0 hops unless told the distance. Fixed; corp-f restart queued for 12:15.
+- Radio lines that repeat each other are generated but withheld by the echo filters (none of the sampled ones were transmitted). No change.
+
+## Fifty-second check-in (2026-12-29, 10:50 to 11:15 UTC)
+
+- Stealing 1 bust in 43; 449 "0 Equipment aboard" skips are ordinary visits with no load. No code change.
+- The candidate noted here (upgrade a short port and steal) is withdrawn: it raises alignment, and no run has ended on a short port.
+
+## Fifty-third check-in (2026-12-29, 11:15 to 11:45 UTC)
+
+- Stealing 1 bust in 36. CEO beam still fails on the old build, as expected; the fix deploys at 12:15.
+- Watch: "multiple new port-trade prompts before replying" (2 in 30 min; no response sent, the next cycle carries on).
+
+## Fifty-fourth check-in (2026-12-29, 11:45 to 13:05 UTC)
+
+- Corp-f restarted at 12:43. The CEO beamed home at 12:59 and the toll purse drew 10,000: both worked in the game.
+- Open: the Defiant with about 64,500 fighters is still in 29974. Watch whether the CEO goes back for it, buys a replacement, or walks into the trap again.
+  A planet-less dead end reached only past a truce partner's toll fighter is a sector routing should not send a CEO into.
+
+## Fifty-fifth check-in (2026-12-29, 13:05 UTC)
+
+- Ran minutes after the fifty-fourth: nothing new to review. No code change, no restart.
+- Next evil step is still the SST salvage measurement (CEO tows a cheap ship of known holds home; 02 attacks it and records the holds salvaged).
+
+## Fifty-sixth check-in (2026-12-29, 13:05 to 13:15 UTC)
+
+- Stealing 1 bust in 84. One landing failure on Farm 1 (corp-f's 02, 13:05), not repeated. No code change, no restart.
+- SST salvage: the furb ship must be bought personal, not corporate (GAME_X_LESSONS).
+
+## Fifty-seventh check-in (2026-12-29, 13:15 to 13:48 UTC)
+
+- Corp-e 02 found no steal pair within 12 hops (busted ports) and stole by hand: search widened to 30.
+- Strategist lessons restated treasury totals and once advised going neutral: filtered. The prompt still asks each lesson to quote a figure and to write no count.
+- Corp-e restarted to deploy these with the toll purse, trap escape and interdictor fixes.
+
+## Fifty-eighth check-in (2026-12-29, 13:48 to 14:15 UTC)
+
+- Corp-e restarted at 13:49; 02 runs the steal script again. 35 model calls, none failed.
+- Strategist lessons are still often passing states ("banking 11M+ in a single hour", "during the next 3 hours", "-30k to -74k alignment"): the model ignores
+  "never a count". A filter cannot catch every wording; consider expiring lessons after a few hours, or asking for lessons on fewer reviews.
+  Corp-f still sends its old treasury totals until its next restart.
+
+## Fifty-ninth check-in (2026-12-29, 14:15 to 14:48 UTC)
+
+- Stealing 1 bust in 32. Two one-off "requires a Command prompt" errors.
+- Time-bound remarks ("in a single hour", "next 3 hours", "remains active at") are now treated as passing state, not lessons. Not yet deployed; no restart for this alone.
+
+## Sixtieth check-in (2026-12-29, 14:48 to 15:15 UTC)
+
+- Stealing 1 bust in 52, no deaths, 11 model calls none failed. No code change, no restart.
+
+## Sixty-first check-in (2026-12-29, 15:15 to 15:45 UTC)
+
+- Stealing 1 bust in 41, no deaths.
+- One fight worked against evil play: corp-f 03 answered a strike call on a Ferengi (+1,625 alignment, +3,290 experience). The only such gain today;
+  if it recurs, have evil corps strike alignment-raising aliens only when fired upon or defending home.
+
+## Sixty-second check-in (2026-12-29, 15:45 to 16:15 UTC)
+
+- Stealing 1 bust in 26. A second Ferengi fight (corp-f 02 grid hunt, 15:58): +224 alignment, +5,226 experience and a captured Marauder.
+  Decided not to restrict evil hunts: alignment regained this way is tiny beside the experience and ships.
+
+## Sixty-third check-in (2026-12-29, 16:15 to 16:45 UTC)
+
+- Stealing 1 bust in 36, no deaths, 30 model calls none failed. No code change, no restart.
+- Long planet trades log nothing while they run and show as "Decision cycle stuck"; corp-f CEO at 16:40 was still working.
+
+## Sixty-fourth check-in (2026-12-29, 16:45 to 17:18 UTC)
+
+- Stealing 1 bust in 30, no errors, 136 model calls none failed.
+- Corp-f earner mode came on from 16:51 to 17:11: a deposit on Halcyon (Farm 1 away) was read as the whole treasury. Fixed (deposit reports from other planets
+  are ignored), not yet deployed. Still open: the depositor also takes that planet as its treasury name until the CEO reposts the farm names.
+
+## Sixty-fifth check-in (2026-12-29, 17:18 to 17:44 UTC)
+
+- Stealing 1 bust in 36, no deaths, earner mode stayed off. One World Trade script failed to stay loaded (corp-f 02, 17:38) and ran on the next try.
+- No code change, no restart.
+
+## Sixty-sixth check-in (2026-12-29, 17:44 to 18:17 UTC)
+
+- Stealing 1 bust in 42, no deaths, 139 model calls none failed.
+- Two corp-e pilots collided writing developer-feedback.jsonl and one action failed. The append now retries, then drops the note. Not yet deployed.
+
+## Sixty-seventh check-in (2026-12-29, 18:17 to 18:45 UTC)
+
+- Stealing 1 bust in 38, no deaths, 164 model calls none failed. Interdictor holds (corp-f 03, 18:19 to 18:21) cleared themselves.
+- No code change, no restart.
+
+## Sixty-eighth check-in (2026-12-29, 18:45 to 19:20 UTC)
+
+- Stealing 1 bust in 45, no deaths, 169 model calls none failed.
+- The corps collided: corp-f 03 ran at corp-e home fighters (146,312, sector 9868) 17 times on its way to steal port 18520, and each side interdictor held
+  ships. It ended by 19:08. A move whose fighter encounter never ends now marks the way hostile. Not yet deployed (nor are the treasury and feedback fixes).
+- Open: steal trips are planned with no notion of a rival home; only a failed attempt teaches it.
+
+## Sixty-ninth check-in (2026-12-29, 19:20 to 19:47 UTC)
+
+- Stealing 1 bust in 44, no deaths, 157 model calls, 1 empty answer. No code change, no restart (three fixes still wait for one).
+- Corp-e 01 (CEO) is slow back to stealing after a bust (about 7 minutes against 2 for 02): it colonizes between runs and often has no Fuel Ore for the TransWarp.
+
+## Seventieth check-in (2026-12-29, 19:47 to 20:15 UTC)
+
+- Stealing 1 bust in 35, no deaths, 148 model calls none failed. No code change, no restart (three fixes still wait for one).
+
+## Seventy-first check-in (2026-12-29, 20:15 to 20:50 UTC)
+
+- Stealing 1 bust in 44, no deaths, no failed model calls.
+- Corp-f 03 fled a Ferengi Marauder at 20:28 and set out for it again at 20:44 (a fled sector rested only 15 minutes). The alien is now left alone an hour.
+- Open: the capture pilot switches between hunting and stealing, and hunting fuel fills the holds a steal needs.
+- Corp-f restart started to deploy the treasury, feedback, fighter-wall and fled-alien fixes; corp-e next, after corp-f is back.
+
+## Seventy-second check-in (2026-12-29, 20:50 to 21:16 UTC)
+
+- Corp-f restarted at 21:01 with the fixes; all three active. Stealing 1 bust in 58 since, 79 model calls none failed, no deaths.
+- Corp-f 03 holds between steal circuits when no prey is in reach (role rule); the watchdog asks for recovery about once a minute while it does.
+- Corp-e restart started for the same fixes.
+
+## Seventy-third check-in (2026-12-29, 21:16 to 21:45 UTC)
+
+- Corp-e restarted at 21:19 with the fixes; both corps now run them, all six pilots active.
+- Since 21:20: stealing 1 bust in 32, no deaths, no failed actions, 26 model calls none failed. No code change; no new tactic while the fixes settle.
+
+## Seventy-fourth check-in (2026-12-29, 21:45 to 22:18 UTC)
+
+- Stealing 1 bust in 34, no deaths, 32 model calls none failed.
+- Prompt audit: the reflex layer proposed lowering PlayEvil for taking most cycles, and the corp-f strategist turned that into lessons. PlayEvil now counts as a
+  member own job, may not be lowered in an evil game, and lessons about cycle shares are dropped. Not yet deployed.
+
+## Seventy-fifth check-in (2026-12-29, 22:18 to 22:45 UTC)
+
+- Stealing 1 bust in 47, no deaths, no failed actions, 29 model calls none failed. No code change, no restart (the PlayEvil fix waits).
+
+## Seventy-sixth check-in (2026-12-29, 22:45 to 23:15 UTC)
+
+- Stealing 1 bust in 35, no deaths, 33 model calls none failed. Corp-f 03 met the Ferengi Marauder again at 22:50 and fled; no trip back to it since.
+- Corp-f strategist repeated the lower-PlayEvil lesson; the fix for it is not yet deployed. No code change, no restart.
+
+## Seventy-seventh check-in (2026-12-29, 23:15 to 23:45 UTC)
+
+- Stealing 1 bust in 50, no deaths, 25 model calls none failed. A few port-trade prompt skips; one steal script on corp-e 01 stopped for inactivity (second since 21:00).
+- No code change, no restart (the PlayEvil fix waits).
+
+## Seventy-eighth check-in (2026-12-29 23:45 to 2026-12-30 00:15 UTC)
+
+- Stealing 1 bust in 66, no deaths, no failed actions, 59 model calls none failed. Midnight passed without trouble.
+- No code change, no restart (the PlayEvil fix waits). Busts clear at 07:00.
+
+## Seventy-ninth check-in (2026-12-30, 00:15 to 00:45 UTC)
+
+- Stealing 1 bust in 31, no deaths, 45 model calls none failed. No code change, no restart.
+- Corp-f 03 (capture pilot) ran one steal script in 29 minutes: with no prey it paces between home and Great Julian, short of strike Fuel Ore on its cooldown.
+  Options: let an idle capturer steal continuously, or lift the fuel-run cooldown while idle. Either trades hunting readiness for income.
+- The strategist lesson to lower PlayEvil has not turned into an actual hold.
+
+## Eightieth check-in (2026-12-30, 00:45 to 01:15 UTC)
+
+- Stealing 1 bust in 32, no deaths, 25 model calls none failed. No code change, no restart.
+- Corp-e 02 (steal ship) mostly found no pair of neighbouring ports: 247 of 1181 known buying ports busted or set aside, and its stealing fell to about a
+  quarter. The search reads correctly; pairs are probably used up until busts clear at 07:00 (not counted independently).
+  Idea: a script run between two ports a few warps apart, or a second hunting ground, when pairs run out.
+
+## Eighty-first check-in (2026-12-30, 01:15 to 01:50 UTC)
+
+- Stealing 1 bust in 39, no deaths, 10 model calls none failed. No code change, no restart.
+- Corp-e 02 has no steal pair left, now counted on its own map: 328 two-way pairs of buying ports, 277 busts still standing, 0 pairs free. It steals by hand
+  at single ports meanwhile (about 4.9M banked an hour against about 20M). Busts clear at 07:00.
+- Next improvement: let the script work two free ports two warps apart (612 ports have such a partner). It needs the script to get through the middle sector,
+  including its tolls and guards, so it needs care and a test. SST with two ships is the other way round the same limit.
+
+## Eighty-second check-in (2026-12-30, 01:50 to 02:25 UTC)
+
+- Stealing 1 bust in 62, no deaths, 12 model calls none failed. Corp-f 01 Mass Upgrade left an unrecognised prompt unanswered for 166 s once (02:14).
+- Built the two-warp steal pair: used when no neighbouring pair is free, each warp its own move. Corp-e 02 had 0 adjacent and 241 two-warp pairs free.
+  Script and pair search tested; not yet seen in game. Corp-e restart started to deploy it (with the PlayEvil fix); corp-f still waits.
+
+## Eighty-third check-in (2026-12-30, 02:25 to 02:55 UTC)
+
+- Two-warp steal pairs work in game (corp-e 02: runs of 38, 40, 40 and 31 steals on such pairs). Stealing 1 bust in 37, no deaths, 24 model calls none failed.
+- Fixed, not yet deployed: the steal script had no answer to "Do you really want to warp there?" for a sector marked to be avoided (corp-e 01, 02:30, 2 min).
+- OPEN, needs the user: corp-f 01 (CEO) has been stuck since about 00:57 between two corp-e toll posts of 1 fighter, with no credits for the 5 credit toll. The truce says pay.
+  Retreating lands at the other post; the agent retries every 30 s. Mass Upgrade spent the ship down to 13 credits first.
+- To do: Mass Upgrade must leave money for tolls (its moveProduct.ts check does not stop the buying); a trapped ship should be reported, not retried.
+
+## Eighty-fourth check-in (2026-12-30, 02:55 to 03:20 UTC)
+
+- Stealing 1 bust in 49, no deaths, 9 model calls none failed. Corp-f 01 still trapped between the two toll posts (waiting for the user).
+- Fixed, not yet deployed: a Mass Upgrade is stopped when a port report shows under 30,000 credits aboard, so the ship keeps toll money.
+  Also waiting for the next restart: the avoided-sector answer in the steal script.
+
+## Eighty-fifth check-in (2026-12-30, 03:15 to 03:50 UTC)
+
+- Stealing 1 bust in 38, no deaths, 74 model calls since 02:00 none failed. Corp-f 01 still trapped (waiting for the user).
+- Prompt audit: the CEO digest listed villain aliens as threats with nothing saying they are not prey; corp-f raised its hunt budget for them.
+  The strike calls did not check rank either: corp-f 03 called one on a Pirate Tan'gapar at 00:06. Fixed both, not yet deployed.
+- Corp-f still advises lowering PlayEvil in its lessons; the filter for that waits on its restart.
+- Waiting for the next restart: avoided-sector answer, Mass Upgrade money floor, villain strikes, and for corp-f the PlayEvil protections.
+
+## Eighty-sixth check-in (2026-12-30, 03:45 to 04:20 UTC)
+
+- Stealing 1 bust in 36, no deaths. 12 model calls, 1 failed: the CEO strategist ran on to 16,000 characters repeating itself, and the reply was not valid JSON (04:05).
+- Corp-f 02 had 5 busts in 84 steals, about three times the usual rate; watch it. Corp-f 01 still trapped (waiting for the user).
+- Added, not yet deployed: a ship whose stalled prompt cannot be recovered 10 times in a row writes a "Stranded" journal entry.
+
+## Eighty-seventh check-in (2026-12-30, 04:15 to 04:45 UTC)
+
+- Stealing 1 bust in 50, no deaths, 13 model calls none failed. No restart: none of the waiting fixes has been needed on corp-e since.
+- Corp-f 02: 2 busts in 139 steals, so the earlier 5 in 84 was chance. Steals are already capped at experience / factor - 1 holds, as SupG's script does.
+- Corp-f 01 still trapped (waiting for the user).
+
+## Eighty-eighth check-in (2026-12-30, 04:45 to 05:15 UTC)
+
+- Stealing 1 bust in 42, no deaths, 15 model calls none failed. Corp-e 02: 11 busts in 286 steals, each at a different port; watch it.
+- Corp-f 01 (CEO), worse than recorded before: no journal entry or strategist review since 00:57, so corp-f has had no CEO direction for over four hours.
+  The activity log stops at 04:56:37, but its terminal still answers the toll every 15 seconds and loses about a fighter per retreat (57,814 left).
+  Not established: whether a script or the agent is typing; "stopped: no game activity" at 00:57 may not have stopped Mass Upgrade.
+
+## Eighty-ninth check-in (2026-12-30, 05:15 to 05:45 UTC)
+
+- Stealing 1 bust in 39, no deaths; no stalled runs on corp-e, so no restart. No code change.
+- Corp-f 01: the agent is what keeps answering the toll (its recovery fails every 30 s); still waiting for the user. About 240 fighters an hour go in retreats.
+
+## Ninetieth check-in (2026-12-30, 05:45 to 06:15 UTC)
+
+- Stealing 1 bust in 46, no deaths, 18 model calls none failed. Corp-f 01 still trapped (waiting for the user).
+- Corp-e restart started: its CEO strategist was again advising a strike on a villain (Tan'gapar), which the waiting label fix corrects. It also
+  deploys the avoided-sector answer, the Mass Upgrade money floor and the stranded alert.
+
+## Trapped-ship escape (2026-12-30, 06:45 UTC, user approved)
+
+- A ship that cannot pay a toll, retreats and meets another post now destroys one token post (10 fighters at most), truce or not, preferring a sector with
+  a way onward. Tested (1,982 pass); corp-f restart started to apply it. Whether it frees corp-f 01 is still to be seen, as is what it does to the truce.
+
+## Toll decision by the CEO's model (2026-12-30)
+
+- A ship trapped at a toll it cannot pay now asks the CEO's model (attack, retreat or wait); the fixed escape rule answers if the model does not.
+  Not yet seen live: restart each corp at its next warranted restart, not sooner than about two hours after its last (server login limit).
+- The same model question could cover truce-breaking tolls that are not a trap (refused payment on purpose). Today those stay fixed code.
+- MTC attacked a truced corp's posts at login, before the agent told it of the truce (corp-f, 07:26). Fixed: nothing is attacked until told.
+- "Wait" lasts 10 minutes and the recovery loop retries every 30 s, so a long wait can also raise the "Stranded" journal entry.
+
+## Goods for citadels are bought with treasury money (2026-12-30)
+
+corp-f had 155M banked, but its CEO bought citadel goods only with the credits aboard (535,000), so Farm 1 stayed short of level 6.
+The CEO now takes up to 10M aboard before a gathering run when the treasury holds 50M or more. Check after corp-f restarts that the run
+buys the Equipment and Organics and that Farm 1 starts its interdictor.
+At 10:04 UTC, before that restart, Farm 1 was already building its interdictor (gathering runs on the CEO's own credits). The draw
+still matters for corp-f's level 4 planets.
+
+## A gathering script stuck at a toll on the way back (2026-12-30 10:32)
+
+move.ts stopped watching for tolls once it retreated from a truced corp's guard, so a toll post on the way back got no answer. Fixed.
+Still open: after the recovery answered, a second prompt ("Option? (A,D,I,R,S,?)", a defensive fighter) stayed two minutes with no
+server output until the connection dropped at 10:36:53; the reconnect cleared it. Cause unknown; look again if it recurs.
+
+## A capture pilot stalled 16 minutes after fleeing (2026-12-30 11:18-11:38)
+
+corp-f 03 fled a 63,000-fighter alien at 15121 with no shields. A strike-call fuel trip replaced its re-arm trip (fixed, applies at the
+next restart). Still open: all routes crossed 15121, and the home fallback came only after its 20-minute rest. Look again if it recurs.
+
+## The capture ship's interdictor also pins truce partners (2026-12-30 17:42)
+
+corp-e 03 hunts with the Interdictor Generator ON the whole time (user, 2026-11-26). Under a truce it also holds the other corp's ships:
+corp-f's CEO met it in 24448 ("holds you fast"), stalled for over 100 seconds with their gathering script and then carried on. Left as it is.
+An option if it recurs: switch it off while a truced corp's ship is in the sector.
+
+## The CEO spends long stretches gathering for outlying farms (2026-12-30 20:25-20:44)
+
+corp-f's CEO ran Mass Upgrade for the 21099 farm citadels for 19 minutes and more (120 purchases, still going), saying nothing to the harness
+meanwhile. The home citadels need only colonists then, so colonizing waits. To look at: measure the share of the CEO's time, and cap one
+run or rank home colonizing above outlying farms.
+
+## "Buying Fuel Ore requires a verified Command prompt" keeps recurring (2026-12-30)
+
+Seen about once a half hour on the capture pilots (corp-e 03, corp-f 03) during MoveTo actions. The pilot recovers on the next cycle. To look
+at: which screen is up when the strike-fuel purchase starts, and wait for the Command prompt instead of failing the action.
+
+## A strategist lesson can outlive its facts (2026-12-31 00:56)
+
+corp-e's strategist called outfitting TransWarp drives "the immediate priority" though the facts sent said both drives are FITTED. Among them
+stood a learned line, "Keep huntBudgetShare at 0.03-0.04 while outfitting TransWarp assets", written before the drives were in. To look at:
+expire learned lines whose condition has passed, or date them in the prompt.
+
+## The avoided-sector question can still stop a move (2026-12-31 01:36)
+
+corp-e's CEO, travelling to steal pair sector 10096, met "Do you really want to warp there?" on a move the travel step had not marked
+as chosen on purpose. The move failed, was declined, and a TransWarp took over four seconds later. To look at if it recurs: which mover sent
+it, and whether that sector was on the game's avoid list but not the corp's.
+
+## The capture pilot can still hold after buying Equipment (2026-12-31 02:50-03:14)
+
+With the ship re-read after each purchase, 2 of 19 purchases on corp-f were still followed by over 30 s before the next move (before: 13 of 70),
+and the mean wait did not change (about 14 s). In one, corp-f 03 held for 87 s with no Fuel Ore, strike calls paused and Fuel Ore to restock.
+To look at: what decides "Holding" there while there is Equipment to steal with.
+
+- Seen 2027-01-01 07:09-07:16 UTC, not yet investigated: corp-e 02 sell-steal-move between 22371 and 6879 twice ended "late (no game activity for 2 minutes)" with 0 steals; corp-f 02 and 03 logged 21-minute steal circuits with 0 steals.
+
+- Truce lines: the game's corporation list (who is CEO of what) is not read, so a speaker cannot be checked against the other corporation. Whoever first offered or agreed is the only one heard while the offer or truce stands; before that, any player who names the corporation is taken to speak for it.

@@ -138,6 +138,32 @@ public static class CitadelTreasury
 public static class CombatText
 {
     /// <summary>
+    /// The cargo holds a kill gave back: "You destroyed the ship and salvaged these cargo holds:", then "17 with equipment" and the like. It is
+    /// what a furb is measured by (user, 2026-12-29).
+    /// </summary>
+    public static int SalvagedHolds(IEnumerable<string> lines)
+    {
+        int holds = 0;
+        bool listing = false;
+        foreach (string line in lines)
+        {
+            if (line.Contains("salvaged these cargo holds", StringComparison.OrdinalIgnoreCase))
+            {
+                listing = true;
+            }
+            else if (listing && System.Text.RegularExpressions.Regex.Match(line, @"^\s*(?<n>\d+)\s+(with\s|empty)") is { Success: true } held)
+            {
+                holds += int.Parse(held.Groups["n"].Value, System.Globalization.CultureInfo.InvariantCulture);
+            }
+            else if (line.Trim().Length > 0)
+            {
+                listing = false;
+            }
+        }
+        return holds;
+    }
+
+    /// <summary>
     /// Whether a round's text says the enemy ship was destroyed. Our own ship's loss is not that (observed 2026-12-01 21:49:
     /// "For getting blown up, you lost 8354 experience points" and "Ferengi Sereb destroyed your Soyuz Destroyer!!!" were
     /// journaled as "the enemy ship was destroyed").

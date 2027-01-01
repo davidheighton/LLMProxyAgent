@@ -157,8 +157,15 @@ public sealed class CommsMemory
         }).ToArray();
     }
 
-    /// <summary>A note of one word tells nothing about anyone: corp-a's defender had kept "Vexala" as its note on two people.</summary>
-    private static bool SaysSomething(string note) => note.Trim().Contains(' ');
+    /// <summary>
+    /// A note of one word tells nothing about anyone: corp-a's defender had kept "Vexala" as its note on two people. Nor does the time since they
+    /// first spoke ("just now", "earlier today"), nor a line somebody said ("CalisLysax: I gave you 250,000 credits."), both seen on 2026-12-28.
+    /// </summary>
+    private static bool SaysSomething(string note) => note.Trim().Contains(' ') && !NoNote.IsMatch(note);
+
+    private static readonly Regex NoNote = new(
+        @"^\s*(?:(?:just now|within the hour|an hour or two ago|earlier today|yesterday|\d+ days ago|last week|weeks ago)\W*$|[\w-]+: (?:I|I've|I'm|I'll|I'd|We|We've|We're|You|You're)\b)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     /// <summary>
     /// Whether a note tells of this person: it does not name only somebody else, and no other person's note says the same. The model wrote one

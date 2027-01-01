@@ -38,13 +38,15 @@ public static class CorpDirectives
     /// refuses the rest: offered "colonizer" for its only earner, corp-d's strategist asked for it at 00:28 and again at 00:46 (2026-12-28).
     /// </summary>
     public static IReadOnlyDictionary<string, string[]> RoleOptions(string ceo, string? capturePilot, IEnumerable<string> members,
-        IReadOnlyDictionary<string, string>? roles = null, bool colonizing = true) =>
+        IReadOnlyDictionary<string, string>? roles = null, bool colonizing = true, bool pirates = false) =>
+        // In a corp with pirates the members are its pirates and the CEO colonizes: corp-f's strategist wanted its only thief for a colonizer
+        // (2026-12-28 10:37).
         members.Where(id => !string.Equals(id, ceo, StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToDictionary(id => id, id => string.Equals(id, capturePilot, StringComparison.OrdinalIgnoreCase)
                 ? new[] { CorpFleetPlanner.RoleEarner, CorpFleetPlanner.RoleCapturer }
-                : OnlyOneOf(id, CorpFleetPlanner.RoleEarner, roles) || colonizing && OnlyOneOf(id, CorpFleetPlanner.RoleColonizer, roles) ? ["keep"]
-                : AssignableRoles.Order(StringComparer.Ordinal).Prepend("keep").ToArray(), StringComparer.OrdinalIgnoreCase);
+                : OnlyOneOf(id, CorpFleetPlanner.RoleEarner, roles) || colonizing && !pirates && OnlyOneOf(id, CorpFleetPlanner.RoleColonizer, roles) ? ["keep"]
+                : AssignableRoles.Where(role => !pirates || role != CorpFleetPlanner.RoleColonizer).Order(StringComparer.Ordinal).Prepend("keep").ToArray(), StringComparer.OrdinalIgnoreCase);
 
     private static bool OnlyOneOf(string member, string role, IReadOnlyDictionary<string, string>? roles) =>
         roles?.Where(pair => string.Equals(pair.Value, role, StringComparison.OrdinalIgnoreCase)).Select(pair => pair.Key).ToArray() is [var only] &&

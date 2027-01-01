@@ -462,6 +462,46 @@ internal sealed class MtcFreshAdjacentSectorProvider(
                 : null;
     }
 
+    public Task<IReadOnlyList<int>> GetEmptyDeadEndsAsync(int sector, int maxHops, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        if (database is null || sector < 1 || sector > database.SectorCount || maxHops < 0)
+        {
+            return Task.FromResult<IReadOnlyList<int>>([]);
+        }
+        var hops = new Dictionary<int, int> { [sector] = 0 };
+        var frontier = new Queue<int>();
+        frontier.Enqueue(sector);
+        var found = new List<int>();
+        while (frontier.Count > 0)
+        {
+            int current = frontier.Dequeue();
+            if (database.GetSector(current) is not { } data)
+            {
+                continue;
+            }
+            if (current > 10 && current != sector && data.WarpCount <= 1 && data.Warp.Count(warp => warp > 0) == 1 &&
+                data.SectorPort is null or { Dead: true } && data.PlanetNames.Count == 0 && data.Fighters.Quantity == 0 &&
+                !data.Constellation.Contains("Federation", StringComparison.OrdinalIgnoreCase))
+            {
+                found.Add(current);
+            }
+            if (hops[current] >= maxHops)
+            {
+                continue;
+            }
+            foreach (ushort warp in data.Warp)
+            {
+                if (warp > 0 && warp <= database.SectorCount && hops.TryAdd(warp, hops[current] + 1))
+                {
+                    frontier.Enqueue(warp);
+                }
+            }
+        }
+        return Task.FromResult<IReadOnlyList<int>>(found);
+    }
+
     public Task<IReadOnlyList<int>> GetBubbleSectorsDeepestFirstAsync(
         int sector,
         CancellationToken cancellationToken = default)
@@ -496,6 +536,15 @@ internal sealed class MtcFreshAdjacentSectorProvider(
         Core.ModDatabase? database = getDatabase();
         Core.SectorData? data = sector > 0 && database is not null && sector <= database.SectorCount ? database.GetSector(sector) : null;
         return Task.FromResult(IsSmallTollSector(data));
+    }
+
+    public Task<bool> IsSmallRaceGuardSectorAsync(int sector, long ourFighters, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Core.ModDatabase? database = getDatabase();
+        Core.SectorData? data = sector > 0 && database is not null && sector <= database.SectorCount ? database.GetSector(sector) : null;
+        return Task.FromResult(data is not null && SectorOwners.IsSmallRaceGuard(data.Fighters.Owner, data.Fighters.Quantity, ourFighters,
+            data.MinesArmid.Quantity > 0 && !IsOurs(data.MinesArmid.Owner)));
     }
 
     private static bool IsSmallTollSector(Core.SectorData? data) => data is not null && SectorOwners.IsSmallToll(
@@ -1369,8 +1418,17 @@ internal sealed class MtcFreshAdjacentSectorProvider(
         int bestDistance = int.MaxValue;
         int bestPairDistance = int.MaxValue;
         int bestRoutePriority = int.MaxValue;
-        foreach ((int sellerSector, Core.Port sellerPort) in ports)
+        // Nearest seller first: once even the best cargo both ways could not pay as much per hop from there, no farther seller can win. Trying
+        // them all took 2 s with 15,000 known ports, and up to 15 s on a busy computer (2026-12-28), before each hop with empty holds.
+        long bestTrip = new[] { TradeProduct.FuelOre, TradeProduct.Organics, TradeProduct.Equipment }
+            .Max(product => PortTradeCompatibility.EstimateTripProfit(product, availableCredits, emptyHolds));
+        foreach ((int sellerSector, Core.Port sellerPort) in ports.OrderBy(port => fromHere.HopsTo(port.Key) ?? int.MaxValue).ThenBy(port => port.Key))
         {
+            if (fromHere.HopsTo(sellerSector) is not { } hopsToSeller ||
+                bestProductPriority == 0 && 2.0 * bestTrip / (hopsToSeller + 2) < bestProfitPerHop)
+            {
+                break;
+            }
             if (excludedTradeSectors?.Contains(sellerSector) == true)
             {
                 continue;

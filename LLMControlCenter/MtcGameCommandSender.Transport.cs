@@ -15,6 +15,8 @@ internal sealed partial class MtcGameCommandSender
 
     private static readonly Regex SectorAlienGuardLine =
         new(@"^\s*Fighters\s*:\s*(?<n>[\d,]+)\s*\((?:the Ferrengi|[^)]*\baliens?\b)[^)]*\)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex SectorRaceGuardLine =
+        new(@"^\s*Fighters\s*:\s*(?<n>[\d,]+)\s*\((?<who>The [^)]*)\)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex RivalFightersLine =
         new(@"^\s*Fighters\s*:\s*(?<n>[\d,]+)\s*\((?<who>[^)]*)\)\s*(?:\[(?<mode>[^\]]+)\])?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex CombatOddsLine =
@@ -1176,12 +1178,25 @@ internal sealed partial class MtcGameCommandSender
         };
     }
 
-    public async Task<CombatRoundResult> AttackAlienAsync(
+    public Task<CombatRoundResult> AttackAlienAsync(
         string agentId,
         int fighters,
         CancellationToken cancellationToken = default,
         string? targetName = null,
-        int? expectedEnemyFighters = null)
+        int? expectedEnemyFighters = null) =>
+        AttackOfferedShipAsync(agentId, fighters, cancellationToken, targetName, expectedEnemyFighters, accepts: null);
+
+    public Task<CombatRoundResult> AttackUnmannedAsync(string agentId, string owner, string hull, int fighters, CancellationToken cancellationToken = default) =>
+        AttackOfferedShipAsync(agentId, fighters, cancellationToken, targetName: null, expectedEnemyFighters: null,
+            accepts: offer => LLMSurvivingProxyAgent.Core.FurbTarget.Matches(offer, owner, hull));
+
+    private async Task<CombatRoundResult> AttackOfferedShipAsync(
+        string agentId,
+        int fighters,
+        CancellationToken cancellationToken,
+        string? targetName,
+        int? expectedEnemyFighters,
+        Func<string, bool>? accepts)
     {
         ValidateAgentId(agentId);
         if (fighters < 1)
@@ -1251,7 +1266,7 @@ internal sealed partial class MtcGameCommandSender
                         // A named target (an alien pilot read from the sector display) is matched by name only.
                         // Titles we do not know ("Merchant Prince Montor") stay in the parsed name while the prompt
                         // says "Attack Montor's Ruby Dagger": fall back to the name's last word.
-                        bool alien = targetName is { Length: > 0 }
+                        bool alien = accepts is not null ? accepts(match.Value) : targetName is { Length: > 0 }
                             ? match.Value.Contains(targetName + "'s", StringComparison.OrdinalIgnoreCase) ||
                               match.Value.Contains(targetName.Split(' ', StringSplitOptions.RemoveEmptyEntries)[^1] + "'s", StringComparison.OrdinalIgnoreCase)
                             : match.Value.Contains("Ferrengi", StringComparison.OrdinalIgnoreCase) ||

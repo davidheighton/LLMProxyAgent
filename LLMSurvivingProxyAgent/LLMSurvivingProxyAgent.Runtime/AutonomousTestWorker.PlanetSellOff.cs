@@ -399,7 +399,7 @@ public sealed partial class AutonomousTestWorker
                 // User rule: no deposit into an undefended citadel (as the treasury deposit itself).
                 int shipFighters = snapshot.Ship?.Fighters ?? 0;
                 int defended = await planets.LeavePlanetFightersAsync(currentAgentId, TreasuryPlanetDefence,
-                    Math.Max(0, shipFighters - TreasuryShipKeepsFighters), cancellationToken).ConfigureAwait(false);
+                    GuardToSpare(shipFighters), cancellationToken).ConfigureAwait(false);
                 if (defended < 0)
                 {
                     _sellOffNotes.Add($"kept the {proceeds:N0} proceeds aboard: {TreasuryPlanetName} is short of {TreasuryPlanetDefence:N0} fighters");

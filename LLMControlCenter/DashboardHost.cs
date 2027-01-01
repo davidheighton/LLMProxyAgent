@@ -232,27 +232,22 @@ internal sealed class DashboardHost : IAsyncDisposable
             .GetAgentAsync(agentId, cancellationToken)
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Agent '{agentId}' is not configured.");
-        string modelName = application.Services.GetRequiredService<BrainModels>().PilotFor(agent);
+        BrainModels brains = application.Services.GetRequiredService<BrainModels>();
+        string modelName = brains.PilotFor(agent);
         ArgumentException.ThrowIfNullOrWhiteSpace(modelName);
 
-        IConfiguration configuration = application.Services.GetRequiredService<IConfiguration>();
-        string endpointValue = configuration["Reasoning:OllamaEndpoint"] ?? "http://127.0.0.1:11434/";
-        if (!Uri.TryCreate(endpointValue, UriKind.Absolute, out Uri? endpoint) ||
-            (endpoint.Scheme != Uri.UriSchemeHttp && endpoint.Scheme != Uri.UriSchemeHttps))
-        {
-            throw new InvalidOperationException(
-                "Reasoning:OllamaEndpoint must be an absolute HTTP or HTTPS URL.");
-        }
-
-        Uri modelsEndpoint = new(endpoint, "api/tags");
+        ModelConfiguration pilotBrain = brains.Pilot;
+        Uri endpoint = pilotBrain.Endpoint;
+        string serverName = LocalModelServer.DisplayName(pilotBrain);
+        Uri modelsEndpoint = LocalModelServer.ModelsEndpoint(pilotBrain);
         var statusStore = application.Services.GetRequiredService<AutonomousTestWorkerStatusStore>();
         using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-        bool ollamaLaunchAttempted = false;
+        bool launchAttempted = false;
 
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            statusStore.SetActivity(agentId, $"Startup: waiting for Ollama model {modelName}.");
+            statusStore.SetActivity(agentId, $"Startup: waiting for {serverName} model {modelName}.");
 
             try
             {
@@ -266,58 +261,51 @@ internal sealed class DashboardHost : IAsyncDisposable
                 using JsonDocument document = await JsonDocument
                     .ParseAsync(responseStream, cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
-                bool modelAvailable =
-                    document.RootElement.TryGetProperty("models", out JsonElement models) &&
-                    models.ValueKind == JsonValueKind.Array &&
-                    models.EnumerateArray().Any(model =>
-                        model.TryGetProperty("name", out JsonElement name) &&
-                        name.ValueKind == JsonValueKind.String &&
-                        string.Equals(name.GetString(), modelName, StringComparison.OrdinalIgnoreCase));
+                bool modelAvailable = LocalModelServer.Lists(document.RootElement, modelName);
                 if (modelAvailable)
                 {
-                    statusStore.SetActivity(agentId, $"Startup: Ollama model {modelName} is ready.");
+                    statusStore.SetActivity(agentId, $"Startup: {serverName} model {modelName} is ready.");
                     return;
                 }
 
                 statusStore.SetActivity(
                     agentId,
-                    $"Startup: Ollama is responding, waiting for model {modelName} to be installed.");
+                    $"Startup: {serverName} is responding, waiting for model {modelName} to be installed.");
             }
             catch (HttpRequestException exception)
             {
-                if (!ollamaLaunchAttempted && endpoint.IsLoopback)
+                if (!launchAttempted && endpoint.IsLoopback &&
+                    LocalModelServer.StartCommand(pilotBrain, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) is { } command)
                 {
-                    ollamaLaunchAttempted = true;
+                    launchAttempted = true;
                     try
                     {
-                        using Process? process = Process.Start(new ProcessStartInfo
+                        using Process? process = Process.Start(new ProcessStartInfo(command.File, command.Arguments)
                         {
-                            FileName = "ollama",
                             UseShellExecute = false,
-                            CreateNoWindow = true,
-                            ArgumentList = { "serve" }
+                            CreateNoWindow = true
                         });
                         if (process is null)
                         {
-                            throw new InvalidOperationException("The Ollama server process did not start.");
+                            throw new InvalidOperationException($"The {serverName} server process did not start.");
                         }
                     }
                     catch (Win32Exception launchException)
                     {
                         Core.GlobalModules.DebugLog(
-                            $"[Dashboard] could not start local Ollama automatically: {launchException}\n");
+                            $"[Dashboard] could not start local {serverName} automatically: {launchException}\n");
                     }
                 }
 
                 statusStore.SetActivity(
                     agentId,
-                    $"Startup: waiting for Ollama at {endpoint.Host}:{endpoint.Port} ({exception.Message}).");
+                    $"Startup: waiting for {serverName} at {endpoint.Host}:{endpoint.Port} ({exception.Message}).");
             }
             catch (TaskCanceledException exception) when (!cancellationToken.IsCancellationRequested)
             {
                 statusStore.SetActivity(
                     agentId,
-                    $"Startup: Ollama did not respond in time ({exception.Message}).");
+                    $"Startup: {serverName} did not respond in time ({exception.Message}).");
             }
 
             await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);

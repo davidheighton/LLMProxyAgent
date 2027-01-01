@@ -31,6 +31,7 @@ public sealed class StrategyTriggersTests
     public void ACitadelIsNewsWhenItRisesNotWhenItIsFirstSeen()
     {
         Assert.Empty(StrategyTriggers.CitadelsFinished([], [("Farm 1", 3)]));
+        Assert.Empty(StrategyTriggers.CitadelsFinished([("Farm 1", 5)], [("Farm 1", 5), ("Farm 2", 4)])); // missed by the last list
         Assert.Empty(StrategyTriggers.CitadelsFinished([("Farm 1", 3)], [("Farm 1", 3)]));
         Assert.Equal(["The citadel on Farm 1 reached level 3.", "The citadel on Farm 2 reached level 1."],
             StrategyTriggers.CitadelsFinished([("Farm 1", 2)], [("Farm 1", 3), ("Farm 2", 1)]));

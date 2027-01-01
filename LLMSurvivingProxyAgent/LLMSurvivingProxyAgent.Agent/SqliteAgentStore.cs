@@ -104,11 +104,6 @@ public sealed class SqliteAgentStore(string connectionString) : IAgentStore
             }
         }
 
-        foreach (var agent in agents)
-        {
-            agent.Journal.AddRange(await GetJournalAsync(connection, agent.AgentId, cancellationToken));
-        }
-
         return agents;
     }
 
@@ -263,17 +258,37 @@ public sealed class SqliteAgentStore(string connectionString) : IAgentStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// How many of its newest journal entries an agent is loaded with. A review reads the last 20 that matter, which lay within 321. Whole
+    /// journals were loaded until 2026-12-29, and the list of all agents came with them: the tab bar in each window read 740,000 entries every 3 s,
+    /// and the window held 1.4 GB.
+    /// </summary>
+    public const int JournalEntriesLoaded = 1_000;
+
+    public async Task<IReadOnlyList<AgentJournalEntry>> GetWholeJournalAsync(string agentId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        return await GetJournalAsync(connection, agentId, cancellationToken, limit: -1);
+    }
+
     private static async Task<List<AgentJournalEntry>> GetJournalAsync(
         SqliteConnection connection,
         string agentId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int limit = JournalEntriesLoaded)
     {
         var command = connection.CreateCommand();
+        // Newest by time, which the index gives without reading the rest; then in the order they were written.
         command.CommandText = """
-            SELECT occurred_at, kind, message FROM agent_journal
-            WHERE agent_id = $id ORDER BY journal_id;
+            SELECT occurred_at, kind, message FROM (
+                SELECT journal_id, occurred_at, kind, message FROM agent_journal
+                WHERE agent_id = $id ORDER BY occurred_at DESC LIMIT $limit)
+            ORDER BY journal_id;
             """;
         command.Parameters.AddWithValue("$id", agentId);
+        command.Parameters.AddWithValue("$limit", limit);
 
         var entries = new List<AgentJournalEntry>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

@@ -825,7 +825,7 @@ public class EventLogGameSnapshotProvider :
         !string.IsNullOrWhiteSpace(shipName) &&
         !string.IsNullOrWhiteSpace(shipType) &&
         string.Equals(shipName, ship.Name, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(shipType, ship.ShipType, StringComparison.OrdinalIgnoreCase);
+        AutonomousTestWorker.SameHull(shipType, ship.ShipType);
 
     private static GameSnapshot? TryCreateSnapshot(JsonElement root)
     {

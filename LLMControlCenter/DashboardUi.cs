@@ -1497,6 +1497,11 @@ public partial class MainWindow
         {
             await SaveCurrentGameConfigAsync();
         }
+        catch (Exception ex)
+        {
+            // async void: an unhandled exception here would crash the process.
+            TWXProxy.Core.GlobalModules.DebugLog($"[GameConfigSave] failed: {ex}\n");
+        }
         finally
         {
             _currentGameConfigSaveRunning = false;

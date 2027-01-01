@@ -71,6 +71,39 @@ public sealed class AgentJournalAppendOnlyTests
         }
     }
 
+    [Fact]
+    public async Task AnAgentIsLoadedWithItsNewestEntriesAndSavingItDropsNone()
+    {
+        var databasePath = Path.Combine(Path.GetTempPath(), $"agent-{Guid.NewGuid():N}.db");
+        var connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath, Pooling = false }.ToString();
+        try
+        {
+            var store = new SqliteAgentStore(connectionString);
+            await store.InitializeAsync();
+            int written = SqliteAgentStore.JournalEntriesLoaded + 50;
+            DateTimeOffset start = DateTimeOffset.UtcNow.AddDays(-1);
+            var agent = new AgentContainer { AgentId = "meridian", DisplayName = "Meridian", Description = "Player" };
+            agent.Journal.AddRange(Enumerable.Range(0, written).Select(index => new AgentJournalEntry(start.AddSeconds(index), "Test", $"entry {index}")));
+            await store.SaveAgentAsync(agent);
+
+            AgentContainer loaded = (await store.GetAgentAsync("meridian"))!;
+            Assert.Equal(Enumerable.Range(50, SqliteAgentStore.JournalEntriesLoaded).Select(index => $"entry {index}"),
+                loaded.Journal.Select(entry => entry.Message));
+            Assert.Empty(Assert.Single(await store.GetAgentsAsync()).Journal); // the list is asked for every few seconds
+
+            loaded.Journal.Add(new AgentJournalEntry(start.AddSeconds(written), "Test", "one more"));
+            await store.SaveAgentAsync(loaded);
+            IReadOnlyList<AgentJournalEntry> whole = await store.GetWholeJournalAsync("meridian");
+            Assert.Equal(written + 1, whole.Count);
+            Assert.Equal("entry 0", whole[0].Message);
+            Assert.Equal("one more", whole[^1].Message);
+        }
+        finally
+        {
+            DeleteDatabase(databasePath);
+        }
+    }
+
     private static void DeleteDatabase(string databasePath)
     {
         SqliteConnection.ClearAllPools();

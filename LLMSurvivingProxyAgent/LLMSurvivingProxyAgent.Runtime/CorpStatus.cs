@@ -78,7 +78,7 @@ public static class CorpStatus
         "strike", "strike-ready", "strike-go", "strike-softened", "strike-cancel",
         "escort-need", "escort-ack", "escort-done", "escort-cancel", "handover",
         "swap-need", "swap-ack", "swap-ready", "swap-done", "swap-cancel",
-        "distress", "distress-failed", "need", "funded", "claim", "soyuz", "commission", "villain", "yard"
+        "distress", "distress-failed", "need", "funded", "claim", "unclaim", "soyuz", "commission", "villain", "yard"
     };
 
     /// <summary>The sector an away farm's planet belongs to ("Farm 22367-2" is in 22367); home farms ("Farm 2") have none.</summary>
@@ -147,6 +147,11 @@ public static class CorpStatus
                                  int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int homeGate):
                     home ??= homeSector; // the first home posted is the corp's (members never split between bubbles)
                     gate ??= homeGate;
+                    break;
+                case "home-move" when parts.Length == 2 &&
+                                      int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int movedHome) &&
+                                      int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int movedGate):
+                    (home, gate) = (movedHome, movedGate);
                     break;
                 case "citadel":
                     foreach (string segment in body.Split(" || "))

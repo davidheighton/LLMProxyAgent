@@ -6,6 +6,8 @@ public sealed class UnavailableAgentSessionLauncher : IAgentSessionLauncher
 {
     public bool IsAvailable => false;
 
+    public bool IsRunning(string agentId) => false;
+
     public Task<IReadOnlyList<AgentGameProfile>> GetGameProfilesAsync(
         CancellationToken cancellationToken = default)
     {

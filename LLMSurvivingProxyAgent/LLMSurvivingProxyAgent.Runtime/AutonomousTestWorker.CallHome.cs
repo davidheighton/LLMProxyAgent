@@ -20,6 +20,23 @@ public sealed partial class AutonomousTestWorker
     private bool CalledHome => _callHomeSince != DateTimeOffset.MinValue;
 
     /// <summary>
+    /// Whether a ship with no safe route may plot one through avoided sectors. A Peregrine Courier carries 5,000 fighters at most: at 4,603 corp-e's
+    /// 03 waited in 4271 behind one closed exit and held up the whole corp's restart (2026-12-28 11:50).
+    /// </summary>
+    internal static bool MayDetourThroughAvoided(int? fighters) => fighters is >= 4_000;
+
+    private DateTimeOffset _nextTopUpAskAt = DateTimeOffset.MinValue;
+
+    /// <summary>What the home sector held after the old ship dropped its fighters there; 0 when not known (a restart in between).</summary>
+    private int _handOffFightersAtHome;
+
+    /// <summary>
+    /// The fighters that stay at home when a ship is handed over: never more than half of what is there, or the new ship leaves bare. Corp-f's CEO
+    /// dropped its 2,232 with a guard of 10,000 wanted, left all of them and flew on with none (2026-12-28 10:34).
+    /// </summary>
+    internal static int HandOffHomeGuard(int wanted, int atHome) => atHome > 0 ? Math.Min(wanted, Math.Max(1, atHome / 2)) : wanted;
+
+    /// <summary>
     /// Whether a mate that asked for credits is no longer where it asked for them. A restart reads the asks of the last forty minutes again: corp-c's
     /// earner flew to a port its CEO had left 22 minutes before and waited there (2026-12-27 21:55). A new ask gets three minutes, as its sender
     /// may still be on the way to the place it named.
@@ -45,6 +62,34 @@ public sealed partial class AutonomousTestWorker
     /// refuel is up to 40 of them); a load already bought ("Deliver") is taken home first.
     /// </summary>
     public static bool CallHomeDropsFuelRun(string fuelDepotStage) => fuelDepotStage == "Buy";
+
+    /// <summary>
+    /// Where a called member docks: home, or StarDock while the corp has none. A corp in its first minutes looked for its home until the
+    /// launcher gave up (corp-e, 2026-12-28 08:07 to 08:14).
+    /// </summary>
+    public static int? CallHomeSector(int? home, int? starDock) => home ?? starDock;
+
+    /// <summary>
+    /// Whether a called member banks at StarDock on its way home. The first login of each day is taxed 5% of the credits on hand, and the tax raises
+    /// the alignment by about a point per 30,000 credits: dear for anybody, and it can take an evil pilot back over the line (user, 2026-12-28).
+    /// </summary>
+    /// <remarks>
+    /// The user's order: "Bank it, transfer to ceo, or put it in a treasury. If nothing else buy holds fighters and shields". What the account cannot
+    /// take goes to the treasury at home; without one it buys holds, fighters and shields here. A hand-over to the CEO alone would only move the tax.
+    /// </remarks>
+    public static bool BanksOnTheWayHome(long? credits, long? bankBalance, bool treasury, bool dayShiftsSoon) =>
+        credits >= BankWorkingCash + BankMinimumDeposit && (!treasury && dayShiftsSoon || (bankBalance ?? 0) <= 500_000 - BankMinimumDeposit);
+
+    /// <summary>
+    /// The hours before the game's day changes, when money no bank or treasury takes is better spent: the tax comes once a day, so a restart at
+    /// any other hour costs nothing (corp-f: taxed at 08:56, not again at 09:33 UTC, 2026-12-28). The change itself was not seen: it is the server's
+    /// midnight, 07:00 UTC, or shortly before 08:56, so the window covers both.
+    /// </summary>
+    public static bool DayShiftsSoon(DateTimeOffset now) => now.UtcDateTime.Hour is >= 4 and < 9;
+
+    private DateTimeOffset _callHomeBankedFor = DateTimeOffset.MinValue;
+    private DateTimeOffset _callHomeSpentFor = DateTimeOffset.MinValue;
+    private DateTimeOffset _callHomeTreasuryFor = DateTimeOffset.MinValue;
 
     private DateTimeOffset _callHomeTripsClearedFor = DateTimeOffset.MinValue;
 
@@ -180,7 +225,7 @@ public sealed partial class AutonomousTestWorker
         if (home is null)
         {
             // The home is loaded on demand (the first call home found no member with one: all five waited "to find out where the ship is").
-            home = (await EnsureHomeSectorAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false))?.HomeSector;
+            home = CallHomeSector((await EnsureHomeSectorAsync(currentAgentId, situation, cancellationToken).ConfigureAwait(false))?.HomeSector, _lastKnownStarDockSector);
         }
         if (here is null || home is null)
         {
@@ -193,6 +238,49 @@ public sealed partial class AutonomousTestWorker
             }
             statusStore?.SetActivity(currentAgentId, here is null ? "Called home: finding out where the ship is" : "Called home: finding out where home is", situation);
             return AutonomousTestActionResult.StatusRefreshPending;
+        }
+        bool treasury = CorpHasFarms && !HomeHasNoCitadelYet;
+        bool banks = _callHomeSpentFor != _callHomeSince && _lastKnownStarDockSector is not null && gameScriptRunner is IAutonomousPlanetOperations &&
+                     BanksOnTheWayHome(situation.Snapshot?.SynchronizedCredits, _bankBalance, treasury, DayShiftsSoon(DateTimeOffset.UtcNow));
+        if (banks && here == _lastKnownStarDockSector)
+        {
+            if (!IsCommandPromptEligible(situation))
+            {
+                return AutonomousTestActionResult.StatusRefreshPending;
+            }
+            sessionState.Travel = null;
+            if (_callHomeBankedFor != _callHomeSince)
+            {
+                _callHomeBankedFor = _callHomeSince; // once a call, whatever comes of it
+                _bankBlockedUntil = DateTimeOffset.MinValue;
+                if (await TryBankSavingsAsync(currentAgentId, sessionState, situation, here, _lastKnownStarDockSector, cancellationToken).ConfigureAwait(false) is { } banked)
+                {
+                    return banked;
+                }
+            }
+            _callHomeSpentFor = _callHomeSince;
+            if (!treasury && DayShiftsSoon(DateTimeOffset.UtcNow) && allowGameActions && gameScriptRunner is IAutonomousPlanetOperations shipyard &&
+                situation.Snapshot is { SynchronizedCredits: { } rest } shopper && rest >= BankWorkingCash + BankMinimumDeposit &&
+                !GameplayRewardCalculator.IsEscapePod(shopper))
+            {
+                try
+                {
+                    IReadOnlyList<string> bought = await shipyard.BuyStarDockDefensesAsync(currentAgentId, rest - BankWorkingCash, cancellationToken,
+                        includeHolds: true, holdsFirst: true).ConfigureAwait(false);
+                    return RecordPlanetStep(currentAgentId, situation, "Called home: holds, fighters and shields before the day's tax", "OutfitShip",
+                        $"Spent up to {rest - BankWorkingCash:N0} credits that no bank or treasury could take: " +
+                        string.Join(" | ", bought.Where(line => line.Contains("You have", StringComparison.OrdinalIgnoreCase)).TakeLast(3)));
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    logger.LogWarning(exception, "Purchases before the call home failed for agent {AgentId}.", currentAgentId);
+                    return AutonomousTestActionResult.StatusRefreshPending;
+                }
+            }
+        }
+        else if (banks)
+        {
+            home = _lastKnownStarDockSector;
         }
         if (here is { } origin && home is { } target && origin != target)
         {
@@ -207,15 +295,29 @@ public sealed partial class AutonomousTestWorker
             {
                 return null; // on the way home
             }
-            if (await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, origin, target, "home",
-                    "Called home: fly home so the corp can shut down.", cancellationToken).ConfigureAwait(false) is { } trip)
+            if (await TravelPreferTransWarpAsync(currentAgentId, sessionState, situation, origin, target, banks ? "StarDock" : "home",
+                    banks ? "Called home: bank the credits before the day's tax." : "Called home: fly home so the corp can shut down.", cancellationToken).ConfigureAwait(false) is { } trip)
             {
                 return trip;
+            }
+            if (banks && sessionState.Travel is null)
+            {
+                // No way to the bank now: straight home rather than wait for it (corp-f's 03 stood in 3981 for minutes, 2026-12-28 09:41).
+                _callHomeSpentFor = _callHomeSince;
             }
             statusStore?.SetActivity(currentAgentId, $"Called home: no way to sector {target} yet", situation);
             return AutonomousTestActionResult.ScriptModeRunning;
         }
 
+        if (treasury && _callHomeTreasuryFor != _callHomeSince && IsCommandPromptEligible(situation))
+        {
+            _callHomeTreasuryFor = _callHomeSince;
+            _pilotBanksUntil = DateTimeOffset.UtcNow.AddMinutes(1);
+            if (await TryBankInCitadelAsync(currentAgentId, sessionState, situation, here, cancellationToken).ConfigureAwait(false) is { } deposited)
+            {
+                return deposited;
+            }
+        }
         if (_callHomeDockedFor != _callHomeSince && teamStore is not null && !string.IsNullOrWhiteSpace(teamId))
         {
             _callHomeDockedFor = _callHomeSince;

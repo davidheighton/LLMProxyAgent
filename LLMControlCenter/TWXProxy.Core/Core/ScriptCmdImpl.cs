@@ -1560,7 +1560,7 @@ namespace TWXProxy.Core
             // CMD: getrnd var <min> <max>
             int min = (int)parameters[1].DecValue;
             int max = (int)parameters[2].DecValue;
-            parameters[0].Value = new Random().Next(min, max + 1).ToString();
+            parameters[0].Value = Random.Shared.Next(min, max + 1).ToString();
             return CmdAction.None;
         }
 

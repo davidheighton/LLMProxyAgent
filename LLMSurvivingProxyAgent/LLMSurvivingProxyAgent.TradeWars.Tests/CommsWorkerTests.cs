@@ -20,6 +20,7 @@ public sealed class CommsWorkerTests
         public List<string> Sent { get; } = [];
         public List<bool> SilenceAsked { get; } = [];
         public bool Silenced { get; set; }
+        public List<string> TollsPaidTo { get; } = [];
         public bool DialogFails { get; set; }
         public int AskedToWarpTo { get; set; }
         public List<int> Warped { get; } = [];
@@ -68,6 +69,9 @@ public sealed class CommsWorkerTests
                     return DialogFails
                         ? Task.FromException<bool?>(new TimeoutException("The settings menu did not close."))
                         : Task.FromResult<bool?>(wanted);
+                case nameof(IAutonomousGameScriptRunner.SetTruceCorpsAsync):
+                    TollsPaidTo.Add(string.Join(',', (IReadOnlyCollection<int>)args![1]!));
+                    return Task.CompletedTask;
                 case nameof(IAutonomousPlanetOperations.SendFederationMessageAsync):
                     Sent.Add("fed: " + args![1]);
                     return Task.CompletedTask;
@@ -115,6 +119,14 @@ public sealed class CommsWorkerTests
     private sealed class Speaker(FedBanterAnswer answer) : IFedBanterProvider
     {
         public FedBanterContext? Asked { get; private set; }
+        public TruceAnswer? Truce { get; init; }
+        public TruceContext? TruceAsked { get; private set; }
+
+        public Task<TruceAnswer?> TalkTruceAsync(ModelConfiguration configuration, TruceContext context, CancellationToken cancellationToken = default)
+        {
+            TruceAsked = context;
+            return Task.FromResult(Truce);
+        }
 
         public Task<FedBanterAnswer?> SpeakAsync(ModelConfiguration configuration, FedBanterContext context, CancellationToken cancellationToken = default)
         {
@@ -123,13 +135,13 @@ public sealed class CommsWorkerTests
         }
     }
 
-    private static (AutonomousTestWorker Worker, Ship Ship) Member(string agentId, string trader, IAgentTeamStore? store = null, IFedBanterProvider? provider = null)
+    private static (AutonomousTestWorker Worker, Ship Ship) Member(string agentId, string trader, IAgentTeamStore? store = null, IFedBanterProvider? provider = null, string? strategist = null)
     {
         IGameCommandSender commands = DispatchProxy.Create<IGameCommandSender, SilentStore>();
         IShip runner = DispatchProxy.Create<IShip, Ship>();
         var worker = new AutonomousTestWorker(agentId, "test", new Uri("http://127.0.0.1:1"), null!, null!, null!, commands,
             NullLogger<AutonomousTestWorker>.Instance, allowGameActions: true, gameScriptRunner: runner, teamStore: store,
-            teamId: store is null ? null : "corp-a", fedBanterProvider: provider,
+            teamId: store is null ? null : "corp-a", fedBanterProvider: provider, strategicModelName: strategist,
             pilotModelTemplate: new ModelConfiguration("Ollama", "test", new Uri("http://127.0.0.1:1")));
         object team = Field(worker, "_team").GetValue(worker)!;
         team.GetType().GetProperty("OwnTraderName")!.SetValue(team, trader);
@@ -456,5 +468,36 @@ public sealed class CommsWorkerTests
 
         Assert.Empty(ship.Sent);
         Assert.Null(Field(worker, "_fedBanterTask").GetValue(worker));
+    }
+
+    [Fact]
+    public async Task TheCeoOffersATruceHearsTheAnswerAndTellsTheShip()
+    {
+        IAgentTeamStore store = DispatchProxy.Create<IAgentTeamStore, SilentStore>();
+        var speaker = new Speaker(new FedBanterAnswer(null)) { Truce = new TruceAnswer("offer", "Halcyon Syndicate, Meridian Collective offers you a truce.", "tolls are cheap") };
+        (AutonomousTestWorker worker, Ship ship) = Member("01", "CalaxMiris", store, speaker, strategist: "test");
+        object team = Field(worker, "_team").GetValue(worker)!;
+        team.GetType().GetProperty("Leader")!.SetValue(team, "01");
+        team.GetType().GetProperty("CaughtUp")!.SetValue(team, true);
+        Field(worker, "_nextTruceTalkAt").SetValue(worker, DateTimeOffset.MinValue);
+        DateTimeOffset start = DateTimeOffset.UtcNow.AddSeconds(-30);
+        ship.Lines.Add((start, "Fighters: 1 (belong to Corp#2, Halcyon Syndicate) [Toll]"));
+        await Run(worker, "ListenToFedCommAsync", "01", AtCommand(), withSession: false);
+        await Run(worker, "TryTalkTruceAsync", "01", AtCommand()); // asks the model
+        await Task.Delay(50);
+        Assert.NotNull(await Run(worker, "TryTalkTruceAsync", "01", AtCommand())); // says it
+
+        Assert.Contains("its toll fighters are attacked", speaker.TruceAsked!.Relations);
+        Assert.Contains(((SilentStore)(object)store).Posted, post => post.StartsWith("truce: 2|WeOffered|", StringComparison.Ordinal));
+        Assert.Empty(ship.TollsPaidTo.Where(corps => corps.Length > 0));
+
+        ship.Lines.Add((DateTimeOffset.UtcNow.AddSeconds(1), "F Solara Agreed. The truce stands, Meridian."));
+        Field(worker, "_nextCommsReadAt").SetValue(worker, DateTimeOffset.MinValue);
+        // The store remembers nothing here: the line is put where the corp's shared memory would bring it from.
+        Field(worker, "_fedHeard").SetValue(worker, (IReadOnlyList<FedCommLine>)[new FedCommLine(DateTimeOffset.UtcNow.AddSeconds(1), "Solara", "Agreed. The truce stands, Meridian.", false, false)]);
+        await (Task)worker.GetType().GetMethod("HearTruceTalkAsync", Private)!.Invoke(worker, ["01", CancellationToken.None])!;
+
+        Assert.Contains(((SilentStore)(object)store).Posted, post => post.StartsWith("truce: 2|Agreed|", StringComparison.Ordinal));
+        Assert.Equal("2", ship.TollsPaidTo[^1]);
     }
 }

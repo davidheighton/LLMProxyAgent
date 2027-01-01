@@ -37,7 +37,9 @@ public sealed class StrategistGuard
     public static string? MayNotBeLowered(string ruleId, RuleLevel level) =>
         level is RuleLevel.Low or RuleLevel.Hold && string.Equals(ruleId, "RunPlanetRoutine", StringComparison.OrdinalIgnoreCase)
             ? "carrying colonists is the colonizer's job; the colonizing setting stops it"
-            : null;
+            : level is RuleLevel.Low or RuleLevel.Hold && CorpPlaystyle.Evil && string.Equals(ruleId, "PlayEvil", StringComparison.OrdinalIgnoreCase)
+                ? "evil play is what this game is for"
+                : null;
 
     /// <summary>
     /// Why a rule of the capture pilot's cannot be raised, or null: corp-c's strategist raised the hunter's planet errand because the corp has no

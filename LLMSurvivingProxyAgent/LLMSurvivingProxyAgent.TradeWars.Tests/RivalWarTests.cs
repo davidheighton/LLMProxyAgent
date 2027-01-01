@@ -51,6 +51,24 @@ public sealed class RivalWarTests
         Assert.Equal(passes, SectorOwners.IsSmallToll(fighters, toll, mines));
 
     [Theory]
+    [InlineData("The Breen", 1, 886, false, true)] // sector 8363, 2026-12-28
+    [InlineData("The Breen", 1, 442, false, false)]
+    [InlineData("The Breen", 1, 886, true, false)] // mines
+    [InlineData("The Klingons", 25, 900, false, false)]
+    [InlineData("The Klingons", 2_000, 90_000, false, false)]
+    [InlineData("belong to Corp#2, Halcyon Syndicate", 1, 5_000, false, false)] // the other corp is not attacked
+    [InlineData("The Federation", 1, 5_000, false, false)]
+    public void AShipBreaksThroughOnlyARacesFewFighters(string owner, long guards, long ours, bool mines, bool breaks) =>
+        Assert.Equal(breaks, SectorOwners.IsSmallRaceGuard(owner, guards, ours, mines));
+
+    [Theory]
+    [InlineData(1, 886, 53)]
+    [InlineData(25, 1_200, 125)]
+    [InlineData(1_000, 5_000, 3_050)] // as before
+    public void TheWaveAgainstGuardsLeavesFightersAboard(int guards, int ours, int wave) =>
+        Assert.Equal(wave, SectorOwners.GuardWave(guards, ours));
+
+    [Theory]
     [InlineData("There isn't a planet in this sector.", true)]
     [InlineData("You can create one with a Genesis Torpedo.", false)]
     [InlineData("There isn't room on the planet for that many!", false)]

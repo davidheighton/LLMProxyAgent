@@ -183,17 +183,17 @@ public sealed class CorpDutiesTests
     [InlineData("colonizer", true, true, 103, false)]
     [InlineData("colonizer", false, false, 103, false)]
     [InlineData("ops", true, false, 103, false)]
+    [InlineData("ops", true, false, -14_815, true)] // an evil corp's CEO is its colonizer
+    [InlineData("ops", false, false, -14_815, false)]
     public void AColonizerOnFootKeepsItsHoldsForColonists(string role, bool colonizing, bool away, int alignment, bool onFoot) =>
         Assert.Equal(onFoot, AutonomousTestWorker.CarriesColonistsOnFoot(role, colonizing, away, alignment));
 
     [Fact]
     public void NobodyBanksInACitadelThatIsNotBuilt()
     {
-        DateTimeOffset now = new(2026, 12, 27, 11, 39, 0, TimeSpan.Zero);
-        Assert.True(AutonomousTestWorker.FirstCitadelUnbuilt(now.AddMinutes(-1), null, now));
-        Assert.False(AutonomousTestWorker.FirstCitadelUnbuilt(now.AddMinutes(-1), 5_000_000, now));
-        Assert.False(AutonomousTestWorker.FirstCitadelUnbuilt(null, null, now));
-        Assert.False(AutonomousTestWorker.FirstCitadelUnbuilt(now.AddHours(-7), null, now));
+        Assert.True(AutonomousTestWorker.FirstCitadelUnbuilt(null, homeHasCitadel: false));
+        Assert.False(AutonomousTestWorker.FirstCitadelUnbuilt(null, homeHasCitadel: true));
+        Assert.False(AutonomousTestWorker.FirstCitadelUnbuilt(5_000_000, homeHasCitadel: false));
     }
 
     [Theory]
@@ -348,6 +348,14 @@ public sealed class CorpDutiesTests
         Assert.Equal("FuelOre=2000;Organics=4500", AutonomousTestWorker.GoodsAsked(replies));
         Assert.Equal("Organics=4000", AutonomousTestWorker.GoodsAsked(replies,
             new Dictionary<PlanetProduct, long> { [PlanetProduct.FuelOre] = 2_000, [PlanetProduct.Organics] = 500 }));
+    }
+
+    [Fact]
+    public void GoodsTheFerriesBroughtAreNotBoughtAgain()
+    {
+        string[] replies = ["You need 2,000 units of Fuel Ore to build it."];
+        Assert.True(AutonomousTestWorker.StillShortOfProducts(replies, new Dictionary<PlanetProduct, long> { [PlanetProduct.FuelOre] = 500 }));
+        Assert.False(AutonomousTestWorker.StillShortOfProducts(replies, new Dictionary<PlanetProduct, long> { [PlanetProduct.FuelOre] = 2_000 }));
     }
 
     [Theory]

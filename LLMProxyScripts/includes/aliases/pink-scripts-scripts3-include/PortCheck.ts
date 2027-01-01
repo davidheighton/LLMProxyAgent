@@ -3,6 +3,12 @@ sys_check
   
 setVar $Pair "0"
 setVar $Figged "0"
+# The agent marks the ports where the game caught this trader stealing: docking there again, to trade too, is another bust.
+getSectorParameter $Sector "BUSTED" $bustedHere
+if ($bustedHere = 1)
+setVar $Ignore "0"
+return
+end
 if ($PortType = 1)
 if ((PORT.CLASS[$Sector] < 1) or (PORT.CLASS[$Sector] > 8))
 setVar $Ignore "0"
@@ -59,6 +65,10 @@ setVar $TradeProdB ""
 while ($i <= SECTOR.WARPCOUNT[$Sector]) and ($TradeProdA = "")
 setVar $sect SECTOR.WARPS[$Sector][$i]
 setVar $pairClass PORT.CLASS[$sect]
+getSectorParameter $sect "BUSTED" $bustedThere
+if ($bustedThere = 1)
+setVar $pairClass 0
+end
 # A lone port reads 100, one of our fighters 5 more. Against 100 alone, a corp's own toll fighters closed every port to its density-only
 # ships: corp-d's 02 and 03 flew 1,400 sectors each in 15 minutes without one trade (2026-12-27 09:22-09:37).
 setVar $guardedPort 100

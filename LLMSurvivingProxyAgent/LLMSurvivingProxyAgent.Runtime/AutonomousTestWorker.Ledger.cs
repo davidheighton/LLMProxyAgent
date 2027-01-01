@@ -101,7 +101,7 @@ public sealed partial class AutonomousTestWorker
     private void GateBlocked(string rule, string reason) => _ruleLedger.NoteBlocked(rule, reason, DateTimeOffset.UtcNow);
 
     /// <summary>The ledger's lines for the strategist's digest.</summary>
-    private IReadOnlyList<string> LedgerSignals() => WithoutOthersRoutines(_ruleLedger.Lines(DateTimeOffset.UtcNow, LedgerWindow, 20)).Take(8).ToArray();
+    private IReadOnlyList<string> LedgerSignals() => WithoutOthersRoutines(CorpStrategist.WorthAnAnswer(_ruleLedger.Lines(DateTimeOffset.UtcNow, LedgerWindow, 20))).Take(8).ToArray();
 
     /// <summary>
     /// Without the rules stopped only because the routine is the CEO's: said before the CEO knew its own role after a start, it

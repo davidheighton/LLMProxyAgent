@@ -32,7 +32,7 @@ Each step prints `OK`, `..` (information), `!!` (warning) or `XX` (failure).
 | Step | What happens | Why |
 | --- | --- | --- |
 | Members | Reads the batch's members and skips any that already have an MTC running (found by `--agent-id` on the MTC command line). | Starting a running member twice would put two sessions on one character. |
-| Brains | `ollama` corps: checks that Ollama answers, starts `ollama serve` if it doesn't, and checks the corp's models are pulled. `llamacpp` corps: checks both llama-server ports and runs `tools\llamacpp\start-brains.ps1` if they are down. | Agents with no brains stall. |
+| Brains | `ollama` corps: checks that Ollama answers, starts `ollama serve` if it doesn't, and checks the corp's models are pulled. `llamacpp` corps: checks both llama-server ports and runs `tools\llamacpp\start-brains.ps1` if they are down. `lmstudio` corps: starts LM Studio's server if it is off, loads the corp's models with the context they need, and points the members at them. | Agents with no brains stall. |
 | Build and stage | Builds `LLMControlCenter`, copies `bin\Debug\net10.0` to a **new** folder `LLMControlCenter\bin\Corp\<corp>-<yyyyMMdd-HHmmss>\`, and builds the harness straight into `...\harness\`. It then checks that the staged `MTC.exe` and `LLMSurvivingProxyAgent.Runtime.dll` match the build output. | A running MTC locks its folder, so each start needs its own copy. Copying into a folder that already exists nests the build one level down, and the old `MTC.exe` runs instead. This happened on 2026-12-04. |
 | Shared MTC config | Checks `<ScriptsDirectory>` in `LLMControlCenter\config.twx` against the corp's `scriptsDirectory`, and fixes it when no MTC is running. | A wrong value makes World Trade fail with "approved WorldTrade script was not found". |
 | Episodes | Runs `corp-reset`, which sets each starting member's harness episode to `Paused` and its trajectory episode to `PausedOutOfTurns`. | When MTC closes, it records the episode as Stopped, Error or Completed, and those can't be resumed. |
@@ -103,6 +103,7 @@ Examples:
   "defaultCorp": "corp-x",
   "brains": {
     "ollama":   { "endpoint": "http://127.0.0.1:11434", "executable": "%LOCALAPPDATA%\\Programs\\Ollama\\ollama.exe" },
+    "lmstudio": { "executable": "%USERPROFILE%\\.lmstudio\\bin\\lms.exe", "port": 1234, "parallel": 4, "gpu": "max" },
     "llamacpp": { "serverPath": "...", "pilotModel": "...", "strategicModel": "...", "strategicDraftModel": "",
                   "pilotPort": 8081, "strategicPort": 8082, "parallel": 5,
                   "pilotContext": 8192, "strategicContext": 8192, "extraArgs": "-fa on --device CUDA0 --main-gpu 0" }
@@ -131,11 +132,13 @@ Examples:
 | `defaultCorp` | The corp used when `-Corp` is not given. |
 | `brains.ollama` | Where Ollama answers, and the executable `start` runs as `ollama serve` when it doesn't. |
 | `brains.llamacpp` | Settings passed to `tools\llamacpp\start-brains.ps1` for corps with `"brains": "llamacpp"`. `extraArgs` goes to both servers. `parallel` should be at least the number of members. |
+| `brains.lmstudio` | LM Studio's command line (`lms`; the Bionic app uses the same one), the port to start its server on, and `--parallel` and `--gpu` for the models it loads. The members get the port the server reports, which can differ. |
 | `name` | The corp's name in the launcher and in its staging folder names. |
 | `batch` | The harness batch that holds the members' episodes. `harness status` lists all batches. |
 | `teamId` | The corp channel id (`--team-id`). Members share avoids, threats, banking and holds on it. |
 | `parallel` | Most members the harness runs at once. |
-| `brains` | `ollama`, `llamacpp` or `none`: which backend the members use, so the launcher checks the right one. It doesn't choose the backend. Each agent's brain settings in `agents.db` do that. |
+| `brains` | `ollama`, `lmstudio`, `llamacpp` or `none`. `lmstudio` chooses the backend: the launcher sets `Brains__*` variables that the members inherit. For `llamacpp` it only starts the servers, and you set those variables yourself. |
+| `lmStudioModels` | The LM Studio model keys (`lms ls`) of the `pilot`, `reactive` and `strategic` brains; all three are required. The launcher loads each once, with 16,384 tokens of context, or 24,576 for the strategist. Loaded by hand, a model takes its full context: 262,144 tokens of it filled the GPU on 2026-12-28. A model that is already loaded is left as it is. |
 | `ollamaModels` | Models that must be pulled before an Ollama corp starts. |
 | `memoryId` | Playbook memory lineage passed as `--memory-id`. Leave it out for the harness default (`veteran`). |
 | `scriptsDirectory` | The `<ScriptsDirectory>` value `config.twx` must hold. Leave it out to skip the check. |
@@ -151,6 +154,10 @@ own `corpName` and `shipPrefix` (the second corp might be `"Halcyon Syndicate"` 
 ("HS Nova 02") and its planets are then named differently, so neither corp can tell from names that the other is run by
 the same program. Entries without them keep "Meridian Collective" / "MC". The launcher passes the team id and names to the
 console, the harness and every member through `LLMCONTROL_TEAM_ID`, `LLMCONTROL_CORP_NAME` and `LLMCONTROL_CORP_PREFIX`.
+
+`"playstyle": "evil"` makes every member lose alignment once it has joined the corporation (colonists dumped in space, one-fighter port
+attacks), hunt good-ranked aliens instead of villains, and steal Equipment from ports. Leave it out to play the good side. Results are
+journaled under `EvilPlay`.
 
 ```powershell
 .\Corp.ps1 start -Corp corp-a

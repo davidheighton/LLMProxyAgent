@@ -241,6 +241,13 @@ public sealed class LearningTrajectoryTests
         Assert.Equal("""{"action":"None"}""", history[1].Response);
         Assert.Equal("Held at StarDock.", history[1].AppliedOutcome);
         Assert.True(history[1].Succeeded);
+
+        // Recording before anyone has asked: the older calls are read first, so the new one stays on top. Another agent's are not mixed in.
+        var recordsFirst = new SqliteLlmInteractionHistoryStore(database.ConnectionString);
+        recordsFirst.Record(completed with { InteractionId = "interaction-3", StartedAt = startedAt.AddSeconds(9) });
+        recordsFirst.Record(completed with { InteractionId = "other", AgentId = "rival" });
+        Assert.Equal(["interaction-3", "interaction-2", "interaction-1"], recordsFirst.GetRecent("meridian").Select(item => item.InteractionId));
+        Assert.Equal("other", Assert.Single(recordsFirst.GetRecent("rival")).InteractionId);
     }
 
     private static GameSituationReport Situation(GameSnapshot snapshot) =>

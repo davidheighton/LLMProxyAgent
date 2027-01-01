@@ -29,7 +29,9 @@ public sealed class OllamaCorpStrategyProvider(
         Each member's facts are verified ship state: hull maximums, holds where read, TransWarp, and commission refusals.
         Recommend only what those facts allow: never a scanner or holds a member already has or has at maximum. A TransWarp
         route is possible only where the facts say the drive is FITTED and Fuel Ore is aboard; where the drive is NOT fitted
-        and the treasury can fund it, the drive is the priority. Where a fact is unknown, say it is unknown rather than assume it.
+        and the treasury can fund it, the drive is the priority. A drive the facts call FITTED is never fitted or bought again:
+        with no Fuel Ore aboard it lacks only fuel, which is no outfitting. Where a fact is unknown, say it is unknown rather than
+        assume it.
         The digest's treasuryNow says what the treasury is: members' own credits are never part of it. Without a treasury the
         corp is starting out: its priority is economy, and its only earner stays earner.
         The digest's homePlanets are the home planets as the CEO last saw them, and homeNeeds says what their next levels lack: go by
@@ -60,7 +62,8 @@ public sealed class OllamaCorpStrategyProvider(
           Lower it when hunts lose more fighters than they win or the treasury is falling; raise it when captures pay.
           It never limits a strike by two ships: a strike that failed or was cancelled says nothing about this share.
         - colonizing: false holds colonist runs (for example while the farms are at their productive limit or the
-          colonizer is needed for defense); true lets them continue.
+          colonizer is needed for defense); true lets them continue. While the corp has no citadel it stays true: a first
+          citadel needs up to 2,000,000 colonists on its planet, and only the runs bring them.
         - treasuryReserve: credits the treasury always keeps to rebuild a lost ship, 1,000,000 to 20,000,000
           (2,000,000 is the default). Raise it after losses or when threats grow; lower it to fund growth.
         Use outfit when a hull that can carry a TransWarp drive is missing it and the treasury can fund it: the fit then
@@ -88,14 +91,40 @@ public sealed class OllamaCorpStrategyProvider(
         opportunistic when the home sectors hold and the fleet has fighters to spare; go to war only from opportunistic, with a
         treasury of at least 50,000,000 to replace losses, and drop back when losses mount. A change waits 30 minutes after the
         last one. Leave rivalPosture out to keep the current one.
+        otherCorporations says where the truce talks with each stand. In any posture our ships attack another corporation's small
+        toll posts, unless there is a truce: then they pay, and leave its ships and planets alone. You (the CEO) offer, accept and
+        end truces yourself on the comm-link, apart from this review. Under a truce war is not carried out: asking for war makes
+        the CEO decide whether to break it.
         Prefer small, evidence-based changes; keep the current setting when the evidence is thin. Return JSON only.
+        """;
+
+    /// <summary>Added for an evil corp only; it overrides what the brief says for the good side.</summary>
+    public const string EvilBrief = """
+
+        This corp plays evil: go by the digest's playstyle, and where it differs from the text above, this paragraph counts.
+        World Trade comes first: a member earns 500,000 credits or 1,000 experience with it before it turns evil, and staying neutral until then is right.
+        Members still turning then lose alignment (rule PlayEvil: a contract in StarDock's Underground at 250 credits a point, about 28,000 credits in all, and 100,000 more for the first member's password at the door, is the quickest; a load of colonists from Terra jettisoned outside FedSpace counts once, one point each; colonists killed on a spare planet cost ten fighters a point; the game forbids attacks on ports): keep PlayEvil at
+        normal or high until all have turned. Never advise a Federal Commission, an Enterprise, port upgrades or hunting villains: each needs or
+        raises good alignment. Hunts go for good-ranked aliens outside FedSpace, and FedSpace is no refuge for an evil member. Income is World
+        Trade and stealing Equipment from ports: that runs by itself under PlayEvil from -100 alignment (a script steals about 11,000 credits a time with 100 holds; being caught
+        costs a tenth of the experience, the cargo and some holds, which World Trade and the yard bring back), so PlayEvil stays at normal or high afterwards too, although the Pirate duty is still listed as not
+        available. The first login of each day takes 5% of the credits a member has on hand and raises its alignment by
+        about a point per 30,000 credits: credits go to the bank (500,000 a member), the treasury or the ship rather than staying aboard. Write lessons about what evil play earned or cost.
+        """;
+
+    /// <summary>What a mixed corp's strategist reads after <see cref="EvilBrief"/>.</summary>
+    public const string MixedBrief = """
+
+        In this corp the CEO is the exception: it stays good. It never plays evil; it makes the home planets, colonizes them and raises its own
+        alignment (from 1,000 the Federation beams it to Terra and StarDock), and a commission, port upgrades and an Enterprise are right for the CEO
+        alone. The pirates earn with World Trade and steals and bring it the credits for the planets. Report a member the game puts out of the corporation.
         """;
 
     /// <summary>
     /// The rule vocabulary for the brief (step 3 of docs/POLICY_PRIORITY_GAP_ANALYSIS.md): the work rules a strategist may reorder or
     /// hold, the priority themes, and what the safety rules are (fixed).
     /// </summary>
-    public static string RuleBrief()
+    public static string RuleBrief(bool evil = false)
     {
         var text = new System.Text.StringBuilder();
         text.AppendLine();
@@ -117,12 +146,22 @@ public sealed class OllamaCorpStrategyProvider(
         text.AppendLine("or a position of this hour (those are in signals and members). No lesson at all is a good answer.");
         text.AppendLine("huntBudgetShare and treasuryReserve are set in their own fields, not in tunableAdjustments; a share of 0.03 is 3 percent.");
         text.AppendLine("Work rules:");
-        foreach (RuleDefinition rule in PolicyRegistry.Rules.Where(rule => rule.Class == RuleClass.Work))
+        foreach (RuleDefinition rule in PolicyRegistry.Rules.Where(rule => rule.Class == RuleClass.Work && !(evil && rule.Id is ("EnterpriseTrip" or "WithdrawSavings"))))
         {
-            text.AppendLine($"- {rule.Id}{(rule.Holdable ? string.Empty : " (no-hold)")}: {rule.Summary}");
+            text.AppendLine($"- {rule.Id}{(rule.Holdable ? string.Empty : " (no-hold)")}: {(evil ? EvilSummary(rule) : rule.Summary)}");
         }
         return text.ToString();
     }
+
+    private static bool IsMixed(CorpStrategyDigest digest) => digest.Playstyle?.StartsWith("mixed", StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>What a rule does in an evil corp, where its usual summary would be good-side advice.</summary>
+    private static string EvilSummary(RuleDefinition rule) => rule.Id switch
+    {
+        "HuntVillain" => "Hunt a good-ranked ship or alien outside FedSpace within the hunt budget.",
+        "FarmAlignment" => "Make home planets for experience (+25 each), only while the alignment can spare the +10 each brings.",
+        _ => rule.Summary
+    };
 
     public string Id => "Ollama";
 
@@ -133,18 +172,18 @@ public sealed class OllamaCorpStrategyProvider(
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(digest);
-        if (!string.Equals(configuration.Provider, Id, StringComparison.OrdinalIgnoreCase))
+        if (!LlmBackends.IsSupported(configuration.Provider))
         {
             throw new ArgumentException($"Provider '{configuration.Provider}' is not supported.", nameof(configuration));
         }
         ArgumentException.ThrowIfNullOrWhiteSpace(configuration.Model);
 
-        var endpoint = new Uri(configuration.Endpoint.ToString().TrimEnd('/') + "/api/chat");
         JsonElement requestSchema = SchemaFor(digest);
         var messages = new[]
         {
-            new OllamaMessage("system", SystemPrompt + RuleBrief()),
-            new OllamaMessage("user", JsonSerializer.Serialize(digest, JsonOptions))
+            new LlmChatMessage("system", SystemPrompt + (digest.Playstyle is null ? string.Empty : EvilBrief) + (IsMixed(digest) ? MixedBrief : string.Empty) +
+                RuleBrief(digest.Playstyle is not null && !IsMixed(digest))),
+            new LlmChatMessage("user", JsonSerializer.Serialize(digest, JsonOptions))
         };
         string interactionId = Guid.NewGuid().ToString("N");
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
@@ -158,26 +197,15 @@ public sealed class OllamaCorpStrategyProvider(
             configuration.Model, 1, startedAt, startedAt, prompt, string.Empty, false, null) { IsInProgress = true });
         try
         {
-            using var response = await httpClient.PostAsJsonAsync(
-                endpoint,
-                new OllamaChatRequest(configuration.Model, false, requestSchema, messages,
-                    LlmBackends.ForStrategicReview(configuration).Think,
-                    new OllamaContextOptions(OllamaContextWindow.For(configuration.Model))),
-                JsonOptions,
+            LlmChatResult result = await new LlmChatClient(httpClient).ChatAsync(configuration,
+                new LlmChatRequest("the corp strategy", messages, requestSchema) { Think = LlmBackends.ForStrategicReview(configuration).Think },
                 cancellationToken).ConfigureAwait(false);
-            responseBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
+            responseBody = result.RawResponse;
+            if (string.IsNullOrWhiteSpace(result.Content))
             {
-                throw new HttpRequestException(
-                    $"Ollama returned HTTP {(int)response.StatusCode} for the corp strategy: {responseBody[..Math.Min(500, responseBody.Length)]}",
-                    null, response.StatusCode);
+                throw new InvalidDataException($"{configuration.Provider} returned an empty corp strategy.");
             }
-            var payload = JsonSerializer.Deserialize<OllamaChatResponse>(responseBody, JsonOptions);
-            if (string.IsNullOrWhiteSpace(payload?.Message?.Content))
-            {
-                throw new InvalidDataException("Ollama returned an empty corp strategy.");
-            }
-            CorpStrategyDirectives directives = Parse(payload.Message.Content);
+            CorpStrategyDirectives directives = Parse(result.Content);
             succeeded = true;
             return directives with { InteractionId = interactionHistory is null ? null : interactionId };
         }
@@ -334,14 +362,5 @@ public sealed class OllamaCorpStrategyProvider(
         }
         """).RootElement.Clone();
 
-    private sealed record OllamaChatRequest(
-        string Model,
-        bool Stream,
-        JsonElement Format,
-        IReadOnlyList<OllamaMessage> Messages,
-        bool? Think,
-        OllamaContextOptions Options);
 
-    private sealed record OllamaMessage(string Role, string Content);
-    private sealed record OllamaChatResponse(OllamaMessage? Message);
 }

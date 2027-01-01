@@ -453,7 +453,7 @@ public sealed class StrategicReviewAutonomousActionObjectiveProvider(
             return previous.Ship is not null || current.Ship is not null;
         }
 
-        return !string.Equals(priorShip.ShipType, currentShip.ShipType, StringComparison.Ordinal) ||
+        return !AutonomousTestWorker.SameHull(priorShip.ShipType, currentShip.ShipType) ||
             priorShip.SectorId != currentShip.SectorId ||
             priorShip.Fighters != currentShip.Fighters;
     }

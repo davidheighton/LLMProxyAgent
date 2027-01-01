@@ -48,7 +48,7 @@ internal sealed partial class MtcGameCommandSender
     {
         string trimmed = text.TrimEnd();
         return trimmed.Length > 0 &&
-               trimmed[^1] is '?' or ':' or ']' or ')' &&
+               (trimmed[^1] is '?' or ':' or ']' or ')' || LLMSurvivingProxyAgent.Runtime.CorpPlaystyle.IsQuotedQuestion(trimmed)) &&
                // A plotted course ("503 > (2321) > (2291)") ends in ')' but asks nothing.
                !CoursePathLine.IsMatch(trimmed);
     }
@@ -89,7 +89,8 @@ internal sealed partial class MtcGameCommandSender
         IReadOnlyList<PlanetDialogStep> steps,
         Func<MtcServerPrompt, bool> isFinished,
         CancellationToken cancellationToken,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null,
+        bool settledLinesAsk = false)
     {
         if (Volatile.Read(ref _commandsApproved) == 0)
         {
@@ -106,6 +107,14 @@ internal sealed partial class MtcGameCommandSender
         // landing art, which left all six members of a new corp parked there (2026-12-17).
         steps = [StrayQuitGuard, .. steps, new(new Regex(@"^\s*\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 40)];
         await WaitForDisplayAnswerAsync(cancellationToken).ConfigureAwait(false);
+        // One place for every sale, purchase and theft at a port: corp-e's 02 docked at its home port for Fuel Ore and was busted for a theft of
+        // an hour before, 732 experience (2026-12-28 18:58).
+        if (GetRecentPromptObservations().LastOrDefault(candidate => !candidate.IsPresenceHeartbeat) is { } here &&
+            BustedPortMarks.RefusesDocking(initialKeys, here.Text, _bustedPorts))
+        {
+            TWXProxy.Core.GlobalModules.DebugLog($"[Busted] {description}: not docking at a port that busted this trader.\n");
+            return new PlanetDialogResult([], here);
+        }
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
         MtcRpcActionResult first = await submitCommand(initialKeys, initialEnter)
             .WaitAsync(cancellationToken)
@@ -145,6 +154,13 @@ internal sealed partial class MtcGameCommandSender
                             .Any(step => step.Prompt.IsMatch(line.Text))))
                 .OrderBy(candidate => candidate.Timestamp)
                 .FirstOrDefault();
+            if (prompt is null && settledLinesAsk &&
+                GetRecentPromptObservations().LastOrDefault(candidate => !candidate.IsPresenceHeartbeat) is { } newest && newest.Timestamp > lastHandled &&
+                LLMSurvivingProxyAgent.Core.KeyTiming.IsSettledQuestion(newest.Text, lastAnsweredText, DateTimeOffset.UtcNow - newest.Timestamp,
+                    (getRecentServerLines?.Invoke() ?? []).Any(line => line.Timestamp > newest.Timestamp)))
+            {
+                prompt = newest;
+            }
             if (prompt is null)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
@@ -1106,7 +1122,7 @@ internal sealed partial class MtcGameCommandSender
         CancellationToken cancellationToken = default)
     {
         ValidateAgentId(agentId);
-        EnsureAtCommandPromptFor("Buying Fuel Ore");
+        await EnsureAtCommandPromptForAsync("Buying Fuel Ore", cancellationToken).ConfigureAwait(false);
         using IDisposable haggleSuspended = SuspendNativeHaggleForDialog("Buying Fuel Ore");
         int bought = 0;
         await RunPlanetDialogAsync(
@@ -1156,6 +1172,7 @@ internal sealed partial class MtcGameCommandSender
         CancellationToken cancellationToken = default)
     {
         ValidateAgentId(agentId);
+        await WaitForCommandPromptAsync(cancellationToken).ConfigureAwait(false); // corp-e's 02, just arrived, could not buy its load (2026-12-28 16:19:58)
         EnsureAtCommandPromptFor($"Buying {ProductName(product)}");
         using IDisposable haggleSuspended = SuspendNativeHaggleForDialog($"Buying {ProductName(product)}");
         string name = Regex.Escape(ProductName(product));
@@ -1991,8 +2008,9 @@ internal sealed partial class MtcGameCommandSender
             await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false);
         }
         EnsureAtCommandPromptFor($"Stealing {ProductName(product)}");
-        string productNumber = ((int)product).ToString(CultureInfo.InvariantCulture);
-        string productLetter = ProductName(product)[..1];
+        DateTimeOffset stealStartedAt = DateTimeOffset.UtcNow;
+        int? OnDock() => LLMSurvivingProxyAgent.Runtime.CorpPlaystyle.OnDock(
+            (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= stealStartedAt).Select(line => line.Text), ProductName(product));
         // Mombot/pink-scripts send "p r* s t3 <holds>*": the port menu's hidden R, then Steal, then the product.
         PlanetDialogResult result = await RunPlanetDialogAsync(
             $"Steal {ProductName(product)}",
@@ -2004,11 +2022,12 @@ internal sealed partial class MtcGameCommandSender
                 new(new Regex(@"\(S\)teal|steal product|Rob or Steal|\(R\)ob", RegexOptions.IgnoreCase), (_, _) => "S",
                     MaxUses: 2),
                 // Which product: numbered (1/2/3) or lettered (F/O/E) lists.
-                new(new Regex(@"\b1\b.*\b2\b.*\b3\b|\(F\)uel|\(E\)quip|which (?:product|item|cargo)", RegexOptions.IgnoreCase),
-                    (match, _) => match.Value.Contains('1', StringComparison.Ordinal) ? productNumber : productLetter,
+                new(new Regex(LLMSurvivingProxyAgent.Runtime.CorpPlaystyle.StealProductPrompt, RegexOptions.IgnoreCase),
+                    // Nothing on the dock, nothing to steal.
+                    (match, _) => OnDock() is 0 ? "Q" : LLMSurvivingProxyAgent.Runtime.CorpPlaystyle.StealProductKey(match.Value, (int)product, ProductName(product)),
                     MaxUses: 2),
                 new(new Regex(@"How many (?:holds|units|cargo holds)", RegexOptions.IgnoreCase),
-                    (_, _) => holds.ToString(CultureInfo.InvariantCulture),
+                    (_, _) => Math.Min(holds, OnDock() ?? holds).ToString(CultureInfo.InvariantCulture),
                     AppendEnter: true,
                     MaxUses: 2),
                 new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 3)
@@ -2021,9 +2040,54 @@ internal sealed partial class MtcGameCommandSender
         StealOutcome outcome =
             lines.Any(text => text.Contains("Success!", StringComparison.OrdinalIgnoreCase)) ? StealOutcome.Success
             : lines.Any(text => text.Contains("Busted!", StringComparison.OrdinalIgnoreCase)) ? StealOutcome.Busted
-            : lines.Any(text => text.Contains("aren't that many", StringComparison.OrdinalIgnoreCase)) ? StealOutcome.NotEnoughProduct
+            : OnDock() is 0 || lines.Any(text => text.Contains("aren't that many", StringComparison.OrdinalIgnoreCase)) ? StealOutcome.NotEnoughProduct
             : StealOutcome.Unknown;
         return new StealResult(outcome, holds, lines);
+    }
+
+    public async Task<RobResult> RobPortAsync(string agentId, Func<long, long> amount, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        ArgumentNullException.ThrowIfNull(amount);
+        EnsureAtCommandPromptFor("Robbing a port");
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        bool robbing = false;
+        long? asked = null;
+        long? Shown() => LLMSurvivingProxyAgent.Runtime.CorpPlaystyle.PortCashShown(
+            (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= startedAt).Select(line => line.Text));
+        PlanetDialogResult result = await RunPlanetDialogAsync(
+            "Robbing a port",
+            "P",
+            false,
+            [
+                new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "R"),
+                new(new Regex(@"\(R\)ob this port", RegexOptions.IgnoreCase), (_, use) =>
+                {
+                    robbing = use == 0;
+                    return robbing ? "R" : "Q";
+                }, MaxUses: 2),
+                new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 3),
+                // How much; the wording was never seen here, but it follows the line with the port's cash. Asked twice, it is left with 0.
+                new(new Regex(@"\S"), (_, _) =>
+                {
+                    if (!robbing || Shown() is not { } cash)
+                    {
+                        return null;
+                    }
+                    asked = asked is null ? Math.Max(0, amount(cash)) : 0;
+                    return asked.Value.ToString(CultureInfo.InvariantCulture);
+                }, AppendEnter: true, MaxUses: 2)
+            ],
+            IsCommandPromptText,
+            cancellationToken,
+            settledLinesAsk: true).ConfigureAwait(false);
+        string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+        TWXProxy.Core.GlobalModules.DebugLog($"[Rob] {asked}: {string.Join(" / ", lines.TakeLast(12))}\n");
+        StealOutcome outcome =
+            lines.Any(text => text.Contains("Busted!", StringComparison.OrdinalIgnoreCase)) ? StealOutcome.Busted
+            : lines.Any(text => text.Contains("Success!", StringComparison.OrdinalIgnoreCase)) ? StealOutcome.Success
+            : StealOutcome.Unknown;
+        return new RobResult(outcome, Shown(), asked ?? 0, lines);
     }
 
     private static readonly Regex SectorShipRow =
@@ -2661,12 +2725,22 @@ internal sealed partial class MtcGameCommandSender
         return result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
     }
 
+    /// <summary>Gives the prompt three seconds: a corp menu or a message may just have closed (corp-f's 02, 2026-12-28 08:58:49).</summary>
+    private async Task WaitForCommandPromptAsync(CancellationToken cancellationToken)
+    {
+        for (int attempt = 0; attempt < 15 && !isAtCommandPrompt(); attempt++)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     public async Task<IReadOnlyList<string>> ClearCargoHoldsAsync(
         string agentId,
         bool jettisonRemainder,
         CancellationToken cancellationToken = default)
     {
         ValidateAgentId(agentId);
+        await WaitForCommandPromptAsync(cancellationToken).ConfigureAwait(false);
         EnsureAtCommandPromptFor("Clearing the cargo holds");
         using IDisposable haggleSuspended = SuspendNativeHaggleForDialog("Clearing the cargo holds");
         var lines = new List<string>();
@@ -3780,6 +3854,201 @@ internal sealed partial class MtcGameCommandSender
         {
             throw new InvalidOperationException("The citadel never asked for a treasury amount: " + string.Join(" | ", lines.TakeLast(8)));
         }
+        return lines;
+    }
+
+    private static readonly Regex UndergroundPassword = new(LLMSurvivingProxyAgent.Runtime.CorpPlaystyle.PasswordTold, RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// The keys are tt-buster's: at StarDock "tt" and "mafia" ask the Grimy Trader, "will ye pay?" names his price, "u" and the password open the
+    /// Underground, "p", a name and "y" post a contract. A question that nobody recorded stops the dialog, with its text in the debug log.
+    /// </summary>
+    public async Task<ContractPosting> PostContractAsync(string agentId, string trader, long credits, long passwordCredits, string? password, string? newPassword,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(trader);
+        EnsureAtCommandPromptFor("Posting a contract");
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        bool talked = password is not null, changed = false, asked = false, refused = false, knocked = false, inside = false, posted = false, named = false, replied = false, paid = false;
+        string? Password() => password ?? (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= startedAt)
+            .Select(line => UndergroundPassword.Match(line.Text)).LastOrDefault(match => match.Success)?.Groups["word"].Value;
+        PlanetDialogResult result;
+        try
+        {
+        result = await RunPlanetDialogAsync(
+            "Posting a contract",
+            "P",
+            false,
+            [
+                new(new Regex(@"Enter your choice \[[A-Z]\] \?", RegexOptions.IgnoreCase), (_, _) => "S"),
+                new(new Regex(@"<StarDock> Where to\?", RegexOptions.IgnoreCase), (_, _) =>
+                {
+                    if (!talked)
+                    {
+                        talked = true;
+                        return "T";
+                    }
+                    // One try only: whoever keeps getting the password wrong is murdered there.
+                    if (!knocked && Password() is not null)
+                    {
+                        knocked = true;
+                        return "U";
+                    }
+                    return "Q";
+                }, MaxUses: 4, SettleFirst: true),
+                new(new Regex(@"<Tavern>", RegexOptions.IgnoreCase), (_, use) => use == 0 ? "T" : "Q", MaxUses: 3, SettleFirst: true),
+                new(new Regex(@"(?<price>[\d,]{3,}).*will ye pay|will ye pay", RegexOptions.IgnoreCase), (match, _) =>
+                {
+                    bool fair = long.TryParse(match.Groups["price"].Value, NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out long price) &&
+                                price <= passwordCredits;
+                    refused = !fair;
+                    return fair ? "Y" : "N";
+                }),
+                new(new Regex(@"Your reply\s*:", RegexOptions.IgnoreCase), (_, _) =>
+                {
+                    replied = true;
+                    return Password();
+                }, AppendEnter: true),
+                // The Grimy Trader's offer names a password too: the rule below said no to it (corp-f's and corp-e's 02, 2026-12-28 12:26).
+                new(new Regex(LLMSurvivingProxyAgent.Runtime.CorpPlaystyle.PasswordOffer, RegexOptions.IgnoreCase), (_, _) => refused ? "N" : "Y", MaxUses: 2),
+                // "(Y/N)" first, then the new word itself.
+                new(new Regex(@"change.*password|new password|password.*\?", RegexOptions.IgnoreCase), (match, use) =>
+                {
+                    inside = true;
+                    if (newPassword is null)
+                    {
+                        return PlanetDialogKeyOnly + "N";
+                    }
+                    if (use == 0)
+                    {
+                        return PlanetDialogKeyOnly + "Y";
+                    }
+                    changed = true;
+                    return newPassword;
+                }, AppendEnter: true, MaxUses: 3),
+                new(new Regex(@"<Underground>", RegexOptions.IgnoreCase), (_, _) =>
+                {
+                    inside = true;
+                    if (posted)
+                    {
+                        return "Q";
+                    }
+                    posted = true;
+                    return "P";
+                }, MaxUses: 3, SettleFirst: true),
+                new(new Regex(@"Do you mean", RegexOptions.IgnoreCase), (_, _) => "Y", MaxUses: 2),
+                new(new Regex(@"\(Y/N\)|\[Y/N\]", RegexOptions.IgnoreCase), (_, _) => replied ? "Y" : null, MaxUses: 3),
+                new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 40),
+                // In the Underground after P: whom, then how much.
+                new(new Regex(@"\S"), (_, _) =>
+                {
+                    // Past the door the wording was never seen, so the keys follow tt-buster's order: Y, the new word, P, whom, how much, Q.
+                    switch (LLMSurvivingProxyAgent.Runtime.CorpPlaystyle.NextUndergroundAnswer(replied, inside && newPassword is not null && !changed, posted, named, paid))
+                    {
+                        case LLMSurvivingProxyAgent.Runtime.UndergroundAnswer.NewWord:
+                            changed = true;
+                            return newPassword;
+                        case LLMSurvivingProxyAgent.Runtime.UndergroundAnswer.Post:
+                            inside = posted = true;
+                            return PlanetDialogKeyOnly + "P";
+                        case LLMSurvivingProxyAgent.Runtime.UndergroundAnswer.Trader:
+                            named = true;
+                            return trader;
+                        case LLMSurvivingProxyAgent.Runtime.UndergroundAnswer.Credits:
+                            paid = true;
+                            return credits.ToString(CultureInfo.InvariantCulture);
+                        case LLMSurvivingProxyAgent.Runtime.UndergroundAnswer.Leave:
+                            return PlanetDialogKeyOnly + "Q";
+                        default:
+                            return null;
+                    }
+                }, AppendEnter: true, MaxUses: 8),
+                // At the Grimy Trader's table: the topic, then "yes" to his offer, then an empty line to leave.
+                new(new Regex(@"\S"), (_, _) =>
+                {
+                    if (!talked || knocked)
+                    {
+                        return null;
+                    }
+                    if (!asked)
+                    {
+                        asked = true;
+                        return "mafia";
+                    }
+                    return Password() is null && !refused ? PlanetDialogKeyOnly + "Y" : string.Empty;
+                }, AppendEnter: true, MaxUses: 4)
+            ],
+            IsCommandPromptText,
+            cancellationToken,
+            settledLinesAsk: true).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or TimeoutException)
+        {
+            // Say what it stopped at, with the passwords hidden: "did not finish within 90 seconds" taught nothing (2026-12-28 10:25).
+            string stopped = string.Join(" / ", (getRecentServerLines?.Invoke() ?? []).Concat(GetRecentPromptObservations().Where(prompt => !prompt.IsPresenceHeartbeat))
+                .Where(line => line.Timestamp >= startedAt).OrderBy(line => line.Timestamp)
+                .Select(line => Hide(UndergroundPassword.Replace(line.Text.Trim(), "password today is (hidden)"))).Where(text => text.Length > 0).Distinct().TakeLast(8));
+            throw new InvalidDataException($"The visit to the Underground stopped at: {stopped}", exception);
+        }
+        string[] lines = result.Lines.Select(line => Hide(UndergroundPassword.Replace(line.Text.TrimEnd(), "password today is (hidden)"))).Where(text => text.Length > 0).ToArray();
+        TWXProxy.Core.GlobalModules.DebugLog($"[Contract] {credits} on {trader}: {string.Join(" / ", lines.TakeLast(40))}\n");
+        return new ContractPosting(lines, inside, changed, !inside ? null : changed ? newPassword : Password());
+
+        // The journal and the corp's prompts never show a password in force.
+        string Hide(string text)
+        {
+            foreach (string? word in new[] { password, newPassword })
+            {
+                text = word is { Length: > 0 } ? text.Replace(word, "(hidden)", StringComparison.OrdinalIgnoreCase) : text;
+            }
+            return text;
+        }
+    }
+
+    public async Task<IReadOnlyList<string>> AttackColonistsAsync(string agentId, int fighters, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        // "<Destroy Planet>": <D> Use Atomic Detonators, <A> Attack Colonists, <Q> Never Mind. After A comes "Do you wish to kill off some Colonists?"
+        // (2026-12-28); what follows a yes was not seen yet, so the likely questions are answered and any other stops the dialog with its text in the log.
+        bool attacked = false;
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        PlanetDialogResult result;
+        try
+        {
+        result = await RunPlanetDialogAsync(
+            "Attacking the colonists",
+            "Z",
+            false,
+            [
+                new(new Regex(@"Planetary Attack Command", RegexOptions.IgnoreCase), (_, _) =>
+                {
+                    string answer = attacked ? "Q" : "A";
+                    attacked = true;
+                    return answer;
+                }, MaxUses: 3),
+                new(new Regex(@"How many fighters do you wish to use.*", RegexOptions.IgnoreCase),
+                    (match, use) => (use == 0 ? LLMSurvivingProxyAgent.Runtime.CorpPlaystyle.FightersToUse(match.Value, fighters) : 0)
+                        .ToString(CultureInfo.InvariantCulture),
+                    AppendEnter: true, MaxUses: 3),
+                new(new Regex(@"\(1\)\s*Ore|\(1\).*\(2\).*\(3\)", RegexOptions.IgnoreCase), (_, _) => "1", MaxUses: 3),
+                new(new Regex(LLMSurvivingProxyAgent.Runtime.CorpPlaystyle.KillColonistsQuestion, RegexOptions.IgnoreCase), (_, _) => "Y", MaxUses: 3),
+                new(new Regex(@"\[Pause\]", RegexOptions.IgnoreCase), (_, _) => string.Empty, AppendEnter: true, MaxUses: 4)
+            ],
+            prompt => PlanetCommandPrompt.IsMatch(prompt.Text),
+            cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or TimeoutException)
+        {
+            // Leave the open question, or the Q that lifts off lands in it; and say what it was.
+            await submitCommand("N", true).WaitAsync(cancellationToken).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
+            string asked = string.Join(" / ", (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= startedAt)
+                .Select(line => line.Text.Trim()).Where(text => text.Length > 0).TakeLast(8));
+            throw new InvalidDataException($"The attack on the colonists stopped at a question it does not know: {asked}", exception);
+        }
+        string[] lines = result.Lines.Select(line => line.Text.TrimEnd()).Where(text => text.Length > 0).ToArray();
+        TWXProxy.Core.GlobalModules.DebugLog($"[Planet] Attack colonists with up to {fighters}: {string.Join(" / ", lines.TakeLast(20))}\n");
         return lines;
     }
 

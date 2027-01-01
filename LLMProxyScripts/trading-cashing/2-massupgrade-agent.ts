@@ -68,6 +68,8 @@ end
 setVar $Move~ExtraSend "f1" & #42 & "ct"
 replaceText $Move~ExtraSend #42 "*"
 setVar $MassUpgrade~Seek 1
+# Toll fighters are answered by tolls.ts, whatever another script saved.
+setVar $Move~Attack 3
 # Seek also took colonists: the CEO's runs carried 410 and 453 groups off a farm planet to the home citadel while a mate
 # ferried them there for its own first citadel (corp-b, 2026-12-26 11:22 and 13:26). Colonists come from Terra.
 setVar $PlanetUpgrade~LeaveColonists 1
@@ -96,5 +98,9 @@ halt
 
 # includes:
 include "..\includes\aliases\pink-scripts-scripts3-include\header.ts"
-include "..\includes\aliases\pink-scripts-scripts3-include\massUpgrade.ts"
+# These three first: gather.ts brings the scripts2 copies of them, the names are the same, and the first one read is used. Mass Upgrade ran on that old copy,
+# without our rules for tolls, mines and strong fighters, until 2026-12-28.
 include "..\includes\aliases\pink-scripts-scripts3-include\move.ts"
+include "..\includes\aliases\pink-scripts-scripts3-include\findProduct.ts"
+include "..\includes\aliases\pink-scripts-scripts3-include\moveProduct.ts"
+include "..\includes\aliases\pink-scripts-scripts3-include\massUpgrade.ts"

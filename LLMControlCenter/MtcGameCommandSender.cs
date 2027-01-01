@@ -296,7 +296,7 @@ internal sealed partial class MtcGameCommandSender(
                 throw new ArgumentOutOfRangeException(nameof(request));
             }
 
-            await MoveToSectorAsync(request.TargetSector.Value, cancellationToken, request.ObserveMovement)
+            await MoveToSectorAsync(request.TargetSector.Value, cancellationToken, request.ObserveMovement, request.EnterAvoided)
                 .ConfigureAwait(false);
             return;
         }
@@ -370,13 +370,13 @@ internal sealed partial class MtcGameCommandSender(
                 }
                 return;
             }
-            if (stalled is not null && KeyTiming.TowQuestionExit(stalled.Text) is { } towExit)
+            if (stalled is not null && (KeyTiming.TowQuestionExit(stalled.Text) ?? KeyTiming.EvilQuestionExit(stalled.Text)) is { } towExit)
             {
-                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Leaving stalled tow question '{stalled.Text.Trim()}' with {towExit}.\n");
-                MtcRpcActionResult leaveTow = await submitCommand(towExit, towExit == "Q").WaitAsync(cancellationToken).ConfigureAwait(false);
+                TWXProxy.Core.GlobalModules.DebugLog($"[Watchdog] Leaving stalled question '{stalled.Text.Trim()}' with {towExit}.\n");
+                MtcRpcActionResult leaveTow = await submitCommand(towExit, towExit is "Q" or "").WaitAsync(cancellationToken).ConfigureAwait(false);
                 if (!leaveTow.Success)
                 {
-                    throw new InvalidOperationException($"MTC rejected the tow-question exit: {leaveTow.Message}");
+                    throw new InvalidOperationException($"MTC rejected the question exit: {leaveTow.Message}");
                 }
                 return;
             }
@@ -1122,7 +1122,8 @@ internal sealed partial class MtcGameCommandSender(
     private async Task MoveToSectorAsync(
         int targetSector,
         CancellationToken cancellationToken,
-        Action<MovementPhase>? observe = null)
+        Action<MovementPhase>? observe = null,
+        bool enterAvoided = false)
     {
         if (!await KeyTiming.WithinAsync(isAtCommandPrompt, KeyTiming.PromptGrace, cancellationToken).ConfigureAwait(false))
         {
@@ -1166,7 +1167,7 @@ internal sealed partial class MtcGameCommandSender(
         observe?.Invoke(MovementPhase.TargetAccepted);
         await PreventMultiHopMovementAsync(
             targetSubmittedAt,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, targetSector, enterAvoided).ConfigureAwait(false);
     }
 
     private async Task WaitForMoveSectorPromptAsync(
@@ -1531,6 +1532,11 @@ internal sealed partial class MtcGameCommandSender(
     private async Task ResolveFighterEncounterAsync(CancellationToken cancellationToken)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (now < _tollWaitUntil)
+        {
+            // Typing nothing: every retreat costs a fighter.
+            throw new InvalidOperationException($"Waiting at the toll, as the CEO decided, until {_tollWaitUntil.ToUniversalTime():HH:mm} UTC.");
+        }
         MtcServerPrompt[] prompts = GetRecentPromptObservations()
             .Where(prompt => prompt.Timestamp <= now)
             .OrderBy(prompt => prompt.Timestamp)
@@ -1575,6 +1581,7 @@ internal sealed partial class MtcGameCommandSender(
         // the sector stays open. Anything else pays the toll or retreats as before.
         int? alienGuards = null;
         int? ourFighters = null;
+        (string Owner, int Fighters)? raceGuard = null; // the newest sector shown with a race's fighters: the one entered
         foreach (MtcServerPrompt line in (getRecentServerLines?.Invoke() ?? [])
                      .Where(line => line.Timestamp >= tollWindowStart)
                      .Reverse())
@@ -1587,12 +1594,24 @@ internal sealed partial class MtcGameCommandSender(
             {
                 alienGuards = ParseCombatNumber(guard.Groups["n"].Value);
             }
+            if (raceGuard is null && SectorRaceGuardLine.Match(line.Text) is { Success: true } race &&
+                ParseCombatNumber(race.Groups["n"].Value) is { } raceCount)
+            {
+                raceGuard = (race.Groups["who"].Value, raceCount);
+            }
         }
         bool attack = alienGuards is > 0 and { } guards &&
                       ourFighters is { } ours &&
                       ours >= guards * 3L + 2000 &&
                       (latestPrompt.Text.Contains("A,", StringComparison.OrdinalIgnoreCase) ||
                        !latestPrompt.Text.Contains('(', StringComparison.Ordinal));
+        if (!attack && raceGuard is { } few && LatestFighterOdds(tollWindowStart) is { } raceOdds && raceOdds.Theirs == few.Fighters &&
+            SectorOwners.IsSmallRaceGuard(few.Owner, few.Fighters, raceOdds.Ours))
+        {
+            attack = true;
+            alienGuards = few.Fighters;
+            ourFighters = (int)Math.Min(int.MaxValue, raceOdds.Ours);
+        }
         // An armed assault on a rival's guard fighters: fight while our fighters stay ahead by the order's ratio, and only in the
         // sector the order names. It is used up here, whatever comes of it: another assault needs another order.
         SectorAssaultOrder? assault = FighterAssault.OrderFor(_sectorAssault,
@@ -1610,8 +1629,26 @@ internal sealed partial class MtcGameCommandSender(
             assaultWave = firstWave;
             assaultRoundsLeft = 6;
         }
-        string choice = attack ? "A" : tollOffered ? "P" : "R";
-        int attackWave = assaultWave > 0 ? assaultWave : attack ? Math.Min(ourFighters!.Value - 1000, alienGuards!.Value * 3 + 50) : 0;
+        // Another corporation's toll post: attacked unless the CEOs have a truce (user, 2026-12-28).
+        (int Corp, int Fighters)? post = attack || assault is not null
+            ? null
+            : RivalTolls.Guard((getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= tollWindowStart).Select(line => line.Text));
+        TollAnswer? postAnswer = null;
+        int postWave = 0;
+        int postRoundsLeft = 5;
+        if (post is { } standing && LatestFighterOdds(tollWindowStart) is { } postOdds && postOdds.Theirs == standing.Fighters)
+        {
+            postAnswer = RivalTolls.Answer(RivalTolls.Peace(_trucesTold ? _truceCorps : null, standing.Corp), postOdds.Ours, postOdds.Theirs, tollOffered);
+            attack = postAnswer == TollAnswer.Attack;
+            postWave = RivalTolls.Wave(postOdds.Ours, postOdds.Theirs);
+        }
+        string choice = attack ? "A" : postAnswer switch
+        {
+            TollAnswer.Pay => "P",
+            TollAnswer.Retreat => "R",
+            _ => tollOffered ? "P" : "R"
+        };
+        int attackWave = assaultWave > 0 ? assaultWave : attack && postAnswer is not null ? postWave : attack ? SectorOwners.GuardWave(alienGuards!.Value, ourFighters!.Value) : 0;
         string seenPrompt = latestPrompt.Text.Length <= 60 ? latestPrompt.Text : latestPrompt.Text[..60];
         TWXProxy.Core.GlobalModules.DebugLog(
             $"[FighterEncounter] toll={tollOffered} alienGuards={alienGuards?.ToString() ?? "none"} ours={ourFighters?.ToString() ?? "?"} choice={choice} prompt='{seenPrompt}'.\n");
@@ -1630,6 +1667,9 @@ internal sealed partial class MtcGameCommandSender(
         int confirmations = 0;
         DateTimeOffset? confirmedAt = null;
         DateTimeOffset? stoppedAt = null;
+        bool tollRefused = false;
+        int trappedRetreats = 0;
+        DateTimeOffset retreatedAt = DateTimeOffset.MaxValue;
         while (DateTimeOffset.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1681,13 +1721,87 @@ internal sealed partial class MtcGameCommandSender(
                 }
                 assaultRoundsLeft = 0;
             }
+            // A toll the ship cannot pay brings the same options back: retreat.
+            if (!attack && !tollRefused &&
+                TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(prompt.Text, out string unpaidSurface) &&
+                string.Equals(unpaidSurface, "FighterEncounter", StringComparison.OrdinalIgnoreCase) &&
+                KeyTiming.TollRefused((getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= submittedAt).Select(line => line.Text)))
+            {
+                tollRefused = true;
+                trappedRetreats = 1;
+                retreatedAt = DateTimeOffset.UtcNow;
+                MtcRpcActionResult retreat = await submitCommand("R", false).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!retreat.Success)
+                {
+                    throw new InvalidOperationException($"MTC rejected the retreat from an unpaid toll: {retreat.Message}");
+                }
+                continue;
+            }
+            // The retreat from an unpaid toll ran into another post: destroy a token one to get out (RivalTolls.Trapped).
+            if (tollRefused && !attack && prompt.Timestamp >= retreatedAt &&
+                TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(prompt.Text, out string trappedSurface) &&
+                string.Equals(trappedSurface, "FighterEncounter", StringComparison.OrdinalIgnoreCase))
+            {
+                string[] since = (getRecentServerLines?.Invoke() ?? []).Where(line => line.Timestamp >= retreatedAt).Select(line => line.Text).ToArray();
+                if (RivalTolls.Guard(since) is { } held && LatestFighterOdds(retreatedAt) is { } trapped && trapped.Theirs == held.Fighters)
+                {
+                    TollAnswer? way = RivalTolls.Trapped(trapped.Ours, trapped.Theirs, since, trappedRetreats);
+                    TollVerdict? verdict = await AskTollJudgeAsync(
+                        new TollQuestion(held.Corp, trapped.Ours, trapped.Theirs, RivalTolls.Exits(since), trappedRetreats), cancellationToken)
+                        .ConfigureAwait(false);
+                    deadline = DateTimeOffset.UtcNow + MovementPromptCompletionTimeout; // the model's time is not the game's
+                    if (verdict is not null && RivalTolls.Choices(trapped.Ours, trapped.Theirs, trappedRetreats).Contains(verdict.Choice))
+                    {
+                        if (verdict.Choice == RivalTolls.Wait)
+                        {
+                            _tollWaitUntil = DateTimeOffset.UtcNow.AddMinutes(10);
+                            throw new InvalidOperationException($"The CEO chose to wait at the toll: {verdict.Reason}");
+                        }
+                        way = verdict.Choice == RivalTolls.Attack ? TollAnswer.Attack : TollAnswer.Retreat;
+                    }
+                    if (way is null)
+                    {
+                        continue;
+                    }
+                    string key = "R";
+                    if (way == TollAnswer.Attack)
+                    {
+                        key = "A";
+                        attack = true;
+                        attackWave = RivalTolls.Wave(trapped.Ours, trapped.Theirs);
+                        TWXProxy.Core.GlobalModules.DebugLog(
+                            $"[FighterEncounter] trapped with an unpayable toll: destroying Corp#{held.Corp}'s {held.Fighters} fighter(s).\n");
+                    }
+                    else
+                    {
+                        trappedRetreats++;
+                        retreatedAt = DateTimeOffset.UtcNow;
+                    }
+                    MtcRpcActionResult onward = await submitCommand(key, false).WaitAsync(cancellationToken).ConfigureAwait(false);
+                    if (!onward.Success)
+                    {
+                        throw new InvalidOperationException($"MTC rejected the escape from a toll trap: {onward.Message}");
+                    }
+                    continue;
+                }
+            }
             // Guards survived the wave: the option list comes back; pay or retreat this time.
             if (attack && attackWave == 0 &&
                 TradeWarsTelnetTelemetryDecoder.TryGetPromptSurface(prompt.Text, out string againSurface) &&
                 string.Equals(againSurface, "FighterEncounter", StringComparison.OrdinalIgnoreCase))
             {
-                attack = false;
-                MtcRpcActionResult fallback = await submitCommand(tollOffered ? "P" : "R", false)
+                string next = tollOffered ? "P" : "R";
+                if (postAnswer is not null && LatestFighterOdds(submittedAt) is { } left)
+                {
+                    postAnswer = RivalTolls.Answer(false, left.Ours, left.Theirs, tollOffered);
+                    if (postAnswer == TollAnswer.Attack && postRoundsLeft-- > 0)
+                    {
+                        attackWave = RivalTolls.Wave(left.Ours, left.Theirs);
+                    }
+                    next = attackWave > 0 ? "A" : postAnswer == TollAnswer.Pay ? "P" : "R";
+                }
+                attack = attackWave > 0;
+                MtcRpcActionResult fallback = await submitCommand(next, false)
                     .WaitAsync(cancellationToken)
                     .ConfigureAwait(false);
                 if (!fallback.Success)
@@ -1725,6 +1839,26 @@ internal sealed partial class MtcGameCommandSender(
         }
 
         throw new TimeoutException("MTC did not return to the Command prompt after answering the fighter encounter.");
+    }
+
+    /// <summary>The model's verdict on a trapped ship, or null when there is none to be had in two minutes.</summary>
+    private async Task<TollVerdict?> AskTollJudgeAsync(TollQuestion question, CancellationToken cancellationToken)
+    {
+        if (_tollJudge is not { } judge)
+        {
+            return null;
+        }
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(TimeSpan.FromMinutes(2));
+        try
+        {
+            return await judge(question, limit.Token).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            TWXProxy.Core.GlobalModules.DebugLog($"[FighterEncounter] no verdict from the model ({exception.Message}); the fixed rule decides.\n");
+            return null;
+        }
     }
 
     /// <summary>Sends one key to the latest prompt after verifying it is the expected surface.</summary>
@@ -1904,7 +2038,9 @@ internal sealed partial class MtcGameCommandSender(
 
     private async Task PreventMultiHopMovementAsync(
         DateTimeOffset submittedAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int targetSector,
+        bool enterAvoided)
     {
         DateTimeOffset deadline = DateTimeOffset.UtcNow + MovementPromptObservationWindow;
         DateTimeOffset lastPromptAt = submittedAt.AddTicks(-1);
@@ -1952,6 +2088,23 @@ internal sealed partial class MtcGameCommandSender(
                 await SubmitMovementPromptResponseAsync(
                     "Y",
                     "stop at the current sector",
+                    cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            // A warp across an interdicted or hostile sector asks for confirmation: decline it here so the
+            // move fails cleanly instead of stalling until the watchdog tries to decline a prompt that has moved on.
+            if (string.Equals(promptSurface, "WarpConfirmation", StringComparison.OrdinalIgnoreCase))
+            {
+                // Travel's own choice, and only for the warning that names that sector.
+                if (enterAvoided && await AcceptAvoidedWarpAsync(agentId, targetSector, cancellationToken).ConfigureAwait(false))
+                {
+                    enterAvoided = false;
+                    continue;
+                }
+                await SubmitMovementPromptResponseAsync(
+                    "N",
+                    "decline the warp confirmation",
                     cancellationToken).ConfigureAwait(false);
                 return;
             }
@@ -2212,6 +2365,10 @@ internal sealed partial class MtcGameCommandSender(
                         answeredOfferPrices))
                 .OrderBy(candidate => candidate.Timestamp)
                 .ToArray();
+            if (LLMSurvivingProxyAgent.Core.ServerDataLines.OnlyCommandAgain([.. pendingPrompts.Select(candidate => candidate.Text)]))
+            {
+                pendingPrompts = [pendingPrompts[^1]];
+            }
             if (pendingPrompts.Length > 1)
             {
                 throw new InvalidDataException(
@@ -2554,6 +2711,44 @@ internal sealed partial class MtcGameCommandSender(
         }
 
         return null;
+    }
+
+    private IReadOnlySet<int> _bustedPorts = new HashSet<int>();
+
+    public Task MarkBustedPortsAsync(string agentId, IReadOnlyCollection<int> ports, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        _bustedPorts = ports.ToHashSet();
+        if (TWXProxy.Core.ScriptRef.GetActiveDatabase() is { SectorCount: < int.MaxValue } database)
+        {
+            BustedPortMarks.Sync(database.SectorCount, sector => database.GetSectorVar(sector, BustedPortMarks.Parameter),
+                (sector, mark) => database.SetSectorVar(sector, BustedPortMarks.Parameter, mark), ports.ToHashSet());
+        }
+        return Task.CompletedTask;
+    }
+
+    private IReadOnlySet<int> _truceCorps = new HashSet<int>();
+    private bool _trucesTold;
+    private Func<TollQuestion, CancellationToken, Task<TollVerdict?>>? _tollJudge;
+    private DateTimeOffset _tollWaitUntil;
+
+    public Task SetTollJudgeAsync(string agentId, Func<TollQuestion, CancellationToken, Task<TollVerdict?>> judge)
+    {
+        ValidateAgentId(agentId);
+        _tollJudge = judge;
+        return Task.CompletedTask;
+    }
+
+    public Task SetTruceCorpsAsync(string agentId, IReadOnlyCollection<int> corps, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(agentId);
+        _truceCorps = corps.ToHashSet();
+        _trucesTold = true;
+        if (TWXProxy.Core.ScriptRef.GetActiveDatabase() is { } database)
+        {
+            database.SetSectorVar(1, RivalTolls.Parameter, RivalTolls.Mark(corps));
+        }
+        return Task.CompletedTask;
     }
 
     public async Task StartWorldTradeModeAsync(
@@ -3106,10 +3301,15 @@ internal sealed partial class MtcGameCommandSender(
             "setVar $Haggle~HaggleFactor 0",
             "setVar $Gather~Seek 0",
             $"setVar $Gather~Holds {holds}",
+            "setVar $Move~Attack 3", // toll fighters are answered by tolls.ts
             "gosub :Gather~Gather",
             "halt",
             "",
             "include \"..\\includes\\aliases\\pink-scripts-scripts3-include\\header.ts\"",
+            // Before gather.ts, which brings the scripts2 copies: the first file of a name is the one in use, and only ours have our fixes.
+            "include \"..\\includes\\aliases\\pink-scripts-scripts3-include\\move.ts\"",
+            "include \"..\\includes\\aliases\\pink-scripts-scripts3-include\\findProduct.ts\"",
+            "include \"..\\includes\\aliases\\pink-scripts-scripts3-include\\moveProduct.ts\"",
             "include \"..\\includes\\aliases\\pink-scripts-scripts3-include\\gather.ts\"",
         ];
         string script = string.Join("\r\n", scriptLines) + "\r\n";
@@ -3143,6 +3343,72 @@ internal sealed partial class MtcGameCommandSender(
             // This call outlasts the lines the worker can still read, so it ends its own silence.
             await EndScriptSilenceAsync(currentAgentId, "the port fuel gather").ConfigureAwait(false);
         }
+    }
+
+    private static string SellStealMovePath(string agentId, bool results) => results
+        ? System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"sell-steal-move-{agentId}.txt")
+        : System.IO.Path.Combine(TWXProxy.Core.SharedPathSettingsStore.Load().ScriptsDirectory, "trading-cashing", SellStealMoveScript.FileName(agentId));
+
+    public async Task StartSellStealMoveAsync(
+        string currentAgentId, int first, int second, int holds, int steals, CancellationToken cancellationToken = default,
+        int viaFirst = 0, int viaSecond = 0)
+    {
+        ValidateAgentId(currentAgentId);
+        EnsureAtCommandPromptFor("Sell-steal-move");
+        if (Volatile.Read(ref _commandsApproved) == 0)
+        {
+            throw new UnauthorizedAccessException("Sell-steal-move is disabled until MTC action approval is enabled.");
+        }
+        string results = SellStealMovePath(currentAgentId, results: true);
+        string script = SellStealMovePath(currentAgentId, results: false);
+        System.IO.File.Delete(results);
+        System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(script)!);
+        await System.IO.File.WriteAllTextAsync(script, SellStealMoveScript.Build(first, second, holds, steals, results, RivalTolls.Mark(_truceCorps), viaFirst: viaFirst, viaSecond: viaSecond), cancellationToken).ConfigureAwait(false);
+        await SilenceForScriptAsync(currentAgentId, "Sell-steal-move", cancellationToken).ConfigureAwait(false);
+        EnsureAtCommandPromptFor("Sell-steal-move");
+        // As for Mass Upgrade: the script halts unless the cursor line is the Command prompt, and it answers the port itself.
+        await submitCommand(string.Empty, false).WaitAsync(cancellationToken).ConfigureAwait(false);
+        await Task.Delay(TimeSpan.FromMilliseconds(600), cancellationToken).ConfigureAwait(false);
+        SuspendNativeHaggleForScript("Sell-steal-move");
+        MtcRpcActionResult started;
+        try
+        {
+            // By its full path: the engine looks for a relative one from the folder of the last script it ran, so each second run was looked for
+            // under trading-cashing/trading-cashing (both corps, 2026-12-28 15:58 and 16:26).
+            started = await runWorldTradeScript(script).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            RestoreNativeHaggleAfterScript();
+            throw;
+        }
+        if (!started.Success)
+        {
+            RestoreNativeHaggleAfterScript();
+            throw new InvalidOperationException($"MTC rejected Sell-steal-move: {started.Message}");
+        }
+    }
+
+    public async Task<bool> IsSellStealMoveRunningAsync(string currentAgentId, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(currentAgentId);
+        bool running = isScriptRunning is not null &&
+                       await isScriptRunning("sell-steal-move-").WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (!running)
+        {
+            RestoreNativeHaggleAfterScript();
+        }
+        return running;
+    }
+
+    public async Task<SellStealMoveResult> ReadSellStealMoveAsync(string currentAgentId, CancellationToken cancellationToken = default)
+    {
+        ValidateAgentId(currentAgentId);
+        string results = SellStealMovePath(currentAgentId, results: true);
+        SellStealMoveResult result = SellStealMoveScript.Read(
+            System.IO.File.Exists(results) ? await System.IO.File.ReadAllLinesAsync(results, cancellationToken).ConfigureAwait(false) : []);
+        System.IO.File.Delete(SellStealMovePath(currentAgentId, results: false));
+        return result;
     }
 
     public async Task<bool> IsMassUpgradeRunningAsync(string currentAgentId, CancellationToken cancellationToken = default)

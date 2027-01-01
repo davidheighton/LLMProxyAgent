@@ -6,7 +6,7 @@ namespace LLMSurvivingProxyAgent.Runtime;
 
 /// <summary>
 /// Durable LLM interaction history. Every record is written through to SQLite so prompts and replies
-/// survive restarts; reads are served by the bounded in-memory cache, which is reloaded at startup.
+/// survive restarts; reads are served by the bounded in-memory cache, filled per agent when it is first used.
 /// </summary>
 public sealed class SqliteLlmInteractionHistoryStore : ILlmInteractionHistoryStore
 {
@@ -19,12 +19,12 @@ public sealed class SqliteLlmInteractionHistoryStore : ILlmInteractionHistorySto
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         _connectionString = connectionString;
         Initialize();
-        LoadRecentIntoCache();
     }
 
     public void Record(LlmInteractionRecord interaction)
     {
-        _cache.Record(interaction);
+        EnsureLoaded(interaction?.AgentId);
+        _cache.Record(interaction!);
         lock (_writeSync)
         {
             using var connection = new SqliteConnection(_connectionString);
@@ -96,11 +96,39 @@ public sealed class SqliteLlmInteractionHistoryStore : ILlmInteractionHistorySto
         }
     }
 
-    public IReadOnlyList<LlmInteractionRecord> GetRecent(string agentId, int limit = 50) =>
-        _cache.GetRecent(agentId, limit);
+    public IReadOnlyList<LlmInteractionRecord> GetRecent(string agentId, int limit = 50)
+    {
+        EnsureLoaded(agentId);
+        return _cache.GetRecent(agentId, limit);
+    }
 
-    public IReadOnlyList<LlmInteractionRecord> GetRecentByRole(string agentId, string role, int limit = 50) =>
-        _cache.GetRecentByRole(agentId, role, limit);
+    public IReadOnlyList<LlmInteractionRecord> GetRecentByRole(string agentId, string role, int limit = 50)
+    {
+        EnsureLoaded(agentId);
+        return _cache.GetRecentByRole(agentId, role, limit);
+    }
+
+    /// <summary>
+    /// Reads an agent's recent calls when it is first asked about. All agents were read at startup until 2026-12-29: a sort through 4.7 GB, and
+    /// the prompts of 43 agents, most of them from games long over, kept in every window.
+    /// </summary>
+    private void EnsureLoaded(string? agentId)
+    {
+        if (string.IsNullOrWhiteSpace(agentId))
+        {
+            return;
+        }
+        lock (_loaded)
+        {
+            if (!_loaded.Contains(agentId))
+            {
+                LoadRecentIntoCache(agentId);
+                _loaded.Add(agentId);
+            }
+        }
+    }
+
+    private readonly HashSet<string> _loaded = new(StringComparer.OrdinalIgnoreCase);
 
     private void Initialize()
     {
@@ -141,7 +169,7 @@ public sealed class SqliteLlmInteractionHistoryStore : ILlmInteractionHistorySto
         }
     }
 
-    private void LoadRecentIntoCache()
+    private void LoadRecentIntoCache(string agentId)
     {
         using var connection = new SqliteConnection(_connectionString);
         connection.Open();
@@ -149,14 +177,15 @@ public sealed class SqliteLlmInteractionHistoryStore : ILlmInteractionHistorySto
         command.CommandText = """
             SELECT interaction_id, agent_id, role, provider, model, attempt, started_at, completed_at,
                    prompt, response, succeeded, error, applied_outcome, in_progress
-            FROM (
-                SELECT *, ROW_NUMBER() OVER (
-                    PARTITION BY agent_id, role ORDER BY started_at DESC, interaction_id DESC) AS row_number
-                FROM llm_interactions
-            )
-            WHERE row_number <= $limit
+            FROM llm_interactions
+            WHERE rowid IN (
+                SELECT id FROM (
+                    SELECT rowid AS id, ROW_NUMBER() OVER (PARTITION BY role ORDER BY started_at DESC, rowid DESC) AS row_number
+                    FROM llm_interactions WHERE agent_id = $agent)
+                WHERE row_number <= $limit)
             ORDER BY started_at ASC, interaction_id ASC;
             """;
+        command.Parameters.AddWithValue("$agent", agentId);
         command.Parameters.AddWithValue("$limit", LlmInteractionHistoryStore.MaximumInteractionsPerAgent);
         using var reader = command.ExecuteReader();
         while (reader.Read())

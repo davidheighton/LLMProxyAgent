@@ -104,6 +104,13 @@ public enum StealOutcome
 
 public sealed record StealResult(StealOutcome Outcome, int Holds, IReadOnlyList<string> Lines);
 
+/// <summary>A look at a port's cash through its Rob question: what it showed, what was asked for (0: only looked), and how that went.</summary>
+public sealed record RobResult(StealOutcome Outcome, long? Shown, long Asked, IReadOnlyList<string> Lines);
+
+/// <summary>What a visit to the Underground came to: whether its door opened, and whether the password was changed to ours.</summary>
+/// <param name="Word">The password in force after a visit that got in; for the corp only, never for a journal or a prompt.</param>
+public sealed record ContractPosting(IReadOnlyList<string> Lines, bool Entered, bool PasswordChanged, string? Word = null);
+
 /// <summary>Planet cargo aboard the ship from the latest quick-stats display; null when not seen recently.</summary>
 public sealed record PlanetCargoCounts(
     int? GenesisTorpedoes,
@@ -371,6 +378,12 @@ public interface IAutonomousPlanetOperations
         PlanetProduct product,
         int quantity,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// At a Command prompt with a port: asks to rob it, reads the cash it shows, and takes what <paramref name="amount"/> says; 0 leaves without
+    /// robbing, which costs nothing.
+    /// </summary>
+    Task<RobResult> RobPortAsync(string agentId, Func<long, long> amount, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// At a Command prompt with a port: steals the given holds of a product through the port's hidden Rob/Steal
@@ -677,6 +690,20 @@ public interface IAutonomousPlanetOperations
         long amount,
         CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("Citadel treasury transfers are not supported by this session.");
+
+    /// <summary>
+    /// At StarDock's Command prompt: enters the Underground with <paramref name="password"/>, or with the one the Grimy Trader sells (for at most
+    /// <paramref name="passwordCredits"/>) when null, sets <paramref name="newPassword"/> if given and offered, and posts a contract there. Ends at Command.
+    /// </summary>
+    Task<ContractPosting> PostContractAsync(string agentId, string trader, long credits, long passwordCredits, string? password, string? newPassword,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Contracts are not supported by this session.");
+
+    /// <summary>
+    /// From Planet command: Z, (A)ttack Colonists with at most <paramref name="fighters"/> fighters. Returns the captured lines; ends at Planet command.
+    /// </summary>
+    Task<IReadOnlyList<string>> AttackColonistsAsync(string agentId, int fighters, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Attacking colonists is not supported by this session.");
 
     /// <summary>From Planet command: destroys the planet with an Atomic Detonator; ends at Command.</summary>
     Task DestroyLandedPlanetAsync(string agentId, CancellationToken cancellationToken = default);

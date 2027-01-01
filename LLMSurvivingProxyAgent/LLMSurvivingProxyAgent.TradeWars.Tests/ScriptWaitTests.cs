@@ -28,10 +28,10 @@ public sealed class ScriptWaitTests
     [Fact]
     public async Task TheCycleLimitMakesRoomForTheScriptsOwnLimit()
     {
-        using var cycle = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        using var cycle = new CancellationTokenSource(TimeSpan.FromMilliseconds(1_500)); // a busy computer takes over 200 ms to get to the wait
         var runner = new FakeRunner();
 
-        Assert.Equal(AutonomousTestWorker.ScriptRunEnd.TimeLimit, await Wait(runner, TimeSpan.FromMilliseconds(600), Long, cycle));
+        Assert.Equal(AutonomousTestWorker.ScriptRunEnd.TimeLimit, await Wait(runner, TimeSpan.FromMilliseconds(2_500), Long, cycle));
         Assert.False(cycle.IsCancellationRequested);
         Assert.Equal(["script.ts"], runner.Stopped);
     }
@@ -60,6 +60,26 @@ public sealed class ScriptWaitTests
 
         Assert.Equal(AutonomousTestWorker.ScriptRunEnd.Finished, await wait);
         Assert.Empty(runner.Stopped);
+    }
+
+    [Fact]
+    public async Task AScriptThatSpendsDownToTheTollMoneyIsStopped()
+    {
+        DateTimeOffset before = DateTimeOffset.UtcNow.AddMinutes(-1);
+        int looks = 0;
+        var runner = new FakeRunner
+        {
+            // The report from before the run does not count.
+            Lines = () => ++looks < 3
+                ? [(before, "You have 13 credits and 14 empty cargo holds.")]
+                : [(before, "You have 13 credits and 14 empty cargo holds."), (DateTimeOffset.UtcNow, "You have 10,866 credits and 175 empty cargo holds.")]
+        };
+
+        Assert.Equal(AutonomousTestWorker.ScriptRunEnd.ShortOfMoney, await AutonomousTestWorker.WaitForScriptAsync(
+            runner, "pilot", "script.ts", (_, _) => Task.FromResult(runner.Running), Long, null, Poll, Long, CancellationToken.None,
+            keep: AutonomousTestWorker.MassUpgradeKeeps).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(looks >= 3);
+        Assert.Equal(["script.ts"], runner.Stopped);
     }
 
     [Fact]

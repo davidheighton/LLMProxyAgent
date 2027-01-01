@@ -55,7 +55,7 @@ public sealed class AgentJournalMigrationTests
             var store = new SqliteAgentStore(connectionString);
             await store.InitializeAsync();
             await store.InitializeAsync();
-            var agent = Assert.Single(await store.GetAgentsAsync());
+            var agent = (await store.GetAgentAsync(Assert.Single(await store.GetAgentsAsync()).AgentId))!;
 
             var migratedEntry = Assert.Single(agent.Journal);
             Assert.Equal("LegacyMemory", migratedEntry.Kind);
