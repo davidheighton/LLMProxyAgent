@@ -20,7 +20,7 @@ Source/
 ## Solution Files
 
 - **TWXProxy.sln** — master solution
-- **TWXProxy.csproj** — Core class library (compiled into MTC, TWXC, TWXD, TWXP)
+- **TWXProxy.csproj** — Core class library (referenced by TWXC and TWXD)
 - Build: `Source/build-mtc.sh` publishes the LLM Control Center as `bin/<rid>/MTC` (`MTC.exe` on Windows).
 
 ---
