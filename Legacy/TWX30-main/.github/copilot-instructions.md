@@ -76,7 +76,7 @@ Labels         (until EOF):
   - Group1 = `=<>&` + sentinel chars (comparisons/logical/concat — lowest priority, split first)
   - Group2 = `+-` (additive)
   - Group3 = `*/%` (multiplicative — highest priority, split last)
-- `CompileTree(ExprNode, lineNumber, scriptID)` — emits opcodes for the expression tree; uses `$$N` temp vars
+- `CompileTree(ExprNode, lineNumber, scriptID)` — emits expression opcodes with `$$N` temporaries for the main script and `$N` temporaries for include scripts before namespacing
 - `CompileParam(string, lineNumber, scriptID)` — calls BreakDown+CompileTree then `CompileParameter`; used in `CompileCommand` loop
 - `CompileParamToVar(string, lineNumber, scriptID)` — like CompileParam but returns the result var name; used in `HandleWhile`/`HandleIf`/`HandleElseIf`
 - `WriteArrayIndexes` — runs each array index through `CompileParamToVar` so `$arr[($i+1)]` compiles the index to opcodes instead of storing `($i+1)` as PARAM_CONST
