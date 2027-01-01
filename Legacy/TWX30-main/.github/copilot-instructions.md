@@ -361,7 +361,6 @@ Long Range Scan                      ← HoloScan start
 - When modifying AutoRecorder, test with real game traffic captures; regex changes can silently break sector update logic.
 - Trigger dispatch happens on the network receive thread; keep trigger handlers short and non-blocking.
 - The `.cts` file version must be bumped if the bytecode format changes (ScriptCmp.cs emit + ScriptDecompiler.cs read both need updates).
-- MTC uses Avalonia's dispatcher (`Dispatcher.UIThread.InvokeAsync`) for all terminal UI updates from network threads.
 
 ### Script Lifecycle & Stop Order
 
