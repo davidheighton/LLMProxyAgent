@@ -19,6 +19,30 @@ public sealed class TruceTests
     public void AnotherCorporationsTollPostIsAttackedUnlessThereIsATruce(bool truce, long ours, long theirs, bool offered, TollAnswer answer) =>
         Assert.Equal(answer, RivalTolls.Answer(truce, ours, theirs, offered));
 
+    [Theory]
+    [InlineData("We do not offer a truce.")]
+    [InlineData("We will never offer a truce to your kind.")]
+    [InlineData("We offer a truce if you leave our planets.")]
+    public void ANegatedOrConditionalOfferIsNone(string line) => Assert.Null(TruceTalk.Read(line));
+
+    [Theory]
+    [InlineData("Let's keep the truce.", false)]
+    [InlineData("We agree to keep our truce.", false)]
+    [InlineData("Keep your truce.", true)]
+    public void OnlyKeepYourTruceRefuses(string line, bool refuses) => Assert.Equal(refuses, TruceTalk.Read(line) == TruceMove.Refuse);
+
+    [Fact]
+    public void AStrangerEndsNoTruce()
+    {
+        var now = new DateTimeOffset(2026, 12, 28, 22, 0, 0, TimeSpan.Zero);
+        CorpTruce agreed = new CorpTruce(2, "Halcyon Syndicate", TruceStatus.None, DateTimeOffset.MinValue)
+            .After(TruceMove.Offer, ours: true, now).After(TruceMove.Accept, ours: false, now.AddMinutes(1), "Vex");
+
+        Assert.True(agreed.Heeds("Vex", now.AddMinutes(2)));
+        Assert.False(agreed.Heeds("Passerby", now.AddMinutes(2)));
+        Assert.Equal(agreed, CorpTruce.Decode(agreed.Encode()));
+    }
+
     [Fact]
     public void OnlyTheNewestSectorsCorporationCounts()
     {

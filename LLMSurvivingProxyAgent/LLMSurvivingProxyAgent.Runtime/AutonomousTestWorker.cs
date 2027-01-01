@@ -2746,6 +2746,9 @@ public sealed partial class AutonomousTestWorker(
     public static bool MayStrike(bool evil, string who) =>
         !evil || !VillainRanks.Any(rank => who.Contains(rank, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>The parser keeps an alien's rank apart from its name, and the rank is what marks a villain.</summary>
+    public static bool MayStrike(bool evil, SectorAlien alien) => MayStrike(evil, $"{alien.Rank} {alien.Name}");
+
     private readonly Dictionary<string, (DateTimeOffset Until, int? OnlyIn)> _villainAttempts = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<int, byte> _computerAvoidedSectors = new();
     private DateTimeOffset _nextComputerAvoidAt;
@@ -16577,7 +16580,7 @@ public sealed partial class AutonomousTestWorker(
                     .Where(found => !_strikeCalledAt.TryGetValue(found.Alien.Name, out DateTimeOffset calledAt) ||
                                     DateTimeOffset.UtcNow - calledAt > TimeSpan.FromMinutes(10))
                     .Select(found => (found.Sector, found.Alien, Plan: PlanStrike(currentAgentId, defender, found.Alien.ShipType, found.Alien.Fighters, ours)))
-                    .Where(found => found.Plan is not null && MayStrike(CorpPlaystyle.Evil, found.Alien.Name))
+                    .Where(found => found.Plan is not null && MayStrike(CorpPlaystyle.Evil, found.Alien))
                     .OrderByDescending(found => found.Alien.Fighters)
                     .FirstOrDefault();
                 if (candidate.Plan is not null && StagingSectorOccupied(holo, sector) is { } squatter)
@@ -28752,7 +28755,11 @@ public sealed partial class AutonomousTestWorker(
             return AutonomousTestActionResult.Handled;
         }
 
-        var moveRequest = new GameCommandRequest(GameCommand.MoveToSector, decision.TargetSector);
+        var moveRequest = new GameCommandRequest(GameCommand.MoveToSector, decision.TargetSector)
+        {
+            EnterAvoided = _avoidedTravelHop is { } chosenHop && chosenHop.Sector == decision.TargetSector &&
+                           AvoidedTravelHopIsFresh(chosenHop.At, DateTimeOffset.UtcNow)
+        };
         if (sessionState.MoveTrace is { Terminal: false } movement)
         {
             movement.Dispatch();

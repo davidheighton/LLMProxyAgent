@@ -15,8 +15,15 @@ public enum TruceStatus
 /// Where we stand with another corporation (user, 2026-12-28): its toll fighters are attacked by default; once the CEOs have agreed on a truce
 /// they are paid, until one of the CEOs says that it is over.
 /// </summary>
-public sealed record CorpTruce(int Corp, string Name, TruceStatus Status, DateTimeOffset Since)
+public sealed record CorpTruce(int Corp, string Name, TruceStatus Status, DateTimeOffset Since, string Speaker = "")
 {
+    /// <summary>
+    /// Whether a line of this speaker counts. Whoever offered or agreed for the other side speaks for it while that stands: a stranger who
+    /// names the corporation ends no truce.
+    /// </summary>
+    public bool Heeds(string speaker, DateTimeOffset at) =>
+        At(at) == TruceStatus.None || Speaker.Length == 0 || CommsMemory.SamePerson(speaker, Speaker);
+
     /// <summary>An offer nobody answered is forgotten.</summary>
     public static readonly TimeSpan OfferLasts = TimeSpan.FromHours(3);
 
@@ -39,7 +46,7 @@ public sealed record CorpTruce(int Corp, string Name, TruceStatus Status, DateTi
         Status is TruceStatus.WeOffered or TruceStatus.TheyOffered && now - Since > OfferLasts ? TruceStatus.None : Status;
 
     /// <summary>The state after a move. Two offers that cross are an agreement: each side then has the other's word.</summary>
-    public CorpTruce After(TruceMove move, bool ours, DateTimeOffset at)
+    public CorpTruce After(TruceMove move, bool ours, DateTimeOffset at, string speaker = "")
     {
         TruceStatus now = At(at);
         TruceStatus next = (move, now) switch
@@ -52,7 +59,9 @@ public sealed record CorpTruce(int Corp, string Name, TruceStatus Status, DateTi
             _ => ours ? TruceStatus.WeOffered : TruceStatus.TheyOffered
         };
         bool repeated = move == TruceMove.Offer && next is TruceStatus.WeOffered or TruceStatus.TheyOffered;
-        return next == Status && !repeated ? this : this with { Status = next, Since = at };
+        string spoke = next == TruceStatus.None ? "" : ours || speaker.Length == 0 ? now == TruceStatus.None ? "" : Speaker : speaker;
+        return next == Status && !repeated && spoke == Speaker ? this
+            : this with { Status = next, Since = next == Status && !repeated ? Since : at, Speaker = spoke };
     }
 
     /// <summary>What the CEO may say now.</summary>
@@ -73,15 +82,16 @@ public sealed record CorpTruce(int Corp, string Name, TruceStatus Status, DateTi
         _ => $"no truce with {Name}: its toll fighters are attacked"
     };
 
-    /// <summary>The bus form: "corp|status|since|name".</summary>
-    public string Encode() => string.Create(CultureInfo.InvariantCulture, $"{Corp}|{Status}|{Since.UtcDateTime:O}|{Name.Replace('|', '/')}");
+    /// <summary>The bus form: "corp|status|since|name|their speaker".</summary>
+    public string Encode() => string.Create(CultureInfo.InvariantCulture,
+        $"{Corp}|{Status}|{Since.UtcDateTime:O}|{Name.Replace('|', '/')}|{Speaker.Replace('|', '/')}");
 
     public static CorpTruce? Decode(string body) =>
-        body.Split('|') is [var corp, var status, var since, var name] &&
+        body.Split('|') is [var corp, var status, var since, var name, .. var spoke] && spoke.Length <= 1 &&
         int.TryParse(corp, NumberStyles.None, CultureInfo.InvariantCulture, out int number) &&
         Enum.TryParse(status, out TruceStatus known) && Enum.IsDefined(known) &&
         DateTimeOffset.TryParse(since, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset at)
-            ? new CorpTruce(number, name, known, at)
+            ? new CorpTruce(number, name, known, at, spoke.Length == 1 ? spoke[0] : "")
             : null;
 
     /// <summary>The corporation a speaker outside ours stands for: the one the line names, else the only one we know. Null when it could be several.</summary>

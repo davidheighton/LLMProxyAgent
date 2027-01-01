@@ -45,6 +45,11 @@ public sealed partial class AutonomousTestWorker
     /// <summary>Tells the ship and its scripts whose tolls are paid, whenever that has changed.</summary>
     private async Task TellTrucesAsync(string agentId, CancellationToken cancellationToken)
     {
+        // Before the saved truce posts are replayed the list is empty, and told as known it has fighter recovery attack a partner.
+        if (!string.IsNullOrWhiteSpace(teamId) && !_team.CaughtUp)
+        {
+            return;
+        }
         int[] corps = _team.Truces.Values.Where(truce => truce.Status == TruceStatus.Agreed).Select(truce => truce.Corp).Order().ToArray();
         string told = string.Join(',', corps);
         if (gameScriptRunner is not null && told != _trucesTold)
@@ -94,7 +99,8 @@ public sealed partial class AutonomousTestWorker
                      line.Channel == CommsChannels.Federation && TruceTalk.Mentions(line.Text)).ToArray())
         {
             _truceHeardThrough = line.At;
-            if (CorpTruce.SpeaksFor(line.Text, _team.OtherCorps) is not { } corp || line.At < TruceWith(corp).Since)
+            if (CorpTruce.SpeaksFor(line.Text, _team.OtherCorps) is not { } corp || line.At < TruceWith(corp).Since ||
+                !TruceWith(corp).Heeds(line.Sender, line.At))
             {
                 continue;
             }
@@ -102,8 +108,8 @@ public sealed partial class AutonomousTestWorker
             _fedAnsweredThrough = line.At > _fedAnsweredThrough ? line.At : _fedAnsweredThrough; // the talks answer it, not the banter
             if (TruceTalk.Read(line.Text) is { } move)
             {
-                _truceNeedsOurWord = TruceWith(corp).After(move, ours: false, line.At).NeedsOurWord(move);
-                await SetTruceAsync(agentId, TruceWith(corp).After(move, ours: false, line.At), $"{line.Sender} said: {line.Text}", cancellationToken)
+                _truceNeedsOurWord = TruceWith(corp).After(move, ours: false, line.At, line.Sender).NeedsOurWord(move);
+                await SetTruceAsync(agentId, TruceWith(corp).After(move, ours: false, line.At, line.Sender), $"{line.Sender} said: {line.Text}", cancellationToken)
                     .ConfigureAwait(false);
             }
         }

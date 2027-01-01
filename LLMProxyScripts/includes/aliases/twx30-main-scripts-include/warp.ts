@@ -219,7 +219,7 @@
   goto :MidWarp
 
   :TollFigs
-  if ($pay = "Y")
+  if ($pay = "Y") or ($Tolls~corp > 0)
     gosub :Tolls~Answer
   else
     send "a9999*"

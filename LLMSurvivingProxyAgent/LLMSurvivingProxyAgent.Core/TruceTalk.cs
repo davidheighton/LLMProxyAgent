@@ -36,7 +36,7 @@ public static class TruceTalk
 
     private static readonly Regex Named = new($@"\b{Truce}\b", Options);
     private static readonly Regex Refusal = new(
-        $@"\bno (?:deal, no )?{Truce}\b(?! (?:is )?broken)|\b(?:refuse|reject|decline|turn(?:ing)? down|forget|keep|shove|not interested in)\b[^.!?]{{0,25}}\b{Truce}\b|" +
+        $@"\bno (?:deal, no )?{Truce}\b(?! (?:is )?broken)|\b(?:refuse|reject|decline|turn(?:ing)? down|forget|keep(?= your\b)|shove|not interested in)\b[^.!?]{{0,25}}\b{Truce}\b|" +
         $@"\b{Truce}\b[^.!?]{{0,12}}\b(?:refused|rejected|denied|declined)\b", Options);
     private static readonly Regex Ending = new(
         $@"\b{Truce}\b(?:'s| is| has| just)?(?: now| officially)? (?:over|off|done|dead|finished|broken|ended|void)\b|\b{Truce}\b ends?\b|\bno more {Truce}\b|" +
@@ -44,6 +44,8 @@ public static class TruceTalk
     // "If you break the truce", "don't break the truce", "you broke it": talk about an end, not an end.
     private static readonly Regex NotAnEnd = new(@"\b(?:if|unless|until|when|don't|do not|never|won't|will not|not|you|your|try)\b", Options);
     private static readonly Regex PlainOffer = new($@"\b(?:offer(?:s|ing)?|propos(?:e|es|ing|al)|suggest(?:s|ing)?|call(?:s|ing)? for)\b:? (?:(?!of\b)[\w']+ ){{0,4}}{Truce}\b", Options);
+    private static readonly Regex Negation = new(@"\b(?:no|not|never|won't|will not|don't|do not|can't|cannot|wouldn't|doesn't|isn't|aren't)\b", Options);
+    private static readonly Regex Condition = new(@"\b(?:if|unless|until)\b", Options);
     private static readonly Regex Agreement = new(@"\b(?:agreed?|accept(?:s|ed)?|deal|done|you have|you've got|you got|shake on)\b", Options);
     private static readonly Regex Proposal = new(
         $@"\b(?:how about|what about|let's|let us|shall we|we want|i want|care for|up for|consider|agree|accept|ready for|time for)\b[^.!]{{0,40}}\b{Truce}\b|\b{Truce}\b[^.!]{{0,30}}\?",
@@ -69,7 +71,15 @@ public static class TruceTalk
         {
             return TruceMove.Refuse;
         }
-        if (PlainOffer.IsMatch(text) || asks && Proposal.IsMatch(text))
+        if (PlainOffer.Match(text) is { Success: true } offer)
+        {
+            // "We will never offer a truce" offers none, and one on a condition is not yet one: agreed to, we would pay their tolls.
+            int start = text.LastIndexOfAny(['.', '!', '?', ';', ','], offer.Index) + 1;
+            int opens = text.LastIndexOfAny(['.', '!', '?', ';'], offer.Index) + 1;
+            int closes = text.IndexOfAny(['.', '!', '?', ';'], offer.Index + offer.Length) is var at && at < 0 ? text.Length : at;
+            return Negation.IsMatch(text[start..(offer.Index + offer.Length)]) || Condition.IsMatch(text[opens..closes]) ? null : TruceMove.Offer;
+        }
+        if (asks && Proposal.IsMatch(text))
         {
             return TruceMove.Offer;
         }

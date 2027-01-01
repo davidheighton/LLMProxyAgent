@@ -338,6 +338,8 @@ public sealed record GameCommandRequest(
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public Action<MovementPhase>? ObserveMovement { get; init; }
+    /// <summary>Travel chose this hop although the sector is marked to be avoided: the warp warning that names it is answered with yes.</summary>
+    public bool EnterAvoided { get; init; }
     public bool SellingExistingCargo { get; init; }
     public TradeProduct? FollowUpBuyProduct { get; init; }
     public long? AvailableCredits { get; init; }

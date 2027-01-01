@@ -22,5 +22,6 @@ public sealed class EvilPlayKeptTests
         Assert.False(AutonomousTestWorker.MayStrike(true, "Robber Jeff Grubber"));
         Assert.True(AutonomousTestWorker.MayStrike(true, "Bajoran Chief Warrant Officer Shak"));
         Assert.True(AutonomousTestWorker.MayStrike(false, "Robber Jeff Grubber"));
+        Assert.False(AutonomousTestWorker.MayStrike(true, new SectorAlien("Ferrengi", "Robber", "Jeff Grubber", 100, null)));
     }
 }

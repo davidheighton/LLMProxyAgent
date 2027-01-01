@@ -296,7 +296,7 @@ internal sealed partial class MtcGameCommandSender(
                 throw new ArgumentOutOfRangeException(nameof(request));
             }
 
-            await MoveToSectorAsync(request.TargetSector.Value, cancellationToken, request.ObserveMovement)
+            await MoveToSectorAsync(request.TargetSector.Value, cancellationToken, request.ObserveMovement, request.EnterAvoided)
                 .ConfigureAwait(false);
             return;
         }
@@ -1122,7 +1122,8 @@ internal sealed partial class MtcGameCommandSender(
     private async Task MoveToSectorAsync(
         int targetSector,
         CancellationToken cancellationToken,
-        Action<MovementPhase>? observe = null)
+        Action<MovementPhase>? observe = null,
+        bool enterAvoided = false)
     {
         if (!await KeyTiming.WithinAsync(isAtCommandPrompt, KeyTiming.PromptGrace, cancellationToken).ConfigureAwait(false))
         {
@@ -1166,7 +1167,7 @@ internal sealed partial class MtcGameCommandSender(
         observe?.Invoke(MovementPhase.TargetAccepted);
         await PreventMultiHopMovementAsync(
             targetSubmittedAt,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, targetSector, enterAvoided).ConfigureAwait(false);
     }
 
     private async Task WaitForMoveSectorPromptAsync(
@@ -2037,7 +2038,9 @@ internal sealed partial class MtcGameCommandSender(
 
     private async Task PreventMultiHopMovementAsync(
         DateTimeOffset submittedAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int targetSector,
+        bool enterAvoided)
     {
         DateTimeOffset deadline = DateTimeOffset.UtcNow + MovementPromptObservationWindow;
         DateTimeOffset lastPromptAt = submittedAt.AddTicks(-1);
@@ -2093,6 +2096,12 @@ internal sealed partial class MtcGameCommandSender(
             // move fails cleanly instead of stalling until the watchdog tries to decline a prompt that has moved on.
             if (string.Equals(promptSurface, "WarpConfirmation", StringComparison.OrdinalIgnoreCase))
             {
+                // Travel's own choice, and only for the warning that names that sector.
+                if (enterAvoided && await AcceptAvoidedWarpAsync(agentId, targetSector, cancellationToken).ConfigureAwait(false))
+                {
+                    enterAvoided = false;
+                    continue;
+                }
                 await SubmitMovementPromptResponseAsync(
                     "N",
                     "decline the warp confirmation",

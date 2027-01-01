@@ -66,7 +66,6 @@ public static class SellStealMoveScript
             setVar $loaded[1] 0
             setVar $loaded[2] 0
             setVar $over 0
-            setVar $behind 0
             setVar $last 0
             setVar $truces "{truceCorps}"
             # A line of the message switch may stand where the prompt was (corp-f, 2026-12-28 15:58): ask for a new prompt, do not halt.
@@ -175,15 +174,6 @@ public static class SellStealMoveScript
 
             :which
             killAllTriggers
-            # Empty here because the other dock kept its load: go and take that one.
-            if ($take < 1) and ($behind = 1)
-              setVar $behind 0
-              setVar $loaded[$at] 0
-              setDelayTrigger late :late 20000
-              setTextTrigger stolen :stolen $here
-              send "q"
-              pause
-            end
             if ($take < 1)
               setVar $why "dry"
               send "q"
@@ -196,31 +186,21 @@ public static class SellStealMoveScript
             send "3" $take "*"
             pause
 
-            # Nothing was taken: the load stays on this dock. On to the next port, whose move may be typed already.
+            # Nothing was taken: the load stays on this dock, and the run ends. A steal at the other port could be the second one running
+            # there, an automatic bust, also on a run's first steal: that port may be where the last run's last steal went through. 195 of
+            # the 856 busts of 2026-12-30 followed a refusal. A move typed ahead is let arrive, without another steal.
             :short
             killAllTriggers
             setVar $take 0
             setVar $loaded[$at] 0
-            setVar $behind 1
             write $results "short " & $port[$at]
-            # The other port is where the last steal went through, and a second one there running is an automatic bust: 195 of the
-            # 856 busts of 2026-12-30 followed a refusal this way. The run ends; the next one takes another pair.
-            if ($port[$next] = $last)
-              setVar $why "short"
-              if ($ahead = 1)
-                setVar $over 1
-                setVar $at $next
-                goto :leg
-              end
-              goto :leave
-            end
+            setVar $why "short"
             if ($ahead = 1)
+              setVar $over 1
               setVar $at $next
               goto :leg
             end
-            setDelayTrigger late :late 20000
-            setTextTrigger stolen :stolen $here
-            pause
+            goto :leave
 
             :success
             killAllTriggers

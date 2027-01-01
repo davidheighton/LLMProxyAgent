@@ -1069,3 +1069,7 @@ it, and whether that sector was on the game's avoid list but not the corp's.
 With the ship re-read after each purchase, 2 of 19 purchases on corp-f were still followed by over 30 s before the next move (before: 13 of 70),
 and the mean wait did not change (about 14 s). In one, corp-f 03 held for 87 s with no Fuel Ore, strike calls paused and Fuel Ore to restock.
 To look at: what decides "Holding" there while there is Equipment to steal with.
+
+- Seen 2027-01-01 07:09-07:16 UTC, not yet investigated: corp-e 02 sell-steal-move between 22371 and 6879 twice ended "late (no game activity for 2 minutes)" with 0 steals; corp-f 02 and 03 logged 21-minute steal circuits with 0 steals.
+
+- Truce lines: the game's corporation list (who is CEO of what) is not read, so a speaker cannot be checked against the other corporation. Whoever first offered or agreed is the only one heard while the offer or truce stands; before that, any player who names the corporation is taken to speak for it.

@@ -24,7 +24,7 @@ public sealed class SellStealMoveScriptTests
     [InlineData(9, 5, false, 4, 100, "busted", 5, false, 0, false, true)]
     [InlineData(6, 0, false, 3, null, "short", 4, false, 0, false, false, 4)] // the dock is one hold short: no second steal at the other port
     [InlineData(6, 0, false, 3, null, "short", 4, false, 1, false, false, 4)]
-    [InlineData(4, 0, false, 4, null, "done", 4, false, 0, false, false, 1)] // short before any steal: on to the other port
+    [InlineData(4, 0, false, 0, null, "short", 1, false, 0, false, false, 1)] // short on the first steal: the other port may be the last run's
     [InlineData(5, 0, false, 5, null, "done", 5, false, 0, false, false, 0, 0, true)] // two warps apart: through the sector between
     [InlineData(9, 4, false, 3, 200, "busted", 4, false, 1, false, false, 0, 0, true)] // the same with a toll on the way and a bust
     [InlineData(9, 0, false, 1, null, "avoided", 1, false, 0, false, false, 0, 0, false, true)] // a sector marked to be avoided: stay out
