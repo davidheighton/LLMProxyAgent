@@ -11,7 +11,7 @@ TWX30 is a **C#/.NET 8+ rewrite of TWXProxy**, originally a Delphi/Pascal proxy 
 ```
 Source/
   Core/           → Shared Core sources; ../TWXProxy.csproj targets net8.0 and net10.0 — no UI dependencies
-  MTC/            → Avalonia terminal UI client project
+  MTC/            → MTC project metadata
   TWXC/           → CLI compiler: .ts source → .cts bytecode
   TWXD/           → CLI decompiler: .cts bytecode → .ts source
   TWXP/           → Avalonia server/proxy management UI
@@ -20,7 +20,7 @@ Source/
 ## Solution Files
 
 - **TWXProxy.sln** — master solution
-- **TWXProxy.csproj** — Core class library (compiled into MTC, TWXC, TWXD, TWXP)
+- **TWXProxy.csproj** — Core class library (referenced by TWXC and TWXD)
 - Build: `Source/build-mtc.sh` publishes the LLM Control Center as `bin/<rid>/MTC` (`MTC.exe` on Windows).
 
 ---
@@ -76,7 +76,7 @@ Labels         (until EOF):
   - Group1 = `=<>&` + sentinel chars (comparisons/logical/concat — lowest priority, split first)
   - Group2 = `+-` (additive)
   - Group3 = `*/%` (multiplicative — highest priority, split last)
-- `CompileTree(ExprNode, lineNumber, scriptID)` — emits opcodes for the expression tree; uses `$$N` temp vars
+- `CompileTree(ExprNode, lineNumber, scriptID)` — emits expression opcodes with `$$N` temporaries for the main script and `$N` temporaries for include scripts before namespacing
 - `CompileParam(string, lineNumber, scriptID)` — calls BreakDown+CompileTree then `CompileParameter`; used in `CompileCommand` loop
 - `CompileParamToVar(string, lineNumber, scriptID)` — like CompileParam but returns the result var name; used in `HandleWhile`/`HandleIf`/`HandleElseIf`
 - `WriteArrayIndexes` — runs each array index through `CompileParamToVar` so `$arr[($i+1)]` compiles the index to opcodes instead of storing `($i+1)` as PARAM_CONST
@@ -110,7 +110,7 @@ Key classes:
 
 - **ScriptCmdImpl.cs** — arithmetic, comparison, logic, string ops, control flow, I/O
 - **ScriptCmdImpl_Arrays.cs** — `SETARRAY`, `SORT` and array indexing
-- **ScriptCmdImpl_Database.cs** — `GETSECTOR`, `GETSECTORPARAMETER`, `GETPORT`, `LOADGLOBAL`, `SAVEGLOBAL`, `CLEARGLOBALS`
+- **ScriptCmdImpl_Database.cs** — `GETSECTOR`, `GETSECTORPARAMETER`
 - **ScriptCmdImpl_Network.cs** — `CONNECT`, `DISCONNECT`, `READ`, `WRITE`, `SEND`, `PROCESSIN`, `PROCESSOUT`
 - **ScriptCmdImpl_ScriptMgmt.cs** — `HALT`, `STOP`, `PAUSE`, `ECHO`, `WINDOW`, `LOGGING`, `SYSTEMSCRIPT`
 - **ScriptCmdImpl_Triggers.cs** — `SETTEXTTRIGGER`, `SETTEXTLINETRIGGER`, `SETTEXTOUTTRIGGER`, `SETDELAYTRIGGER`, `SETEVENTTRIGGER`, `KILLTRIGGER`, `KILLALLTRIGGERS`
@@ -148,7 +148,7 @@ Event fired: `CurrentSectorChanged` — raised when sector changes via prompt.
 Traffic flow:
 ```
 LocalClient → [command-mode check] → GameServer
-GameServer  → [AutoRecorder] → [trigger firing] → LocalClient
+GameServer  → [local forwarding unless suppressed] → [ServerDataReceived: AutoRecorder → trigger firing]
 ```
 
 
@@ -263,28 +263,6 @@ C# implementation:
 
 ---
 
-## MTC Terminal Application (`Source/MTC/`)
-
-Avalonia-based cross-platform terminal UI.
-
-Key classes:
-- `MainWindow` — top-level; owns `TelnetClient`, `TerminalBuffer`, `AnsiParser`, `TerminalControl`, `GameState`
-- `TelnetClient` — RFC 854 telnet + basic option negotiation
-- `TerminalBuffer` — 80×24 character grid with ANSI attributes
-- `AnsiParser` — parses SGR escape codes
-- `TerminalControl` — Avalonia Canvas renderer for the terminal grid
-- `GameState` — parsed ship status (sector, turns, credits, holds, equipment)
-- `ConnectionProfile` — saved connection credentials (host, port, login)
-
-Layout: left sidebar (165 px) with ship status + 80×24 ANSI terminal + status bar.
-
-Connection modes:
-1. **Remote** — TCP to a running proxy server
-2. **Embedded** — launches `GameInstance` inline (pipe mode, no TCP listener)
-3. **Listener** — MTC accepts incoming game-server connections
-
----
-
 ## TWXD Decompiler (`Source/TWXD/`)
 
 `ScriptDecompiler.cs` reverses `.cts` → `.ts`:
@@ -383,7 +361,6 @@ Long Range Scan                      ← HoloScan start
 - When modifying AutoRecorder, test with real game traffic captures; regex changes can silently break sector update logic.
 - Trigger dispatch happens on the network receive thread; keep trigger handlers short and non-blocking.
 - The `.cts` file version must be bumped if the bytecode format changes (ScriptCmp.cs emit + ScriptDecompiler.cs read both need updates).
-- MTC uses Avalonia's dispatcher (`Dispatcher.UIThread.InvokeAsync`) for all terminal UI updates from network threads.
 
 ### Script Lifecycle & Stop Order
 
@@ -454,7 +431,5 @@ for p in params[:10]:  # decode first 10
 Decryption: all param strings are XOR-encrypted with key **113** (0x71). To read names/values: `bytes(b ^ 113 for b in encrypted_bytes).decode('latin-1')`.
 
 Temp var naming conventions (for diagnosing bloat):
-- `$$_t1`, `$$_t2` … — condition/arithmetic temporaries (per-line, deduplicated)
-- `%_concat1`, `%_temp1` … — concatenation intermediates (per-line, deduplicated)
 - `$$1`, `$$2` … — Pascal's equivalent temp names in `.cts.orig` files
 - Any `$$__condN` or `$$__mathN` names → old pre-fix naming; indicates stale binary
