@@ -30,7 +30,7 @@ Source/
 ├── MTC/                     # Avalonia desktop client
 ├── TWXC/                    # Command-line compiler
 ├── TWXD/                    # Command-line decompiler
-├── TWXP/                    # MAUI app shell
+├── TWXP/                    # Avalonia proxy UI
 ├── Test/                    # Focused regression / probe harnesses
 └── TWXProxy.csproj          # Shared Core library project
 ```
@@ -79,15 +79,14 @@ twxd --output-dir /tmp/twxd-out myscript.cts
 
 ### TWXP
 
-- MAUI-based UI shell still included in the repository
-- currently targets `net10.0-maccatalyst`
+- Avalonia-based proxy UI
+- currently targets `net10.0`
 
 ## Building
 
 ### Prerequisites
 
 - .NET 10 SDK
-- macOS for the current `TWXP` target
 - Avalonia dependencies restored for `MTC`
 
 ### Build Everything
@@ -113,8 +112,8 @@ dotnet build TWXD/TWXD.csproj
 # Avalonia LLM Control Center (MTC migration)
 dotnet build ../../../LLMControlCenter/LLMControlCenter.csproj
 
-# MAUI shell
-dotnet build TWXP/TWXP.csproj -f net10.0-maccatalyst
+# Avalonia proxy UI
+dotnet build TWXP/TWXP.csproj -f net10.0
 ```
 
 ### Publish Standalone Tool Binaries
@@ -134,12 +133,11 @@ From `Source/`:
 # Standalone proxy local release binaries: ../bin/<rid>/twxp
 ./build-twxp.sh
 
-# Build all standalone binaries into ../bin/<rid>, package
-# ../bin/twx30-osx-*.pkg, ../bin/twx30-win-x64.zip,
-# ../bin/twx30-linux-x64.{deb,rpm}, plus split Linux
-# twx30-{mtc,twxp,tools,scripts}-linux-x64.{deb,rpm},
-# upload to SourceForge, and post Discord.
-./publish-sourceforge-bundles.sh --rebuild
+# Build macOS/Linux binaries into ../bin/<rid> and package
+# ../bin/twx30-osx-*.pkg and ../bin/twx30-linux-x64.{deb,rpm}.
+# Use externally built ../bin/twx30-win-{x64,arm64}.msi.
+# Upload platform packages to SourceForge, and post Discord when configured.
+SOURCEFORGE_API_KEY=<key> ./publish-sourceforge-bundles.sh --rebuild
 ```
 
 The top-level `bin/` directory is local/generated output and is not committed to GitHub. SourceForge is the
@@ -152,8 +150,8 @@ game connection; multi-agent session aggregation is a subsequent conversion step
 also owns its TWXProxy Core project and Windows icon under `LLMControlCenter/`, so its build does not
 resolve source files from `Legacy/`.
 
-The macOS package presents installer choices for MTC, TWXP, compiler tools, and bundled Mombot scripts. Linux
-uses split `.deb`/`.rpm` packages for the same choices because APT/RPM installs are not interactive.
+The macOS package presents installer choices for MTC, TWXP, compiler tools, and bundled Mombot scripts.
+Linux `.deb`/`.rpm` packages install every component.
 Installer script payloads are sourced from the Mombot `Release/mombot` tree and install only `scripts/mombot`.
 Set `MOMBOT_RELEASE_SOURCE` if the release tree is in a different location.
 
