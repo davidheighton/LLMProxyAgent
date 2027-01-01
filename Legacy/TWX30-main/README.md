@@ -11,7 +11,6 @@ The active code lives under `Source/` and includes:
 - `TWXD`: command-line decompiler for `.cts -> .ts`
 - `TWXDecrypt`: standalone recovery CLI for `.inc` and `.cts` files
 - `Source/Tools/twx-recover.js`: non-destructive legacy `.inc -> .ts` extractor
-- `MTC`: Avalonia desktop client with an embedded proxy
 - `TWXP`: Avalonia based multi threaded proxy
 
 To recover a legacy encrypted include, write to a scratch path and omit `--force`
