@@ -431,7 +431,6 @@ for p in params[:10]:  # decode first 10
 Decryption: all param strings are XOR-encrypted with key **113** (0x71). To read names/values: `bytes(b ^ 113 for b in encrypted_bytes).decode('latin-1')`.
 
 Temp var naming conventions (for diagnosing bloat):
-- `$$_t1`, `$$_t2` … — condition/arithmetic temporaries (per-line, deduplicated)
 - `%_concat1`, `%_temp1` … — concatenation intermediates (per-line, deduplicated)
 - `$$1`, `$$2` … — Pascal's equivalent temp names in `.cts.orig` files
 - Any `$$__condN` or `$$__mathN` names → old pre-fix naming; indicates stale binary
