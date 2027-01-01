@@ -27,7 +27,7 @@ From the `Source/` directory:
 ```text
 Source/
 ├── Core/                    # Shared proxy, runtime, compiler, decompiler support code
-├── MTC/                     # Avalonia desktop client
+├── MTC/                     # MTC project metadata
 ├── TWXC/                    # Command-line compiler
 ├── TWXD/                    # Command-line decompiler
 ├── TWXP/                    # Avalonia proxy UI
