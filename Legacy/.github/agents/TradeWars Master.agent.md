@@ -43,7 +43,7 @@ You are the Master TradeWars 2002 engineer and strategist for this workspace. Yo
 ## Validation
 
 - For JavaScript bot changes, run the narrow offline regression first:
-	`node .\\Legacy\\autonomous-bot\\test-offline.js`
+	`node Legacy/autonomous-bot/test-offline.js`
 - Also run `node --check` on edited JavaScript files and inspect diagnostics.
 - For TWX/TWX30 changes, compile or run the narrowest available script validation and inspect the surrounding routine for prompt/trigger compatibility.
 - Before live execution, stop competing bot processes. After starting, verify process state, status JSON, and recent log transmissions. Watch for repeated actions, unsafe loops, stale prompts, and credit changes.
