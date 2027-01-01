@@ -514,8 +514,15 @@ Check(
         "trading-cashing/2-worldtrade.ts",
         CreateWorldTradeContext(172, "Density", now),
         551,
-        now)?.Contains("fresh synchronized ship status", StringComparison.OrdinalIgnoreCase) == true,
-    "blocks World Trade outside the verified StarDock sector");
+        now) is null,
+    "allows World Trade away from StarDock outside sectors 1-10");
+Check(
+    WorldTradeScriptStartPolicy.GetBlockReason(
+        "trading-cashing/2-worldtrade.ts",
+        CreateWorldTradeContext(5, "Density", now),
+        551,
+        now)?.Contains("outside sectors 1-10", StringComparison.OrdinalIgnoreCase) == true,
+    "blocks World Trade in FedSpace away from StarDock");
 Check(
     WorldTradeScriptStartPolicy.GetBlockReason(
         "trading-cashing/2-worldtrade.ts",
