@@ -51,7 +51,7 @@ public static partial class CorpStrategist
             .Where(need => need.Short > 0)
             .Select(need => $"{need.Short.ToString("N0", CultureInfo.InvariantCulture)} {need.Name}" +
                             (need.Daily > 0 ? $" (the home planets make {need.Daily.ToString("N0", CultureInfo.InvariantCulture)} a day)" : string.Empty)));
-        return lacks.Length > 0 ? $"The next citadel levels lack {lacks}." : asked is null ? null : "The next citadel levels lack no goods.";
+        return lacks.Length > 0 ? $"All home planets together lack {lacks} for their next citadel levels. One planet lacks less: the signals say what the next citadel waits for." : asked is null ? null : "The next citadel levels lack no goods.";
     }
 
     /// <summary>
@@ -131,7 +131,7 @@ public static partial class CorpStrategist
     /// The answer made safe: knobs clamped to their bounds (an invalid value keeps the current one), lessons and the
     /// corp message trimmed to plain short text, recommendations limited to known members and roles.
     /// </summary>
-    public static CorpStrategyDirectives Sanitize(CorpStrategyDirectives raw, CorpStrategySettings current, IEnumerable<string> members)
+    public static CorpStrategyDirectives Sanitize(CorpStrategyDirectives raw, CorpStrategySettings current, IEnumerable<string> members, bool hasCitadel = true)
     {
         var memberSet = members.ToHashSet(StringComparer.OrdinalIgnoreCase);
         // A knob asked for among the tunables is the change it wants; the knob itself then repeats the setting in force. Corp-b's
@@ -166,7 +166,9 @@ public static partial class CorpStrategist
         {
             Assessment = assessment.Length <= 600 ? assessment : assessment[..600],
             Priority = Priorities.Contains(raw.Priority) ? raw.Priority.ToLowerInvariant() : "economy",
-            Settings = new CorpStrategySettings(share, raw.Settings.Colonizing, reserve),
+            Settings = new CorpStrategySettings(share,
+                // Corp-e's strategist held the runs with 1,089,000 of the 2,000,000 colonists its first citadel needs (2026-12-28).
+                raw.Settings.Colonizing || !hasCitadel, reserve),
             RivalPosture = RivalDoctrine.Parse(raw.RivalPosture)?.ToString().ToLowerInvariant(),
             Lessons = lessons,
             CorpMessage = message,
@@ -221,6 +223,52 @@ public static partial class CorpStrategist
             ? string.Equals(one, other, StringComparison.OrdinalIgnoreCase)
             : left.Count(right.Contains) >= Math.Ceiling(fewest * 0.7);
     }
+
+    /// <summary>
+    /// Whether a lesson tells the corp to buy a TransWarp drive: over once the CEO's ship has one. Corp-f's strategist read "drive FITTED" in the
+    /// facts and "the first TransWarp drive purchase should be made immediately" in its lessons, and went by the lesson (2026-12-28 13:52).
+    /// </summary>
+    public static bool AsksForADrive(string lesson) =>
+        Regex.IsMatch(lesson, @"\bdrive\b", RegexOptions.IgnoreCase) &&
+        Regex.IsMatch(lesson, @"\b(purchase|missing|must be fitted|should be (made|fitted|bought)|needs? a|buy|outfit|fit|install|fund|no (TransWarp )?drive)\b", RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Whether the strategist asks for a drive its ship has: corp-e's set priority outfit, which stops all hunts, and raised FitTransWarpFirst
+    /// for three hours, with "drive FITTED" in its facts and ten old lessons that said otherwise (2026-12-28 17:14).
+    /// </summary>
+    public static bool DriveRequestIsIdle(string rule, bool driveFitted) =>
+        driveFitted && string.Equals(rule, "FitTransWarpFirst", StringComparison.OrdinalIgnoreCase);
+
+    public static bool OutfitPriorityIsIdle(string priority, bool driveFitted) =>
+        driveFitted && string.Equals(priority, "outfit", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// A lesson from before the first citadel. Corp-e's strategist wrote "no citadel" and "the home citadel is incomplete" an hour and a half after
+    /// it stood, with "The home already has a citadel" among its facts and two such lessons beside it (2026-12-28 18:19).
+    /// </summary>
+    public static bool SaysThereIsNoCitadel(string lesson) =>
+        Regex.IsMatch(lesson, @"\b(?:no|without a) (home )?citadel\b|\b(until|before|once)\b[^.]*\bcitadel (exists|stands|is built)\b|\bown a home citadel\b", RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// The treasury, with what it says of a drive only while the ship wants one. "The treasury can fund a drive" stood beside "drive FITTED", and
+    /// corp-e's strategist named the drive its next growth lever, two hours after it was fitted (2026-12-28 19:04).
+    /// </summary>
+    public static string TreasuryFact(long pool, long reserve, long driveCost, bool wantsDrive) =>
+        FormattableString.Invariant($"Corp treasury: {pool:N0}, reserve kept {reserve:N0}") +
+        (!wantsDrive ? "." : pool - reserve >= driveCost ? "; the treasury can fund a drive (draw it at home)." : "; the treasury cannot fund a drive yet.");
+
+    /// <summary>
+    /// A lesson that quotes a figure the digest gives afresh: a citadel's missing goods, or the treasury at which earner mode ends. Corp-f's had
+    /// four prices of levels long built and "until ~30M" beside "it ends above 15,000,000" (2026-12-28 18:49).
+    /// </summary>
+    public static bool QuotesFigures(string lesson) =>
+        Regex.IsMatch(lesson, @"\d[\d,.]*[MK]?\s*(units of )?(Fuel ?Ore|Organics|Equipment|Colonists)\b", RegexOptions.IgnoreCase) ||
+        // Today's balance, restated: corp-e's list filled with "With treasury 61,542,085 ..." and "With 85.97M treasury ..." (2026-12-29).
+        Regex.IsMatch(lesson, @"\btreasury\s+(of\s+|at\s+|is\s+)?\d[\d,.]*\s*(M\b|million|,\d{3})|\b\d[\d,.]*\s*(M|million)\s+(in\s+(the\s+)?)?(treasury|credits)\b",
+            RegexOptions.IgnoreCase) ||
+        // Good-side advice an evil corp must not be fed back: "... before switching to neutral" (2026-12-29 13:17).
+        Regex.IsMatch(lesson, @"\bto neutral\b", RegexOptions.IgnoreCase) ||
+        Regex.IsMatch(lesson, @"\bearner([. ]mode)?\b[^.]*\d[\d,.]*\s*(M|million)\b|\bearner([. ]mode)?\b[^.]*\d,\d{3},\d{3}", RegexOptions.IgnoreCase);
 
     /// <summary>The newest wording of each lesson, oldest first.</summary>
     public static IReadOnlyList<string> DistinctLessons(IEnumerable<string> lessons)
@@ -289,9 +337,11 @@ public static partial class CorpStrategist
     /// What a citadel lacks today, and a drive a ship "needs", go the same way: "requires 10,000 Fuel Ore" was read back when 2,000 were short, and
     /// "a fitted TransWarp drive is needed for the CEO's ship" beside the fact that it is fitted (corp-c, 2026-12-27 22:25). An empty fuel hold is
     /// filled on the next haul, and "no need for change" beside today's treasury teaches nothing (corp-c, 2026-12-28 00:52): "the CEO's ship lacks Fuel Ore for TransWarp" was a lesson while the CEO was buying it (corp-d, 23:12).
+    /// "Outfit the TransWarp drive before hunting" stood four times among corp-e's nine lessons while its CEO's drive was fitted, with "holds 90/90"
+    /// and "alignment is already at -199" (2026-12-28 15:42).
     /// </summary>
     internal static bool IsPassingState(string lesson) => System.Text.RegularExpressions.Regex.IsMatch(lesson,
-        @"\b(?:outdated|stale|fresh)\b.*\bsurveys?\b|\bsurveys?\b.*\b(?:outdated|stale|missing)\b|\bhunt ?budget\b.*\b(?:too (?:high|low)|insufficient)\b|\bis blocked by\b|\(current(?:ly)?\b|\bx\s?\d+\b|\b\d+x\b|\b\d+ (time|failure)s?\b|\b\d+ failed\b|\breserve (?:at|of) [\d,.]+ ?[MK]?\b.*\b(?:excessive|too (?:high|low))\b|\blast hour\b|\bCEO\b.*\b(?:presence|away|absen\w+)\b|\b(?:requires?|needs?) verification\b|\b[a-z_]+\.[a-z_]+ \(\d+\)|\bhas 0\b|\(0\)|\bunsurveyed\b|\bsector \(?\d+|\baboard\b|\bship has \d|\bconfirmed by\b|\bhas (?:only )?[\d,.]+ ?[MK]? credits\b|\b(?:has|with) no fighters\b|\btreasury is (?:currently )?(?:below|above|under|over|at)\b|\b(?:lacks?|no|without)\b[^.]*\btreasury (?:balance|until)\b|\bno capture pilot\b|\bTransWarp drives? (?:is|are) missing\b|\blacks? a capture pilot\b|\b\d{1,2}:\d\d(?: UTC)?\b|\bcitadel\b[^.]*\b(?:requires?|needs?|lacks?)\b[^.]*\bfighters\b|\b(?:requires?|needs?|lacks?|short of) [\d,.]+ ?[MK]? (?:more |units? of )?(?:fuel|organics|equipment|colonists)\b|\bdrive\b.*\b(?:is|are) needed\b|\bship\b[^.]*\b(?:lacks?|has no|without)\b[^.]*\bfuel\b|\btreasury \([\d,.]+ ?[MK]?\)|\bcitadels? (?:are|is) (?:all )?(?:actively )?building\b|\b(?:is|are) (?:still )?(?:building|finishing)\b|\bno (?:immediate |urgent )?goods\b|\bno (?:urgent )?(?:need for )?changes?\b",
+        @"\b(?:outdated|stale|fresh)\b.*\bsurveys?\b|\bsurveys?\b.*\b(?:outdated|stale|missing)\b|\bhunt ?budget\b.*\b(?:too (?:high|low)|insufficient)\b|\bis blocked by\b|\b(?:claimed|consum\w+) cycles\b|\bconsumes? \w* ?cycles\b|\bPlayEvil\b[^.]*\bcycles\b|\(current(?:ly)?\b|\bx\s?\d+\b|\b\d+x\b|\b\d+ (time|failure)s?\b|\b\d+ failed\b|\breserve (?:at|of) [\d,.]+ ?[MK]?\b.*\b(?:excessive|too (?:high|low))\b|\blast hour\b|\bCEO\b.*\b(?:presence|away|absen\w+)\b|\b(?:requires?|needs?) verification\b|\b[a-z_]+\.[a-z_]+ \(\d+\)|\bhas 0\b|\(0\)|\bunsurveyed\b|\bsector \(?\d+|\baboard\b|\bship has \d|\bconfirmed by\b|\bhas (?:only )?[\d,.]+ ?[MK]? credits\b|\b(?:has|with) no fighters\b|\btreasury is (?:currently )?(?:below|above|under|over|at)\b|\b(?:lacks?|no|without)\b[^.]*\btreasury (?:balance|until)\b|\bno capture pilot\b|\bTransWarp drives? (?:is|are) missing\b|\blacks? a capture pilot\b|\b\d{1,2}:\d\d(?: UTC)?\b|\bcitadel\b[^.]*\b(?:requires?|needs?|lacks?)\b[^.]*\bfighters\b|\b(?:requires?|needs?|lacks?|short of) [\d,.]+ ?[MK]? (?:more |units? of )?(?:fuel|organics|equipment|colonists)\b|\bdrive\b.*\b(?:is|are) needed\b|\bship\b[^.]*\b(?:lacks?|has no|without)\b[^.]*\bfuel\b|\btreasury \([\d,.]+ ?[MK]?\)|\bcitadels? (?:are|is) (?:all )?(?:actively )?building\b|\b(?:is|are) (?:still )?(?:building|finishing)\b|\bno (?:immediate |urgent )?goods\b|\bno (?:urgent )?(?:need for )?changes?\b|^(?=.*\b(?:before|first|next|only after)\b).*\b(?:outfit|fit|install|buy|fund)(?:s|t?ing|ted|ed)?\b[^.]*\bdrive\b|\b\d+/\d[\d,]*\b|\balignment is (?:already |now )?at\b|\b(?:in|across|during|over|for) (?:a single|the(?: last| next| past)?|the|next|last|past) (?:\d+ )?hours?\b|\bremains? (?:active|enabled|disabled|off|on) at\b|\bthis (?:cycle|hour)\b",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     internal static HashSet<string> LessonWords(string lesson) =>
@@ -324,4 +374,11 @@ public static partial class CorpStrategist
 
     public static string Plain(string? text) =>
         new string((text ?? string.Empty).Select(ch => ch is >= ' ' and <= '~' ? ch : ' ').ToArray()).Trim();
+
+    /// <summary>
+    /// The rule lines without a rule that looked and found nothing. "ran 1, passed 102; no action needed" was read as 102 runs without a sale, and
+    /// both corps' strategists set RunPlanetSellOff high for it, again and again (2026-12-28 20:12 and 20:22).
+    /// </summary>
+    public static IEnumerable<string> WorthAnAnswer(IEnumerable<string> ledgerLines) =>
+        ledgerLines.Where(line => !line.Contains(RuleLedger.FoundNothing, StringComparison.Ordinal));
 }

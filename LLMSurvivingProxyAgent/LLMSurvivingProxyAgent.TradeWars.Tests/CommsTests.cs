@@ -268,6 +268,9 @@ public sealed class CommsTests
         memory.Add(note);
         Assert.Null(memory.NoteFrom(new FedBanterAnswer(null, "Nyrael", "Likes to brag."), people, Now));
         Assert.Null(memory.NoteFrom(new FedBanterAnswer(null, "Nobody", "Made up."), people, Now));
+        Assert.Null(memory.NoteFrom(new FedBanterAnswer(null, "Nyrael", "earlier today"), people, Now)); // copied from firstSpoke
+        Assert.Null(memory.NoteFrom(new FedBanterAnswer(null, "Nyrael", "Nyrael: I gave you 250,000 credits."), people, Now)); // a line, not a note
+        Assert.NotNull(memory.NoteFrom(new FedBanterAnswer(null, "Nyrael", "Nyrael: a humorist with a knack for puns."), people, Now));
         Assert.Null(memory.NoteFrom(new FedBanterAnswer("Hi."), people, Now));
         Assert.Equal(CommsMemory.MaximumNote, memory.NoteFrom(new FedBanterAnswer(null, "Nyrael", "Brags " + new string('x', 500)), people, Now)!.Note.Length);
     }

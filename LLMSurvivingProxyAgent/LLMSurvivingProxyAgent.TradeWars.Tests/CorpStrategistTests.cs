@@ -19,7 +19,7 @@ public sealed class CorpStrategistTests
         Assert.Null(CorpStrategist.HomeNeeds("Organics=5", false, anyCitadel: false));
         Assert.Null(CorpStrategist.HomeNeeds(null, false, true));
         Assert.StartsWith("Every home citadel is building", CorpStrategist.HomeNeeds("Organics=5", true, true));
-        Assert.Equal("The next citadel levels lack 6,000 Fuel Ore, 18,000 Organics (the home planets make 13,600 a day).",
+        Assert.Equal("All home planets together lack 6,000 Fuel Ore, 18,000 Organics (the home planets make 13,600 a day) for their next citadel levels. One planet lacks less: the signals say what the next citadel waits for.",
             CorpStrategist.HomeNeeds("FuelOre=6000;Organics=18000;OrganicsDaily=13600", false, true));
         Assert.Equal("The next citadel levels lack no goods.", CorpStrategist.HomeNeeds("none", false, true));
     }

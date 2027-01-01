@@ -56,11 +56,12 @@
     },
     {
       "name": "corp-f",
+      "batch": "b20261228-0059-9ecb07",
       "description": "Three-member corp on the fifth Game X at twgs.exiled.org:2002 (CEO 01, members 02-03). Create it once corp-e is in the game.",
       "baseProfile": "C:\\Projects\\TWBot\\LLMControlCenter\\games\\twgs.exiled.org - Game X.json",
       "members": 3,
       "teamId": "corp-f",
-      "playstyle": "evil",
+      "playstyle": "mixed",
       "parallel": 3,
       "brains": "lmstudio",
       "lmStudioModels": {

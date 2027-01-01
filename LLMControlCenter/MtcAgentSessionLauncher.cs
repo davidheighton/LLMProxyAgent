@@ -71,12 +71,13 @@ internal sealed class MtcAgentSessionLauncher(
         }
 
         string? profileId = agent.Configuration.GetValueOrDefault(GameProfileConfigurationKey);
-        IReadOnlyList<AgentGameProfile> profiles = await GetGameProfilesAsync(cancellationToken)
-            .ConfigureAwait(false);
-        string? profileName = profiles
-            .FirstOrDefault(profile =>
-                string.Equals(profile.Id, profileId, StringComparison.OrdinalIgnoreCase))
-            ?.Name;
+        // Only its own profile is read, not all of them.
+        string? profilePath = !string.IsNullOrWhiteSpace(profileId) && Path.GetFileName(profileId) == profileId
+            ? Path.Combine(AppPaths.TwxproxyGamesDir, profileId)
+            : null;
+        string? profileName = profilePath is not null && File.Exists(profilePath)
+            ? (await GameConfigService.LoadConfigAsync(profilePath).ConfigureAwait(false))?.Name
+            : null;
         return new AgentSessionLaunchStatus(
             IsAgentProcessRunning(agentId),
             profileName ?? profileId,
@@ -227,6 +228,8 @@ internal sealed class MtcAgentSessionLauncher(
 
         return startInfo;
     }
+
+    public bool IsRunning(string agentId) => IsAgentProcessRunning(agentId);
 
     private static bool IsAgentProcessRunning(string agentId)
     {

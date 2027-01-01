@@ -1650,6 +1650,8 @@ public sealed class AutonomousTestWorkerTests
                     observedAt.AddMilliseconds(20),
                     "Disconnected")));
             await WaitForActivityAsync(statusStore, "Disconnected");
+            // The new connection prompts after the first name went out, as in play: an older prompt counts as answered.
+            observedAt = DateTimeOffset.UtcNow;
             eventHub.TryPublish(new ProxySessionEvent(
                 "meridian",
                 new ProxyGameEvent(

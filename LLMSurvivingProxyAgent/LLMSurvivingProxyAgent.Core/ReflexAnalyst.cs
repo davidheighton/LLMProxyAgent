@@ -55,7 +55,9 @@ public static class ReflexAnalyst
     /// colonizer (2026-12-27 13:24).
     /// </summary>
     public static bool IsItsOwnJob(string proposal) =>
-        proposal.Contains("(colonizer): RunPlanetRoutine took ", StringComparison.OrdinalIgnoreCase);
+        proposal.Contains("(colonizer): RunPlanetRoutine took ", StringComparison.OrdinalIgnoreCase) ||
+        // In the evil game, evil play is what a member is for: the strategist was told to lower it for taking 72% of the cycles (2026-12-29).
+        proposal.Contains("): PlayEvil took ", StringComparison.OrdinalIgnoreCase);
 
     private static readonly Regex NeverRan = new(@"(?<rule>\w+) never ran in the last", RegexOptions.Compiled);
 

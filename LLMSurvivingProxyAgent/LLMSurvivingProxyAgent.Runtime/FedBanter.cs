@@ -37,7 +37,7 @@ public static class FedBanter
     private static readonly Regex HailLine = new(@"^P (?<sender>[A-Za-z0-9_.\-]{1,12}) (?<text>\S.*)$", RegexOptions.Compiled);
 
     private static readonly Regex OwnCorpLine = new(@"^\s*Corp\s+#\s*\d+,\s*(?<name>\S.*?)\s*$", RegexOptions.Compiled);
-    private static readonly Regex OtherCorpMention = new(@"belong to Corp#\d+,\s*(?<name>[^)\]]+?)\s*\)", RegexOptions.Compiled);
+    private static readonly Regex OtherCorpMention = new(@"belong to Corp#(?<corp>\d+),\s*(?<name>[^)\]]+?)\s*\)", RegexOptions.Compiled);
 
     // Anything that could place the corp or its plans: sector numbers (and any number past one digit), homes and bases,
     // farm planets, where someone is or is going.
@@ -295,6 +295,12 @@ public static class FedBanter
     public static IEnumerable<string> CorporationsSeen(IEnumerable<string> lines) =>
         lines.SelectMany(line => OtherCorpMention.Matches(line)).Select(match => match.Groups["name"].Value.Trim()).Where(name => name.Length > 0);
 
+    /// <summary>The same with their numbers, by which the scripts know whose fighters they meet.</summary>
+    public static IEnumerable<(int Corp, string Name)> CorporationNumbersSeen(IEnumerable<string> lines) =>
+        lines.SelectMany(line => OtherCorpMention.Matches(line))
+            .Where(match => match.Groups["name"].Value.Trim().Length > 0 && int.TryParse(match.Groups["corp"].Value, out _))
+            .Select(match => (int.Parse(match.Groups["corp"].Value, System.Globalization.CultureInfo.InvariantCulture), match.Groups["name"].Value.Trim()));
+
     /// <summary>
     /// The model's line made sendable: plain printable ASCII on one line, no leading command character, within the game's
     /// limit. Null when nothing is left, or when it could reveal a place, a plan or a private name, or sound automated.
@@ -312,6 +318,43 @@ public static class FedBanter
     /// </summary>
     public static string? SafeForCorp(string? said) =>
         Plain(said) is { } line && !Unhuman.IsMatch(line) && !Regex.IsMatch(line, @"\d{2,}") ? line : null;
+
+    /// <summary>
+    /// A line too long for the radio, ended where a thought ends: after its last whole sentence that fits, else at a comma, else marked as
+    /// trailing off. Cut at the last word, 152 of 262 lines heard on 2026-12-30 stopped mid-thought ("...and always keep").
+    /// </summary>
+    private static string Shorten(string line)
+    {
+        string head = line[..(MaximumLength + 1)];
+        if (Regex.Matches(head, @"[.!?][""']?(?= )").LastOrDefault() is { } sentence && sentence.Index >= 20)
+        {
+            return head[..(sentence.Index + sentence.Length)];
+        }
+        int clause = head.LastIndexOfAny([',', ';', ':'], MaximumLength - 1);
+        if (clause >= 40)
+        {
+            return head[..clause].TrimEnd() + ".";
+        }
+        int word = head.LastIndexOf(' ', MaximumLength - 3);
+        return head[..(word > MaximumLength / 2 ? word : MaximumLength - 3)].TrimEnd(' ', '-') + "...";
+    }
+
+    /// <summary>
+    /// A model also stops mid-thought short of the limit ("...the goals we have. Let's call it 'Elysium Prime'-a", "...you trust least,
+    /// and why,", 2026-12-31 01:35): a long line keeps its whole sentences, and a trailing comma or dash becomes a full stop.
+    /// </summary>
+    private static string Finished(string line)
+    {
+        if (Regex.IsMatch(line, @"[.!?][""']?$"))
+        {
+            return line;
+        }
+        if (line.Length >= 100 && Regex.Matches(line, @"[.!?][""']?(?= )").LastOrDefault() is { } sentence && sentence.Index >= 20)
+        {
+            return line[..(sentence.Index + sentence.Length)];
+        }
+        return line[^1] is ',' or ';' or ':' or '-' ? line.TrimEnd(',', ';', ':', '-', ' ') + "." : line;
+    }
 
     /// <summary>One line of plain printable ASCII within the game's limit, or null when nothing is left.</summary>
     private static string? Plain(string? said)
@@ -345,9 +388,9 @@ public static class FedBanter
         }
         if (line.Length > MaximumLength)
         {
-            int cut = line.LastIndexOf(' ', MaximumLength);
-            line = (cut > MaximumLength / 2 ? line[..cut] : line[..MaximumLength]).TrimEnd();
+            line = Shorten(line);
         }
+        line = Finished(line);
         return line;
     }
 }

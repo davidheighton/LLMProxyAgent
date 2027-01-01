@@ -12,6 +12,14 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Pin Avalonia to the version LLMControlCenter resolves (11.* floating) so the
+         referenced MTC.dll (built against Avalonia.Controls 11.3.24) does not trigger CS1705. -->
+    <PackageReference Include="Avalonia" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.24" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\..\..\LLMSurvivingProxyAgent\LLMSurvivingProxyAgent.Dashboard\LLMSurvivingProxyAgent.Dashboard.csproj" />
     <ProjectReference Include="..\..\..\..\LLMControlCenter\LLMControlCenter.csproj" />
   </ItemGroup>

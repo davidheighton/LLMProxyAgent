@@ -149,6 +149,7 @@ public sealed class CitadelTreasuryMoveTests
 
     [Theory]
     [InlineData(64_957, 19_957)] // corp-d's CEO: enough for the 10,000 the planet needs
+    [InlineData(24_686, 12_343)] // corp-f's battleship, which can never hold 45,000
     [InlineData(16_381, 0)]      // its earner
     [InlineData(null, 0)]
     public void AShipGuardsTheTreasuryWithWhatItCanSpare(int? aboard, int spare) =>

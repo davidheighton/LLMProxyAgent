@@ -318,6 +318,9 @@ public static class DashboardApplication
         // Federation comm-link banter: each member's own model writes its lines in the background.
         builder.Services.AddHttpClient<IFedBanterProvider, OllamaFedBanterProvider>(
             client => client.Timeout = TimeSpan.FromMinutes(3));
+        // The CEO's model judges a toll the fixed rules should not settle.
+        builder.Services.AddHttpClient<ITollJudgeProvider, OllamaTollJudgeProvider>(
+            client => client.Timeout = TimeSpan.FromMinutes(2));
         // The pilot chooses its ship's next work from a menu.
         builder.Services.AddHttpClient<IPilotChoiceProvider, OllamaPilotChoiceProvider>(
             client => client.Timeout = TimeSpan.FromMinutes(1));
@@ -419,7 +422,8 @@ public static class DashboardApplication
                 tacticalJournal: serviceProvider.GetService<ITacticalJournal>(),
                 interactionHistory: serviceProvider.GetRequiredService<ILlmInteractionHistoryStore>(),
                 pilotChoiceProvider: serviceProvider.GetService<IPilotChoiceProvider>(),
-                strategicModelTemplate: strategicBrain);
+                strategicModelTemplate: strategicBrain,
+                tollJudgeProvider: serviceProvider.GetService<ITollJudgeProvider>());
         }
 
         if (autonomousTestingAutoStart)

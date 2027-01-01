@@ -247,6 +247,7 @@ function Set-CorpEnvironment($CorpConfig) {
     $env:LLMCONTROL_CORP_PREFIX = $CorpConfig.ShipPrefix
     # "evil" makes the members turn evil and steal (user, 2026-12-28); empty plays the good side.
     $env:LLMCONTROL_PLAYSTYLE = $CorpConfig.Playstyle
+    $env:LLMCONTROL_TEAM_SIZE = $CorpConfig.MemberCount
 }
 
 function Start-CorpConsole([string] $MtcPath, [string] $TeamId = "") {

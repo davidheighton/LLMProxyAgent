@@ -92,6 +92,13 @@ public interface IAutonomousCombatOperations
         string? targetName = null,
         int? expectedEnemyFighters = null);
 
+    /// <summary>
+    /// Furbing: attacks only the empty <paramref name="hull"/> that <paramref name="owner"/> brought (see <see cref="FurbTarget"/>), for the
+    /// holds it gives back. Every other ship offered is refused, our own corporation's included.
+    /// </summary>
+    Task<CombatRoundResult> AttackUnmannedAsync(string agentId, string owner, string hull, int fighters, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Attacking an empty ship is not supported here.");
+
     /// <summary>Reads the aliens listed in the most recent sector display.</summary>
     SectorAlienScan ReadSectorAliens(string agentId) => new(null, false, DateTimeOffset.MinValue, []);
 

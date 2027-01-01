@@ -514,7 +514,7 @@ Check(
         "trading-cashing/2-worldtrade.ts",
         CreateWorldTradeContext(172, "Density", now),
         551,
-        now)?.Contains("StarDock", StringComparison.OrdinalIgnoreCase) == true,
+        now)?.Contains("fresh synchronized ship status", StringComparison.OrdinalIgnoreCase) == true,
     "blocks World Trade outside the verified StarDock sector");
 Check(
     WorldTradeScriptStartPolicy.GetBlockReason(
@@ -788,9 +788,12 @@ var cimCommandSender = new MtcGameCommandSender(
     commandsApproved: true);
 await cimCommandSender.RefreshCimAsync("meridian");
 Check(
-    cimScriptCalls.SequenceEqual(["utilities/MTC_PortCIM.ts", "utilities/MTC_WarpCIM.ts"]) &&
-    cimCompletionCalls.Count == 2,
-    "waits for port and warp CIM script completion before reporting refresh complete");
+    cimScriptCalls.SequenceEqual(["utilities/MTC_PortCIM.ts"]) &&
+    cimCompletionCalls.Count == 1,
+    "waits for port CIM script completion before reporting refresh complete");
+Check(
+    cimScriptCalls.SequenceEqual(["utilities/MTC_PortCIM.ts"]),
+    "skips the warp CIM dump when the seven-day warp interval has not elapsed");
 
 var dockShopperScripts = new List<string>();
 var dockShopperGameCommands = new List<(string Input, bool AppendEnter)>();

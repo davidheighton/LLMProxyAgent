@@ -388,6 +388,7 @@ public sealed class CorpFleetPlannerTests
         // Posts from before the odds were shared still read, as catalog hulls with 1:1 defence.
         ShipSpec old = Assert.Single(CorpFleetPlanner.ParseSpecPost("Nova StarShip;1326000;180;75000;6000;4;1;2.6;0"));
         Assert.Equal((1.0, ShipSpec.CatalogSource), (old.DefensiveOdds, old.Source));
+        Assert.Equal(32_768, old.ExperienceRequired); // its sheet prints none, the yard asks for it
     }
 
     [Fact]

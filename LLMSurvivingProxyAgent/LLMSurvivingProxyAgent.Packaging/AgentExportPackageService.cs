@@ -86,7 +86,7 @@ public sealed class AgentExportPackageService(
                 seedDocuments.Sum(document => document.Nodes.Count),
                 seedDocuments.Sum(document => document.Relations.Count)),
             personalKnowledge,
-            agent.Journal.ToArray(),
+            (await agentStore.GetWholeJournalAsync(agentId, cancellationToken)).ToArray(),
             proposals,
             objectives,
             macros,

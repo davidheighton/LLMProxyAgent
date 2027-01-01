@@ -167,7 +167,7 @@ public sealed partial class AutonomousTestWorker
                     self ? _team.OwnTraderName : _team.TraderNames.GetValueOrDefault(id),
                     role,
                     CorpDuties.Format(duties),
-                    self ? own?.Ship?.ShipType : _team.ShipTypes.GetValueOrDefault(id),
+                    HullName(self ? own?.Ship?.ShipType : _team.ShipTypes.GetValueOrDefault(id)) is { Length: > 0 } hullFlown ? hullFlown : null,
                     self ? own?.Ship?.Fighters : _team.ShipFighters.TryGetValue(id, out int fighters) ? fighters : null,
                     self ? own?.SynchronizedCredits : status?.Credits,
                     self ? own?.Experience : _team.Experience.TryGetValue(id, out long experience) ? experience : null,
@@ -183,6 +183,10 @@ public sealed partial class AutonomousTestWorker
             // One ship crossing the grid is one threat, where it was last seen, not eight.
             .DistinctBy(threat => threat.Description, StringComparer.OrdinalIgnoreCase)
             .Take(8)
+            // The CEO raised its hunt budget for "three nearby pirate threats" in an evil game (2026-12-30 00:26).
+            .Select(threat => CorpPlaystyle.CorpEvil && !MayStrike(true, threat.Description)
+                ? threat with { Description = threat.Description + " - a villain: a danger only, not prey for our evil pilots" }
+                : threat)
             .ToArray();
         return new CorpStrategyDigest(
             DateTimeOffset.UtcNow,
@@ -193,14 +197,18 @@ public sealed partial class AutonomousTestWorker
             members,
             threats,
             EventsOfTheLastHours(_team.RecentEvents, DateTimeOffset.UtcNow),
-            CorpStrategist.DistinctLessons(_team.Lessons).TakeLast(10).ToArray(),
+            CorpStrategist.DistinctLessons(_team.Lessons.Where(lesson => !(_transWarpOwned && CorpStrategist.AsksForADrive(lesson)) &&
+                !(!HomeHasNoCitadelYet && CorpStrategist.SaysThereIsNoCitadel(lesson)) &&
+                !CorpStrategist.QuotesFigures(lesson))).TakeLast(10).ToArray(),
             Strategy,
             CorpDuties.NotYetAvailable.Select(CorpDuties.Name).ToArray(),
-            RecentSignals().Concat(ReflexSignals()).Concat(LedgerSignals()).Concat(ProposalSignals(currentAgentId)).ToArray(),
+            RecentSignals(situation.Snapshot?.SynchronizedCredits).Concat(ReflexSignals()).Concat(LedgerSignals()).Concat(ProposalSignals(currentAgentId)).ToArray(),
             _team.RivalPosture.ToString().ToLowerInvariant())
         {
             RequestingAgentId = currentAgentId,
-            Playstyle = CorpPlaystyle.Describe(CorpPlaystyle.Evil, _corpAlignments),
+            OtherCorporations = _team.OtherCorps.Keys.Select(corp => TruceWith(corp).Describe(DateTimeOffset.UtcNow)).ToArray(),
+            Playstyle = CorpPlaystyle.Describe(CorpPlaystyle.CorpEvil,
+                CorpPlaystyle.WithOwn(_corpAlignments, currentAgentId, situation.Snapshot?.Alignment), CorpPlaystyle.Mixed, currentAgentId),
             TreasuryNow = CorpStrategist.TreasuryNow(_lastTreasuryBalance, solo, _team.EarnerMode,
                 (long)Tunable("earner.on_below"), (long)Tunable("earner.off_above")),
             HomePlanets = _homeCitadelPlanets.Select(planet => CorpStrategist.HomePlanet(planet.Name, planet.Level,
@@ -208,7 +216,7 @@ public sealed partial class AutonomousTestWorker
             HomeNeeds = CorpStrategist.HomeNeeds(_homeGoodsAsked, AllHomeCitadelsBuild, _homeCitadelPlanets.Count > 0),
             CapturePilotNow = CorpStrategist.CapturePilotNow(solo ? null : CapturePilot, _team.EarnerMode),
             RoleOptions = CorpDirectives.RoleOptions(currentAgentId, CapturePilot,
-                solo ? Array.Empty<string>() : _team.ShipTypes.Keys, _team.Roles, Strategy.Colonizing)
+                solo ? Array.Empty<string>() : _team.ShipTypes.Keys, _team.Roles, Strategy.Colonizing, CorpPlaystyle.CorpEvil)
         };
     }
 
@@ -271,7 +279,7 @@ public sealed partial class AutonomousTestWorker
     /// The last hour's refusals by reason and stalls, in plain words for the strategist. They are counted by the CEO's own process, for its
     /// own ship: without saying so, corp-b's strategist blamed the capture pilot for them in every answer of 2026-12-26.
     /// </summary>
-    private IReadOnlyList<string> RecentSignals()
+    private IReadOnlyList<string> RecentSignals(long? credits)
     {
         ResetSignalsIfStale();
         var lines = _refusalTally
@@ -284,6 +292,10 @@ public sealed partial class AutonomousTestWorker
         if (_firstCitadelNeeds is { } citadelNeeds)
         {
             lines.Add(citadelNeeds);
+        }
+        else if (!HomeHasPlanet && _home is { HomeSector: > 0 })
+        {
+            lines.Add(NoHomePlanetNeeds(credits));
         }
         if (_watchdogStalls > 0)
         {
@@ -327,12 +339,17 @@ public sealed partial class AutonomousTestWorker
             return;
         }
         IEnumerable<string> members = solo ? [currentAgentId] : _team.Roles.Keys.Append(currentAgentId);
-        CorpStrategyDirectives advice = CorpStrategist.Sanitize(finished.Result, Strategy, members);
+        CorpStrategyDirectives advice = CorpStrategist.Sanitize(finished.Result, Strategy, members, string.IsNullOrWhiteSpace(teamId) || !HomeHasNoCitadelYet);
         var refused = new List<string>();
         advice = advice with { Settings = _strategistGuard.Steady(advice.Settings, Strategy, DateTimeOffset.UtcNow, refused) };
         if (!solo && CorpStrategist.CapturePriorityIsIdle(advice.Priority, CapturePilot, _lastTreasuryBalance))
         {
             refused.Add("priority capture: the corp has no capture pilot and gets its first one at 60M; economy instead");
+            advice = advice with { Priority = "economy" };
+        }
+        if (CorpStrategist.OutfitPriorityIsIdle(advice.Priority, _transWarpOwned))
+        {
+            refused.Add("priority outfit: the CEO's ship has its TransWarp drive; economy instead");
             advice = advice with { Priority = "economy" };
         }
         RecordStrategistNote(currentAgentId, finished.Result);
@@ -536,6 +553,7 @@ public sealed partial class AutonomousTestWorker
             // A request the policy would refuse must not count as a change of the rule's level.
             string? why = level == RuleLevel.Hold && PolicyRegistry.Rule(item.Rule) is { Holdable: false } ? "an upkeep rule cannot be held"
                 : string.IsNullOrWhiteSpace(item.Why) ? "no reason given"
+                : CorpStrategist.DriveRequestIsIdle(item.Rule, _transWarpOwned) ? "the CEO's ship has its drive"
                 : StrategistGuard.MayNotBeLowered(item.Rule, level) ?? StrategistGuard.NeedsACapturePilot(item.Rule, level, CapturePilot) ??
                   StrategistGuard.RuleRequestIsIdle(item.Rule, level, lastHour) ??
                 (_strategistGuard.MayMove("rule " + item.Rule, (int)levels.GetValueOrDefault(item.Rule, RuleLevel.Normal), (int)level, now)

@@ -605,7 +605,7 @@ public sealed class StrategicReviewTests
                 record.Context.Knowledge.Select(item => item.Layer),
                 persistedReview.Context.Knowledge.Select(item => item.Layer));
             Assert.Contains(
-                (await agentStore.GetAgentsAsync()).Single().Journal,
+                (await agentStore.GetAgentAsync((await agentStore.GetAgentsAsync()).Single().AgentId))!.Journal,
                 entry => entry.Kind == "StrategicAssessment" &&
                          entry.Message.Contains(record.Assessment.Summary, StringComparison.Ordinal));
         }

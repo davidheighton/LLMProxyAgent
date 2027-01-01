@@ -131,8 +131,8 @@ public sealed partial class AutonomousTestWorker
             possible.Add(new(PilotMenu.PlanetTrade, string.Create(CultureInfo.InvariantCulture,
                 $"Fly the planet {traveller.Planet} to a port and sell its goods: it holds {traveller.Goods:N0} units. {Otherwise(PilotMenu.PlanetTrade, _nextPlanetTradeAt)}")));
         }
-        long keep = TreasuryDepositLine(_myRole, SpareSwapUsable(snapshot.Ship?.ShipType)).Keep;
-        if (credits >= keep + PilotMenu.SmallestDeposit && CorpHasFarms && !HomeHasNoCitadelYet && now >= _noCitadelUntil && !_flyingInterdictorHunter &&
+        long keep = TreasuryDepositLine(MyDepositRole, SpareSwapUsable(snapshot.Ship?.ShipType)).Keep;
+        if (credits >= keep + PilotMenu.SmallestDeposit && CorpHasFarms && HomeHasPlanet && !HomeHasNoCitadelYet && now >= _noCitadelUntil && !_flyingInterdictorHunter &&
             !TreasuryAwaitsGuard(credits, _treasuryUnguardedUntil, now) && now - _lastTreasuryDepositAt >= MinimumDepositSpacing)
         {
             possible.Add(new(PilotMenu.Bank, string.Create(CultureInfo.InvariantCulture,
@@ -185,7 +185,7 @@ public sealed partial class AutonomousTestWorker
                     alien.Fighters, worth.CaptureCost));
         }).ToArray();
         var context = new PilotChoiceContext($"{_team.OwnTraderName ?? currentAgentId}, {(IsCorpCeo(currentAgentId) ? "CEO" : _myRole)}",
-            string.Create(CultureInfo.InvariantCulture, $"{snapshot.Ship?.ShipType ?? "ship"}, {snapshot.Ship?.Fighters ?? 0:N0} fighters, {snapshot.Shields ?? 0:N0} shields"),
+            string.Create(CultureInfo.InvariantCulture, $"{(HullName(snapshot.Ship?.ShipType) is { Length: > 0 } hullFlown ? hullFlown : "ship")}, {snapshot.Ship?.Fighters ?? 0:N0} fighters, {snapshot.Shields ?? 0:N0} shields"),
             snapshot.SynchronizedCredits ?? 0, [], menu) { AgentId = currentAgentId };
         PilotChoice choice;
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -252,7 +252,7 @@ public sealed partial class AutonomousTestWorker
         _nextPilotChoiceAt = now + PilotMenu.Every;
         var context = new PilotChoiceContext(
             $"{_team.OwnTraderName ?? currentAgentId}, {(IsCorpCeo(currentAgentId) ? "CEO" : _myRole)} ({CorpDuties.Format(MyDuties)})",
-            string.Create(CultureInfo.InvariantCulture, $"{snapshot.Ship?.ShipType ?? "ship"}, {snapshot.Ship?.Fighters ?? 0:N0} fighters, {snapshot.Shields ?? 0:N0} shields"),
+            string.Create(CultureInfo.InvariantCulture, $"{(HullName(snapshot.Ship?.ShipType) is { Length: > 0 } hullFlown ? hullFlown : "ship")}, {snapshot.Ship?.Fighters ?? 0:N0} fighters, {snapshot.Shields ?? 0:N0} shields"),
             snapshot.SynchronizedCredits ?? 0,
             _pilotLately.Where(item => now - item.At < TimeSpan.FromHours(1)).Select(item => $"{(now - item.At).TotalMinutes:0} minutes ago you chose {item.What}").ToArray(),
             menu) { AgentId = currentAgentId };

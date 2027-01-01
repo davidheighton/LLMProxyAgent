@@ -36,3 +36,6 @@ reports/*-strategic-history.txt
 reports/*-llm-history.txt
 reports/pre-reset-*/events/
 reports/pre-reset-*/database/
+
+# Written by the agents for each run
+LLMProxyScripts/trading-cashing/sell-steal-move-*.ts

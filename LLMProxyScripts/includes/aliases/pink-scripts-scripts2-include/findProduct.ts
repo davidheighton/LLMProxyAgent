@@ -26,7 +26,8 @@ return
 end
 end
   
-if (PORT.CLASS[$Sector] > 0) and (PORT.CLASS[$Sector] < 8)
+getSectorParameter $Sector "BUSTED" $bustedHere
+if (PORT.CLASS[$Sector] > 0) and (PORT.CLASS[$Sector] < 8) and ($bustedHere <> 1)
 if ((PORT.BUYFUEL[$Sector] = 0) and ($Product = 1)) or ((PORT.BUYORG[$Sector] = 0) and ($Product = 2)) or ((PORT.BUYEQUIP[$Sector] = 0) and ($Product = 3))
 send "cr*q"
       

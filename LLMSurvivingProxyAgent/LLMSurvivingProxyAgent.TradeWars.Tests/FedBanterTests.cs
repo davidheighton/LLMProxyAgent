@@ -78,6 +78,26 @@ public sealed class FedBanterTests
     public void KeepsBanterAsPlainText(string said, string expected) =>
         Assert.Equal(expected, FedBanter.Safe(said, []));
 
+    [Theory]
+    [InlineData("I've been thinking about a planet of my own, something that reflects the goals we share. Let's call it 'Elysium Prime'\u2014a",
+        "I've been thinking about a planet of my own, something that reflects the goals we share.")]
+    [InlineData("I've been thinking about the alien race you trust least, and why,", "I've been thinking about the alien race you trust least, and why.")]
+    [InlineData("Good hunting, mates", "Good hunting, mates")]
+    public void ALineTheModelLeftHangingIsTidied(string said, string expected) =>
+        Assert.Equal(expected, FedBanter.SafeForCorp(said));
+
+    [Fact]
+    public void ALongLineEndsWhereAThoughtEnds()
+    {
+        string whole = "Good flying out there, crew. We keep the lanes busy and the drinks cold.";
+        Assert.Equal(whole, FedBanter.SafeForCorp(whole + " " + string.Join(' ', Enumerable.Repeat("and then", 20))));
+        string clause = "Surviving out here is like a long haul through the dark, " + string.Join(' ', Enumerable.Repeat("ever", 30));
+        Assert.Equal("Surviving out here is like a long haul through the dark.", FedBanter.SafeForCorp(clause));
+        string run = FedBanter.SafeForCorp(string.Join(' ', Enumerable.Repeat("ever", 50)))!;
+        Assert.EndsWith("ever...", run);
+        Assert.True(run.Length <= FedBanter.MaximumLength);
+    }
+
     [Fact]
     public void AnOldJokeIsNeitherAnsweredNorShownWhenSomethingNewIsStarted()
     {

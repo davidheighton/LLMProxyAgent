@@ -1,0 +1,160 @@
+{
+  "batchId": "b20261228-0059-9ecb07",
+  "generatedAt": "2026-12-31T02:49:40.3448748+00:00",
+  "baseProfile": "twgs.exiled.org - Game X.json",
+  "goal": "FullyUpgradedShip",
+  "parallel": 3,
+  "wallClockMinutes": 10080,
+  "episodes": 3,
+  "stateCounts": {
+    "Stopped": 3
+  },
+  "completionRate": 0,
+  "shipLossRate": 0,
+  "medianNetWorthPerTurn": null,
+  "meanReward": 21950.268,
+  "decisionSources": {
+    "Policy": 212812,
+    "Pilot": 2229,
+    "PilotFallbackToPolicy": 67,
+    "PilotOverriddenByPolicy": 0,
+    "CoachRuleVeto": 0
+  },
+  "verifiedStepRate": 0.388,
+  "funnel": [
+    {
+      "milestone": "ReachedStarDock",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 2.22
+    },
+    {
+      "milestone": "DensityScanner",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 12.45
+    },
+    {
+      "milestone": "FirstProfitableTrade",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 0.96
+    },
+    {
+      "milestone": "HoloScanner",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 40.82
+    },
+    {
+      "milestone": "MaxHolds",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 599.54
+    },
+    {
+      "milestone": "MaxFighters",
+      "episodesReached": 2,
+      "reachedRate": 0.667,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 677.16
+    },
+    {
+      "milestone": "MaxShields",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 327.3
+    },
+    {
+      "milestone": "FullyUpgraded",
+      "episodesReached": 2,
+      "reachedRate": 0.667,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 677.16
+    },
+    {
+      "milestone": "ShipPurchased",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 61.12
+    },
+    {
+      "milestone": "PlanetColonized",
+      "episodesReached": 3,
+      "reachedRate": 1,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 60.34
+    },
+    {
+      "milestone": "TurnedEvil",
+      "episodesReached": 2,
+      "reachedRate": 0.667,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 59.37
+    },
+    {
+      "milestone": "SsmStarted",
+      "episodesReached": 2,
+      "reachedRate": 0.667,
+      "medianTurnsUsed": 0,
+      "medianMinutes": 226.56
+    }
+  ],
+  "rows": [
+    {
+      "episodeId": "b20261228-0059-9ecb07-01",
+      "agentId": "learner-9ecb07-01",
+      "profileFileName": "twgs.exiled.org - Game X - learner-9ecb07-01.json",
+      "state": "Stopped",
+      "segments": 28,
+      "steps": 40373,
+      "milestones": 8,
+      "totalReward": 7964.169,
+      "netWorthDelta": 15164247,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.008,
+      "shipLost": false,
+      "endReason": "MTC exited with code 0."
+    },
+    {
+      "episodeId": "b20261228-0059-9ecb07-02",
+      "agentId": "learner-9ecb07-02",
+      "profileFileName": "twgs.exiled.org - Game X - learner-9ecb07-02.json",
+      "state": "Stopped",
+      "segments": 27,
+      "steps": 88755,
+      "milestones": 12,
+      "totalReward": 34470.676,
+      "netWorthDelta": 22358998,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.003,
+      "shipLost": false,
+      "endReason": "MTC exited with code 0."
+    },
+    {
+      "episodeId": "b20261228-0059-9ecb07-03",
+      "agentId": "learner-9ecb07-03",
+      "profileFileName": "twgs.exiled.org - Game X - learner-9ecb07-03.json",
+      "state": "Stopped",
+      "segments": 27,
+      "steps": 85980,
+      "milestones": 12,
+      "totalReward": 23415.959,
+      "netWorthDelta": 30878111,
+      "turnsUsed": 0,
+      "netWorthPerTurn": null,
+      "pilotShare": 0.019,
+      "shipLost": false,
+      "endReason": "MTC exited with code 0."
+    }
+  ]
+}

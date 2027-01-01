@@ -74,7 +74,7 @@ public sealed partial class AutonomousTestWorker
             .Where(item => now - item.At <= ProposalRepeat && ReflexAnalyst.StillHolds(item.Text, currentAgentId, stats))
             .TakeLast(6)
             .Select(item => $"Reflex proposal: {item.Text}")
-            .Concat(_policy.Describe(now).Select(line => $"Policy in force: {line}"))
+            .Concat(_policy.Describe(now).Where(line => !(_transWarpOwned && line.Contains("FitTransWarpFirst", StringComparison.Ordinal))).Select(line => $"Policy in force: {line}"))
             .ToArray();
     }
 }

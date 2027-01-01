@@ -77,9 +77,8 @@
                 }
                 else if (AgentSessionLauncher.IsAvailable)
                 {
-                    AgentSessionLaunchStatus status = await AgentSessionLauncher
-                        .GetStatusAsync(agent.AgentId, cancellationToken);
-                    liveStatuses[agent.AgentId] = status.IsRunning ? "MTC OPEN" : "OFFLINE";
+                    // Not GetStatusAsync: it read every game profile for every agent, 2,500 files each 3 s in each of eight windows (2026-12-29).
+                    liveStatuses[agent.AgentId] = AgentSessionLauncher.IsRunning(agent.AgentId) ? "MTC OPEN" : "OFFLINE";
                 }
                 else
                 {

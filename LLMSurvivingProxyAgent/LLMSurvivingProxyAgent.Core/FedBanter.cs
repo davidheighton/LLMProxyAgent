@@ -45,4 +45,8 @@ public sealed record FedBanterContext(
 public interface IFedBanterProvider
 {
     Task<FedBanterAnswer?> SpeakAsync(ModelConfiguration configuration, FedBanterContext context, CancellationToken cancellationToken = default);
+
+    /// <summary>The CEO's talks with another corporation's CEO. Null when the provider holds none.</summary>
+    Task<TruceAnswer?> TalkTruceAsync(ModelConfiguration configuration, TruceContext context, CancellationToken cancellationToken = default) =>
+        Task.FromResult<TruceAnswer?>(null);
 }

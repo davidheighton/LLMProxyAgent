@@ -11,6 +11,14 @@ public static class CorpIdentity
     public const string NameVariable = "LLMCONTROL_CORP_NAME";
     public const string PrefixVariable = "LLMCONTROL_CORP_PREFIX";
 
+    public const string SizeVariable = "LLMCONTROL_TEAM_SIZE";
+
+    /// <summary>
+    /// How many members the leader's election waits for: the launcher's count, else five. Corps of three waited five minutes for two
+    /// members that do not exist (corp-e, 2026-12-28).
+    /// </summary>
+    public static int ResolveSize(string? size) => int.TryParse(size, out int members) && members is >= 1 and <= 20 ? members : 5;
+
     public static string Name { get; private set; } = Resolve(
         Environment.GetEnvironmentVariable(NameVariable), Environment.GetEnvironmentVariable(PrefixVariable)).Name;
 

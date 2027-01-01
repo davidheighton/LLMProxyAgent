@@ -5,6 +5,13 @@ namespace LLMSurvivingProxyAgent.Core;
 /// <summary>When a key may be sent, so that it is not read by the prompt after the one it was meant for.</summary>
 public static partial class KeyTiming
 {
+    /// <summary>
+    /// Whether the fighters' toll was refused for want of money. Corp-e's 03, in a pod with 0 credits, paid a rival's toll of 5 over and over
+    /// for minutes at "Option? (A,D,I,R,P,S,?)" (2026-12-28 14:17).
+    /// </summary>
+    public static bool TollRefused(System.Collections.Generic.IEnumerable<string> lines) =>
+        System.Linq.Enumerable.Any(lines, line => line.Contains("do not have enough credits", System.StringComparison.OrdinalIgnoreCase));
+
     /// <summary>How long a yes to the same question is held back: a second sighting of the question within it is the same one.</summary>
     public static readonly TimeSpan RepeatAfter = TimeSpan.FromSeconds(2);
 
@@ -64,6 +71,29 @@ public static partial class KeyTiming
         prompt.Contains("wish to tow a manned ship", StringComparison.OrdinalIgnoreCase) ? "N"
         : prompt.Contains("which ship to tow", StringComparison.OrdinalIgnoreCase) ||
           prompt.Contains("Which ship do you want to tow", StringComparison.OrdinalIgnoreCase) ? "Q"
+        : null;
+
+    /// <summary>
+    /// Whether an unfinished line is a question though it ends in none of the usual signs: nothing came after it for a second, and it is not the
+    /// echo of our own answer. Guido's '"Great, what is it?" >' held corp-f's 02 and corp-e's 03 (2026-12-28 11:18), the second of his questions
+    /// to end in a way not seen before.
+    /// </summary>
+    public static bool IsSettledQuestion(string text, string? lastAnswered, TimeSpan age, bool newerText) =>
+        !newerText && age >= TimeSpan.FromSeconds(1) && text.Trim() is { Length: > 0 } line &&
+        // The Grimy Trader asks with a bare ">" each time (corp-f's 02, 2026-12-28 11:52): the same line again is a new question, a longer one the echo.
+        !(lastAnswered is { Length: > 0 } answered && line.Length > answered.Length && line.StartsWith(answered, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The key that leaves a question of evil play nobody answers, or null for any other prompt. All of corp-e and corp-f's 02 froze at Guido's
+    /// question behind the Underground's door: the back-out sent nothing, and the server dropped them only after 24 minutes (2026-12-28 10:24).
+    /// </summary>
+    public static string? EvilQuestionExit(string prompt) =>
+        prompt.Contains("give me a new password", StringComparison.OrdinalIgnoreCase) ||
+        prompt.Contains("kill off some Colonists", StringComparison.OrdinalIgnoreCase) ? "N"
+        : prompt.Contains("<Underground>", StringComparison.OrdinalIgnoreCase) ||
+          prompt.Contains("Planetary Attack Command", StringComparison.OrdinalIgnoreCase) ? "Q"
+        // The Grimy Trader: "blank to exit". A half-typed subject ("> Y") goes in with the same Enter; his next bare ">" is then left.
+        : System.Text.RegularExpressions.Regex.IsMatch(prompt, @"^\s*>\s*[A-Za-z]{0,12}\s*$") ? string.Empty
         : null;
 
     /// <summary>

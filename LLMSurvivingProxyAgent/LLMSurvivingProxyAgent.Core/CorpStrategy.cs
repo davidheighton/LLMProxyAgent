@@ -52,6 +52,8 @@ public sealed record CorpStrategyDigest(
     public string? RequestingAgentId { get; init; }
     /// <summary>The side an evil corp plays and how far each member has turned; null for a good corp.</summary>
     public string? Playstyle { get; init; }
+    /// <summary>Where the CEOs' truce talks with each other corporation stand, in words.</summary>
+    public IReadOnlyList<string> OtherCorporations { get; init; } = [];
     /// <summary>What the treasury is at present, in words.</summary>
     public string? TreasuryNow { get; init; }
     /// <summary>What just happened that the strategist is asked about; null for a regular review.</summary>

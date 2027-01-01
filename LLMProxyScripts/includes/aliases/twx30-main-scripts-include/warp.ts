@@ -192,6 +192,7 @@
 
   # check for interference on the way there
   :MidWarp
+  killTrigger TollOwner
   killTrigger TollFigs
   killTrigger Figs
   killTrigger StopPrompt
@@ -199,6 +200,7 @@
   killTrigger NextSector
   killTrigger Arrived
   setTextLineTrigger NextSector :NextSector "Sector  :"
+  setTextLineTrigger TollOwner :TollOwner "(belong to Corp#"
   setTextLineTrigger TollFigs :TollFigs "You have to destroy the fighters or pay"
   setTextLineTrigger Figs :Figs "You have to destroy the fighters to remain"
   setTextTrigger StopPrompt :StopPrompt "Stop in this sector"
@@ -206,14 +208,19 @@
   setTextTrigger Arrived :Arrived "Command [TL="
   pause
 
+  :TollOwner
+  gosub :Tolls~Owner
+  goto :MidWarp
+
   :NextSector
+  setVar $Tolls~corp 0
   setVar $stopPrompt 1
   setVar $minePrompt 1
   goto :MidWarp
 
   :TollFigs
   if ($pay = "Y")
-    send "py"
+    gosub :Tolls~Answer
   else
     send "a9999*"
   end
@@ -221,7 +228,12 @@
   goto :MidWarp
 
   :Figs
-  send "a9999*"
+  gosub :Tolls~Guard
+  if ($Tolls~peace > 0)
+  # The autopilot stops where the ship backed off: what follows here would be done in the wrong sector.
+  clientMessage "A truce partner's fighters block the way."
+  halt
+  end
   goto :MidWarp
 
   :StopPrompt
@@ -241,6 +253,7 @@
   :Arrived
   killTrigger Arrived
   killTrigger NextSector
+  killTrigger TollOwner
   killTrigger TollFigs
   killTrigger Figs
   killTrigger StopPrompt
@@ -401,3 +414,4 @@ include "..\includes\aliases\twx30-main-scripts-include\playerInfo.ts"
 include "..\includes\aliases\twx30-main-scripts-include\nearFig.ts"
 include "..\includes\aliases\twx30-main-scripts-include\findProduct.ts"
 include "..\includes\aliases\twx30-main-scripts-include\haggle.ts"
+include "..\includes\aliases\pink-scripts-scripts3-include\tolls.ts"

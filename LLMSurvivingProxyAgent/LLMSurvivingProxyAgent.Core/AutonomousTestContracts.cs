@@ -410,6 +410,18 @@ public static class SectorOwners
     /// <summary>Whether a sector's guard only asks for a small toll: a few fighters set to toll, and no mines of others.</summary>
     public static bool IsSmallToll(int fighters, bool toll, bool hostileMines) =>
         toll && !hostileMines && fighters is > 0 and <= SmallTollGuard;
+
+    /// <summary>
+    /// Whether a ship breaks through a race's few guard fighters: one Breen fighter in 8363 closed corp-f's 03, 886 fighters aboard, off from
+    /// StarDock and home for twenty minutes (2026-12-28 09:35).
+    /// </summary>
+    public static bool IsSmallRaceGuard(string? owner, long fighters, long ourFighters, bool hostileMines = false) =>
+        !hostileMines && fighters is > 0 and <= SmallTollGuard && ourFighters >= 600 + fighters * 20 &&
+        owner?.Trim() is { } name && name.StartsWith("The ", StringComparison.OrdinalIgnoreCase) &&
+        !name.Contains("Federation", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The fighters sent against <paramref name="guards"/>: well more than they are, and at least half stay aboard.</summary>
+    public static int GuardWave(int guards, int ourFighters) => Math.Max(0, Math.Min(Math.Max(ourFighters - 1000, ourFighters / 2), guards * 3 + 50));
 }
 
 public interface IAutonomousGameWorldProvider
@@ -511,6 +523,12 @@ public interface IAutonomousGameWorldProvider
         Task.FromResult<IReadOnlyList<AutonomousHomeCandidate>>([]);
 
     /// <summary>
+    /// Empty dead-end sectors (one way out, no port, planet or fighters, outside FedSpace) within <paramref name="maxHops"/> warps, nearest first.
+    /// </summary>
+    Task<IReadOnlyList<int>> GetEmptyDeadEndsAsync(int sector, int maxHops, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<int>>([]);
+
+    /// <summary>
     /// The sectors of the one-gate bubble holding <paramref name="sector"/>, deepest first (gate excluded); empty when
     /// it lies in no such bubble. Unlike the home candidates, the corp's own planets and fighters never rule it out.
     /// </summary>
@@ -544,6 +562,9 @@ public interface IAutonomousGameWorldProvider
 
     /// <summary>True when all that makes the sector hazardous is a small toll guard, which a trip pays when it has no other route.</summary>
     Task<bool> IsSmallTollSectorAsync(int sector, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+    /// <summary>Whether only a race's few guard fighters, which this ship breaks through, hold the sector.</summary>
+    Task<bool> IsSmallRaceGuardSectorAsync(int sector, long ourFighters, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
     /// <summary>True when recorded sector data shows hostile fighters or mines.</summary>
     Task<bool> IsSectorHazardousAsync(
@@ -593,6 +614,17 @@ public interface IAutonomousFedSpaceFastStartProvider
 public interface IAutonomousGameScriptRunner
 {
     Task StartWorldTradeModeAsync(string agentId, CancellationToken cancellationToken = default);
+
+    /// <summary>Tells the scripts which ports have busted this trader; they dock at none of them.</summary>
+    Task MarkBustedPortsAsync(string agentId, IReadOnlyCollection<int> ports, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+    /// <summary>
+    /// Who says what a trapped ship does at a toll it cannot pay. Null from the judge, or no judge, leaves it to <see cref="RivalTolls.Trapped"/>.
+    /// </summary>
+    Task SetTollJudgeAsync(string agentId, Func<TollQuestion, CancellationToken, Task<TollVerdict?>> judge) => Task.CompletedTask;
+
+    /// <summary>Whose toll fighters are paid: the corporations the CEOs have a truce with. Every other corporation's are attacked.</summary>
+    Task SetTruceCorpsAsync(string agentId, IReadOnlyCollection<int> corps, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     Task StopWorldTradeModeAsync(string agentId, CancellationToken cancellationToken = default);
 
@@ -658,6 +690,21 @@ public interface IAutonomousGameScriptRunner
 
     Task<bool> IsMassUpgradeRunningAsync(string agentId, CancellationToken cancellationToken = default) =>
         Task.FromResult(false);
+
+    /// <summary>
+    /// At the Command prompt at <paramref name="first"/>, with Equipment aboard: starts the script that sells, steals back and moves between two
+    /// neighbouring ports (<see cref="SellStealMoveScript"/>).
+    /// </summary>
+    Task StartSellStealMoveAsync(string agentId, int first, int second, int holds, int steals, CancellationToken cancellationToken = default,
+        int viaFirst = 0, int viaSecond = 0) =>
+        throw new NotSupportedException("The sell-steal-move script is not supported by this session.");
+
+    Task<bool> IsSellStealMoveRunningAsync(string agentId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+
+    /// <summary>What the last run of the sell-steal-move script did.</summary>
+    Task<SellStealMoveResult> ReadSellStealMoveAsync(string agentId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(SellStealMoveScript.Read([]));
 
     /// <summary>Stops a running script by its file name (for a script that overran its time limit).</summary>
     Task StopScriptByNameAsync(string agentId, string scriptFileName, CancellationToken cancellationToken = default) =>

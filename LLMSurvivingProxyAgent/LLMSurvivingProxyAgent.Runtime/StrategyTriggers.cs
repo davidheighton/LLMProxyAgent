@@ -42,12 +42,16 @@ public sealed class StrategyTriggers
             $"The treasury {(balance > then ? "rose" : "fell")} from {then:N0} to {balance:N0} credits since the last review.");
     }
 
-    /// <summary>Citadels that were built or reached a higher level between two looks at the home sector. A first look says nothing.</summary>
+    /// <summary>
+    /// Citadels that were built or reached a higher level between two looks at the home sector. A first look says nothing, and a planet the
+    /// last look did not list counts only as newly built: a partial landing list made old citadels "reach" their level again (corp-f's two
+    /// level 4 citadels, twice on 2026-12-30).
+    /// </summary>
     public static IReadOnlyList<string> CitadelsFinished(IReadOnlyList<(string Name, int Level)> before, IReadOnlyList<(string Name, int Level)> now) =>
         before.Count == 0
             ? []
-            : now.Where(citadel => citadel.Level > before.Where(old => string.Equals(old.Name, citadel.Name, StringComparison.OrdinalIgnoreCase))
-                    .Select(old => old.Level).DefaultIfEmpty(0).Max())
+            : now.Where(citadel => before.Where(old => string.Equals(old.Name, citadel.Name, StringComparison.OrdinalIgnoreCase))
+                    .Select(old => (int?)old.Level).Max() is { } known ? citadel.Level > known : citadel.Level == 1)
                 .Select(citadel => $"The citadel on {citadel.Name} reached level {citadel.Level}.").ToArray();
 
     /// <summary>What to ask the strategist about now, or null: nothing happened, or the last call is too recent (it is then kept).</summary>
